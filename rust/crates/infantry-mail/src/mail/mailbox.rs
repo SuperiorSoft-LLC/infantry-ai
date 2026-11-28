@@ -708,7 +708,7 @@ impl Mailbox {
     fn persist(&self, g: &Inner) {
         let all: Vec<Message> = g.all().cloned().collect();
         if let Err(e) = self.store.save_all(&all) {
-            eprintln!("[infantry] mail persist failed: {e}");
+            infantry_core::ilog!(warn, "[infantry] mail persist failed: {e}");
         }
     }
 

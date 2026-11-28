@@ -144,7 +144,7 @@ impl OsRuntime {
             // TESTENV-1: an inherited BATTALION_READY_FILE (a test daemon started from a worker shell inside the OS) must
             // not take the ready file of the app that owns it. Not fatal: this daemon still serves, it is just not announced.
             // The contract gives no way to tell the OS launched us (no per-launch nonce), so the live-owner check is the guard.
-            eprintln!("[infantry] ready file {} names live process {other}, not this one ({me}): not overwritten (inherited BATTALION_* env?)", path.display());
+            infantry_core::ilog!(info, "[infantry] ready file {} names live process {other}, not this one ({me}): not overwritten (inherited BATTALION_* env?)", path.display());
             return Ok(());
         }
         let body = ready_json(bind_host, port, me)?;

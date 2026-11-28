@@ -182,11 +182,11 @@ impl WorktreeSweep {
     fn clean_one(&self, ticket_id: &str, path: &Path) {
         let r = stale::remove_build_dirs(path);
         if r.freed > 0 {
-            eprintln!("[infantry] build output removed from {} ({} MB freed, ticket {ticket_id})", path.display(), r.freed / (1024 * 1024));
+            infantry_core::ilog!(info, "[infantry] build output removed from {} ({} MB freed, ticket {ticket_id})", path.display(), r.freed / (1024 * 1024));
             self.note(ticket_id, &format!("[AUTOMATIC] build output removed from {} ({} MB freed)", path.display(), r.freed / (1024 * 1024)));
         }
         for (dir, why) in &r.failed {
-            eprintln!("[infantry] WARNING: could not delete build folder {} after {} tries: {why} (ticket {ticket_id}); disk space is NOT freed", dir.display(), stale::REMOVE_TRIES);
+            infantry_core::ilog!(warn, "[infantry] WARNING: could not delete build folder {} after {} tries: {why} (ticket {ticket_id}); disk space is NOT freed", dir.display(), stale::REMOVE_TRIES);
             if self.told.lock().unwrap_or_else(|e| e.into_inner()).insert(format!("build:{}", dir.display())) {
                 self.note(ticket_id, &format!("[AUTOMATIC] WARNING: build folder {} could not be deleted ({why}); something holds a file open. Close it and the next sweep deletes it.", dir.display()));
             }
@@ -223,9 +223,9 @@ impl WorktreeSweep {
                     } else {
                         let r = stale::remove_build_dirs(&l.path);
                         freed += r.freed;
-                        eprintln!("[infantry] build output removed from {} of removed ticket {id} ({} MB freed)", l.path.display(), r.freed / (1024 * 1024));
+                        infantry_core::ilog!(info, "[infantry] build output removed from {} of removed ticket {id} ({} MB freed)", l.path.display(), r.freed / (1024 * 1024));
                         for (dir, why) in &r.failed {
-                            eprintln!("[infantry] WARNING: could not delete build folder {} after {} tries: {why}", dir.display(), stale::REMOVE_TRIES);
+                            infantry_core::ilog!(warn, "[infantry] WARNING: could not delete build folder {} after {} tries: {why}", dir.display(), stale::REMOVE_TRIES);
                         }
                     }
                 }

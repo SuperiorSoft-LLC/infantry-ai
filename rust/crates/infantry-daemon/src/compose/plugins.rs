@@ -640,7 +640,7 @@ impl HostServices for DaemonServices {
         crate::build_env::current()
     }
     fn log(&self, module: &str, level: LogLevel, line: &str) {
-        eprintln!("[plugin:{module}] {level:?} {line}");
+        infantry_core::ilog!(info, "[plugin:{module}] {level:?} {line}");
     }
     fn setting_get(&self, key: &str) -> Option<String> {
         self.settings.lock().unwrap().get(key).cloned()
@@ -783,7 +783,7 @@ pub fn start(state_dir: &Path, dir: Option<PathBuf>, bus: EventBus, handle: toki
     // The bootstrap plugin is the way in while nothing else is installed: the owner's disabled mark does not apply then.
     if let Some(id) = install.config.bootstrap.as_deref().filter(|id| disabled.contains(id) && installer::bootstrap_active(&dir, id, install.config.ui_plugin.as_deref())) {
         if let Err(e) = disabled.set(id, false) {
-            eprintln!("[infantry] bootstrap plugin {id} stays disabled: {e}");
+            infantry_core::ilog!(info, "[infantry] bootstrap plugin {id} stays disabled: {e}");
         }
     }
     let db = match rusqlite::Connection::open(state_dir.join("infantry.db")) {
@@ -792,7 +792,7 @@ pub fn start(state_dir: &Path, dir: Option<PathBuf>, bus: EventBus, handle: toki
             c
         }
         Err(e) => {
-            eprintln!("[infantry] plugins off: infantry.db ({e})");
+            infantry_core::ilog!(info, "[infantry] plugins off: infantry.db ({e})");
             return None;
         }
     };
@@ -814,7 +814,7 @@ pub fn start(state_dir: &Path, dir: Option<PathBuf>, bus: EventBus, handle: toki
     let host = match PluginHost::new(services.clone(), limits) {
         Ok(h) => Arc::new(h),
         Err(e) => {
-            eprintln!("[infantry] plugins off: {e}");
+            infantry_core::ilog!(info, "[infantry] plugins off: {e}");
             return None;
         }
     };
@@ -835,7 +835,7 @@ pub fn start(state_dir: &Path, dir: Option<PathBuf>, bus: EventBus, handle: toki
                 continue;
             }
             if let Err(e) = host.load(&m) {
-                eprintln!("[infantry] plugin {} not loaded: {e}", m.display());
+                infantry_core::ilog!(info, "[infantry] plugin {} not loaded: {e}", m.display());
             }
         }
     }

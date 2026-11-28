@@ -246,7 +246,7 @@ impl UsageMeter {
                 StreamEvent::Compaction { trigger, pre_tokens } => self.record_compaction(&rec, &trigger, pre_tokens),
             };
             if let Err(e) = r {
-                eprintln!("[infantry] usage meter did not store a record of {}: {e}", rec.id);
+                infantry_core::ilog!(info, "[infantry] usage meter did not store a record of {}: {e}", rec.id);
             }
         }
         if let Some(f) = self.on_recorded.lock().unwrap_or_else(|p| p.into_inner()).clone() {
@@ -259,7 +259,7 @@ impl UsageMeter {
         let p = self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&session.id)?;
         let t = p.acc.totals()?;
         if let Err(e) = self.insert_run(session, &p.source, &t, (self.clock)()) {
-            eprintln!("[infantry] usage meter did not store run of {}: {e}", session.id);
+            infantry_core::ilog!(info, "[infantry] usage meter did not store run of {}: {e}", session.id);
         }
         Some(t)
     }

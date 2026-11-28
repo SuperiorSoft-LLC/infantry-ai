@@ -498,7 +498,7 @@ impl LimitService {
             Arc::new(|| LimitService::live_from_env(&credentials::process_env)),
             util::system_clock(),
             Self::DEFAULT_MIN_INTERVAL_MS,
-            Arc::new(|m| eprintln!("{m}")),
+            Arc::new(|m| infantry_core::ilog!(info, "{m}")),
         );
         svc.set_cache(Arc::new(FileReadingCache::new(reading_cache::default_cache_dir(&credentials::process_env, &credentials::user_home()))));
         svc

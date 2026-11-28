@@ -222,7 +222,7 @@ impl RemoteWorkspace for RemoteWorkspaces {
         let into = format!("+refs/heads/{branch}:refs/heads/{branch}");
         let f = git::run(&*self.local_git, &repo, &["fetch", "--quiet", "origin", &into]);
         if !f.ok() {
-            eprintln!("[infantry] could not fetch {branch} into {}: {}", repo.display(), f.first_err_line());
+            infantry_core::ilog!(warn, "[infantry] could not fetch {branch} into {}: {}", repo.display(), f.first_err_line());
         }
         Ok(head)
     }

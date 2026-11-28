@@ -93,7 +93,7 @@ where
         Some(rt) => {
             rt.spawn(fut);
         }
-        None => eprintln!("[infantry] no runtime for a background task; it was dropped"),
+        None => infantry_core::ilog!(info, "[infantry] no runtime for a background task; it was dropped"),
     }
 }
 
@@ -464,7 +464,7 @@ impl From<&str> for Refusal {
 /// words; one daemon log line per refusal (the session and the reason, never the message text).
 fn gone_refusal(verb: &str, sid: &str) -> String {
     let reason = format!("{verb} refused: unknown session {sid}");
-    eprintln!("[infantry] send refused: session {sid} is gone ({reason})");
+    infantry_core::ilog!(info, "[infantry] send refused: session {sid} is gone ({reason})");
     format!("{} {sid}: {reason}", wire::SESSION_GONE)
 }
 
@@ -481,7 +481,7 @@ impl Daemon {
         let loaded = match store.load() {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("[infantry] session store unreadable, starting with no sessions: {e}");
+                infantry_core::ilog!(info, "[infantry] session store unreadable, starting with no sessions: {e}");
                 Vec::new()
             }
         };
@@ -843,7 +843,7 @@ impl Daemon {
         if let Err(e) = self.store.lock().unwrap().save(&snapshot) {
             // Keep the store dirty so the next flush tries again: queued messages and session state must reach disk once space returns.
             self.dirty.store(true, Ordering::SeqCst);
-            eprintln!("[infantry] could not save sessions (will retry, queued messages are only in memory until it works): {e}");
+            infantry_core::ilog!(warn, "[infantry] could not save sessions (will retry, queued messages are only in memory until it works): {e}");
         }
     }
 
@@ -1654,7 +1654,7 @@ impl Daemon {
         // runner fails the start loudly (no local fallback).
         let mut entry = self.runner_registry().resolve(&e.rec.runner).map_err(|r| r.to_string())?;
         // Logging only: where the session opens (the launch command itself is logged by the runner that spawns it).
-        eprintln!("[infantry] session {} ({}) opening on runner {} ({})", e.rec.id, e.rec.provider, entry.name, entry.kind);
+        infantry_core::ilog!(info, "[infantry] session {} ({}) opening on runner {} ({})", e.rec.id, e.rec.provider, entry.name, entry.kind);
         // RR-6: a remote runner is lent the harness key, the project's secrets and a git credential with each start, instead
         // of the key travelling in the plain env. `local` is lent nothing (it uses this machine's own keys).
         if entry.kind == "remote" {
@@ -1779,7 +1779,7 @@ impl Daemon {
             }
             let why = if why.trim().is_empty() { "nothing is listening on its link".to_string() } else { why.trim().to_string() };
             let msg = format!("the runner went offline: {why} (runner '{runner}')");
-            eprintln!("[infantry] session {} ({} on runner {runner}): {msg}", e.rec.id, e.rec.provider);
+            infantry_core::ilog!(info, "[infantry] session {} ({} on runner {runner}): {msg}", e.rec.id, e.rec.provider);
             if let Some(mut hs) = e.hs.take() {
                 hs.close(true);
             }
@@ -1897,7 +1897,7 @@ impl Daemon {
 
     fn fail_start(&self, e: &mut Entry, err: String) {
         e.turn_active = false;
-        eprintln!("[infantry] session {} ({} on runner {}) start FAILED: {}", e.rec.id, e.rec.provider, e.rec.runner, err);
+        infantry_core::ilog!(info, "[infantry] session {} ({} on runner {}) start FAILED: {}", e.rec.id, e.rec.provider, e.rec.runner, err);
         e.rec.last_error = Some(err.clone());
         e.rec.is_process_alive = false;
         Self::set_state(e, SessionState::Failed);
@@ -1972,7 +1972,7 @@ impl Daemon {
                 e.hs = None;
                 self.set_compacting(&mut e, false);
                 // Logging only: a session that dies (a remote start that exits at once included) is named in daemon.log.
-                eprintln!("[infantry] session {} ({} on runner {}) exited with code {}", e.rec.id, e.rec.provider, e.rec.runner, code.map_or("none".to_string(), |c| c.to_string()));
+                infantry_core::ilog!(info, "[infantry] session {} ({} on runner {}) exited with code {}", e.rec.id, e.rec.provider, e.rec.runner, code.map_or("none".to_string(), |c| c.to_string()));
                 // Tasks of a CLI that is gone are gone with it.
                 if !e.rec.background_tasks.is_empty() {
                     e.rec.background_tasks.clear();
@@ -2038,7 +2038,7 @@ impl Daemon {
         };
         if end == TurnEnd::Failed {
             // Logging only (daemon.log): a failed session says why, not only that it opened.
-            eprintln!("[infantry] session {} ({} on runner {}) FAILED: {}", e.rec.id, e.rec.provider, e.rec.runner, detail);
+            infantry_core::ilog!(info, "[infantry] session {} ({} on runner {}) FAILED: {}", e.rec.id, e.rec.provider, e.rec.runner, detail);
             e.rec.last_error = Some(detail.clone());
         } else {
             e.stats.assistant_turns += 1;

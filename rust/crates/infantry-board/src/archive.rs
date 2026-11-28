@@ -500,8 +500,8 @@ impl Board {
             std::thread::sleep(AUTO_CHECK_EVERY);
             match board.auto_archive(&publish) {
                 Ok(0) => {}
-                Ok(n) => eprintln!("[board] auto-archive: archived {n} done ticket(s) past {KEY}"),
-                Err(e) => eprintln!("[board] auto-archive failed: {e:?}"),
+                Ok(n) => infantry_core::ilog!(info, "[board] auto-archive: archived {n} done ticket(s) past {KEY}"),
+                Err(e) => infantry_core::ilog!(warn, "[board] auto-archive failed: {e:?}"),
             }
         });
     }

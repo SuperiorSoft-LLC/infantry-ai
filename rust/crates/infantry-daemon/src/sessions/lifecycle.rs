@@ -759,7 +759,7 @@ impl Daemon {
             let mut e = entry.lock().unwrap();
             if e.rec.waiting.is_some() || e.rec.dormant || !e.rec.queued.is_empty() {
                 e.reap_pending = false;
-                eprintln!("[infantry] done-worker reaper kept session {id}: it is waiting, parked or has queued messages");
+                infantry_core::ilog!(info, "[infantry] done-worker reaper kept session {id}: it is waiting, parked or has queued messages");
                 return false;
             }
             if e.turn_active {
@@ -769,7 +769,7 @@ impl Daemon {
         }
         let _ = self.stop_session(id, "done-worker reaper");
         if self.delete(id).is_ok() {
-            eprintln!("[infantry] removed worker session {id}: its ticket is done (autoRemoveDoneWorkers)");
+            infantry_core::ilog!(info, "[infantry] removed worker session {id}: its ticket is done (autoRemoveDoneWorkers)");
             true
         } else {
             false

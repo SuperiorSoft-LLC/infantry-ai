@@ -130,7 +130,7 @@ impl MailStore for JsonMailStore {
             sleep(Duration::from_millis(1));
         }
         if let Some(e) = failure {
-            eprintln!("[infantry] could not read mail store {}: {e}", self.file.display());
+            infantry_core::ilog!(warn, "[infantry] could not read mail store {}: {e}", self.file.display());
         }
         Vec::new()
     }

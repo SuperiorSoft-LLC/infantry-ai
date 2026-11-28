@@ -827,7 +827,7 @@ impl SessionObserver for WorkObserver {
         let d = self.dispatcher.clone();
         self.handle.spawn_blocking(move || {
             if let Err(e) = d.on_worker_died(&report) {
-                eprintln!("[infantry] dead-worker notice for {} failed: {e:?}", report.ticket_id);
+                infantry_core::ilog!(warn, "[infantry] dead-worker notice for {} failed: {e:?}", report.ticket_id);
             }
         });
     }
@@ -838,7 +838,7 @@ impl SessionObserver for WorkObserver {
         self.handle.spawn_blocking(move || {
             if let Some(r) = report {
                 if let Err(e) = d.on_done(&r) {
-                    eprintln!("[infantry] done protocol for {} failed: {e:?}", r.ticket_id);
+                    infantry_core::ilog!(warn, "[infantry] done protocol for {} failed: {e:?}", r.ticket_id);
                 }
             }
             m.session_idle(&id);

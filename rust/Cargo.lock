@@ -1269,6 +1269,7 @@ dependencies = [
 name = "infantry-core"
 version = "0.8.14"
 dependencies = [
+ "chrono",
  "infantry-protocol",
  "rusqlite",
  "serde",
@@ -1329,6 +1330,7 @@ name = "infantry-distribution"
 version = "0.8.14"
 dependencies = [
  "infantry-conformance",
+ "infantry-core",
  "infantry-daemon",
  "infantry-harness",
  "infantry-harness-claude",

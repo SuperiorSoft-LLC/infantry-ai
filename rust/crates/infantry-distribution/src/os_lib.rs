@@ -52,8 +52,8 @@ pub fn run_with_context(context_json: &str) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             // The host shows the LAST line: the plain reason stands alone on it.
-            eprintln!("[infantry] refusing to start (code 3)");
-            eprintln!("{e}");
+            infantry_core::ilog!(error, "[infantry] refusing to start (code 3)");
+            infantry_core::ilog!(info, "{e}");
             3
         }
     }

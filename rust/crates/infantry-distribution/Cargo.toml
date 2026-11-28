@@ -17,6 +17,7 @@ name = "infantry-daemon"
 path = "src/main.rs"
 
 [dependencies]
+infantry-core = { path = "../infantry-core" }
 infantry-daemon = { path = "../infantry-daemon" }
 infantry-harness = { path = "../infantry-harness" }
 infantry-harness-claude = { path = "../infantry-harness-claude" }

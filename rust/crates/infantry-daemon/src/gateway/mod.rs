@@ -272,7 +272,7 @@ impl Gateway {
                     let (mut sink, mut stream) = ws.split();
                     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
                     *self.up(owner).tx.lock().unwrap() = Some(tx);
-                    eprintln!("[infantry] gateway: {} upstream connected to the legacy backend", if owner { "owner" } else { "agent" });
+                    infantry_core::ilog!(info, "[infantry] gateway: {} upstream connected to the legacy backend", if owner { "owner" } else { "agent" });
                     was_up = true;
                     if owner {
                         self.write_port_file();
@@ -298,7 +298,7 @@ impl Gateway {
                 }
                 Err(e) => {
                     if was_up {
-                        eprintln!("[infantry] gateway: legacy backend unreachable ({e}); retrying");
+                        infantry_core::ilog!(info, "[infantry] gateway: legacy backend unreachable ({e}); retrying");
                         was_up = false;
                     }
                     tokio::time::sleep(delay).await;
@@ -408,7 +408,7 @@ impl Gateway {
                 merge_burst(&self.routes, burst, rust)
             }
             Err(e) => {
-                eprintln!("[infantry] gateway: no legacy burst for a new client ({e})");
+                infantry_core::ilog!(info, "[infantry] gateway: no legacy burst for a new client ({e})");
                 rust
             }
         }

@@ -88,7 +88,7 @@ impl WatchPorts for Ports {
             ..Default::default()
         };
         if let Err(e) = self.attention.raise(&r) {
-            eprintln!("[infantry] watchdog could not raise attention for {}: {e}", rec.id);
+            infantry_core::ilog!(warn, "[infantry] watchdog could not raise attention for {}: {e}", rec.id);
         }
         self.bus.emit(SESSION_STALLED, stalled_payload(rec, outcome, detail));
         // The lead (the session that spawned this worker) is told by mail; no lead = the attention item is the notice.
@@ -135,7 +135,7 @@ pub fn worker_down(attention: &AttentionStore, mail: &MailRouter, f: &WorkerDown
         ..Default::default()
     };
     if let Err(e) = attention.raise(&r) {
-        eprintln!("[infantry] could not raise attention for the failed worker {}: {e}", f.session_id);
+        infantry_core::ilog!(warn, "[infantry] could not raise attention for the failed worker {}: {e}", f.session_id);
     }
     f.lead.is_some_and(|lead| mail_lead(mail, lead, f.subject, f.detail))
 }

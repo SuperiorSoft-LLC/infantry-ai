@@ -111,7 +111,33 @@ pub fn frame_detail(frame: &str, data: &str) -> String {
     out
 }
 
-pub type SettingFn = Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;
+/// `limits.health.slowCallMs`: a `plugin_tool_call` that takes longer than this is logged at `info` when it finishes.
+pub const SLOW_CALL_KEY: &str = "limits.health.slowCallMs";
+/// `limits.health.slowCallMs` default.
+pub const SLOW_CALL_MS: u64 = 5000;
+
+/// Whether a frame's replies say it failed: an `error` frame, or a result with `isError: true`.
+pub fn replies_failed(replies: &[String]) -> bool {
+    replies.iter().any(|r| {
+        let v: Value = serde_json::from_str(r).unwrap_or(Value::Null);
+        if v["type"].as_str() == Some(crate::wire::ERROR) {
+            return true;
+        }
+        let data: Value = v["data"].as_str().and_then(|d| serde_json::from_str(d).ok()).unwrap_or(Value::Null);
+        data["isError"].as_bool() == Some(true)
+    })
+}
+
+/// LOG-TS-1: the finish line of a `plugin_tool_call`, or `None` when it was quick and ok (only the debug start line then).
+pub fn tool_call_finish_line(detail: &str, took_ms: u64, failed: bool, slow_ms: u64) -> Option<String> {
+    (failed || took_ms > slow_ms).then(|| {
+        let outcome = if failed { "error" } else { "ok" };
+        let slow = if took_ms > slow_ms { format!(" (slow, over {SLOW_CALL_KEY}={slow_ms})") } else { String::new() };
+        format!("[infantry] tool call {detail} finished in {took_ms} ms: {outcome}{slow}")
+    })
+}
+
+pub type SettingFn =Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;
 pub type NoticeFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
 pub type RestartFn = Arc<dyn Fn() + Send + Sync>;
 
@@ -166,6 +192,17 @@ impl HangWatch {
         Duration::from_secs(number(self.setting(STOP_BOUND_KEY)).filter(|n| *n > 0).unwrap_or(STOP_BOUND_SEC))
     }
 
+    /// LOG-TS-1: `log.level` (default `info`) takes effect within one watchdog round.
+    pub fn apply_log_level(&self) {
+        let level = self.setting(infantry_core::log::LEVEL_KEY).and_then(|v| v.as_str().and_then(infantry_core::log::Level::parse));
+        infantry_core::log::set_level(level.unwrap_or(infantry_core::log::Level::Info));
+    }
+
+    /// `limits.health.slowCallMs`.
+    pub fn slow_call_ms(&self) -> u64 {
+        number(self.setting(SLOW_CALL_KEY)).unwrap_or(SLOW_CALL_MS)
+    }
+
     fn files_kept(&self) -> usize {
         number(self.setting(HANG_FILES_KEY)).filter(|n| *n > 0).map(|n| n as usize).unwrap_or(HANG_FILES_KEEP)
     }
@@ -186,14 +223,14 @@ impl HangWatch {
         let path = write_hang_file(&health.state_dir.join(crate::health::DIR), now_ms, &body, self.files_kept());
         let what: Vec<String> = stalled.iter().map(|c| if c.detail.is_empty() { c.frame.clone() } else { format!("{} {}", c.frame, c.detail) }).collect();
         let shown = path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "(the hang file could not be written)".into());
-        eprintln!("[infantry] HANG: {} running longer than {} s: {}; details in {shown}", what.len(), after.as_secs(), what.join("; "));
+        infantry_core::ilog!(warn, "[infantry] HANG: {} running longer than {} s: {}; details in {shown}", what.len(), after.as_secs(), what.join("; "));
         health.journal.record("hang", Some(&what.join("; ")), Some(&shown));
         if let Some(n) = self.notice.get() {
             n("Infantry AI is stuck on a request", &format!("{} has run longer than {} s. Details: {shown}", what.join("; "), after.as_secs()));
         }
         if flag(self.setting(HANG_RESTART_KEY)) {
             if let Some(r) = self.restart.get() {
-                eprintln!("[infantry] HANG: {HANG_RESTART_KEY} is on: stopping cleanly so the app starts the daemon again");
+                infantry_core::ilog!(warn, "[infantry] HANG: {HANG_RESTART_KEY} is on: stopping cleanly so the app starts the daemon again");
                 health.journal.record("hang_restart", None, Some(&shown));
                 r();
             }
@@ -258,7 +295,10 @@ pub fn spawn_watch(daemon: &Arc<crate::sessions::Daemon>, build: &'static str, s
     let runtime = tokio::runtime::Handle::try_current().ok();
     let spawned = std::thread::Builder::new().name("infantry-hang-watch".into()).spawn(move || loop {
         let every = match weak.upgrade() {
-            Some(d) => d.health.hangs.check_every(),
+            Some(d) => {
+                d.health.hangs.apply_log_level();
+                d.health.hangs.check_every()
+            }
             None => return,
         };
         let mut slept = Duration::ZERO;
@@ -273,13 +313,40 @@ pub fn spawn_watch(daemon: &Arc<crate::sessions::Daemon>, build: &'static str, s
         d.health.hangs.check(&d.health, build, runtime.as_ref(), crate::sessions::now_ms());
     });
     if let Err(e) = spawned {
-        eprintln!("[infantry] WARNING: the hang watchdog did not start ({e}); hangs are not detected");
+        infantry_core::ilog!(warn, "[infantry] WARNING: the hang watchdog did not start ({e}); hangs are not detected");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_or_failed_tool_call_gets_a_finish_line_and_a_quick_ok_one_does_not() {
+        assert_eq!(tool_call_finish_line("infantry_board session=s1", 120, false, SLOW_CALL_MS), None);
+        let slow = tool_call_finish_line("infantry_board session=s1", 7200, false, SLOW_CALL_MS).unwrap();
+        assert_eq!(slow, "[infantry] tool call infantry_board session=s1 finished in 7200 ms: ok (slow, over limits.health.slowCallMs=5000)");
+        let failed = tool_call_finish_line("infantry_x", 3, true, SLOW_CALL_MS).unwrap();
+        assert_eq!(failed, "[infantry] tool call infantry_x finished in 3 ms: error");
+    }
+
+    #[test]
+    fn replies_failed_reads_is_error_and_error_frames() {
+        let ok = serde_json::json!({"type": "plugin_tool_result", "data": "{\"text\":\"t\",\"isError\":false}"}).to_string();
+        let bad = serde_json::json!({"type": "plugin_tool_result", "data": "{\"text\":\"t\",\"isError\":true}"}).to_string();
+        let err = serde_json::json!({"type": crate::wire::ERROR, "data": "nope"}).to_string();
+        assert!(!replies_failed(&[ok.clone()]));
+        assert!(replies_failed(&[ok, bad]));
+        assert!(replies_failed(&[err]));
+    }
+
+    #[test]
+    fn slow_call_ms_reads_the_setting() {
+        let w = HangWatch::default();
+        assert_eq!(w.slow_call_ms(), SLOW_CALL_MS);
+        w.set_settings(Arc::new(|k| (k == SLOW_CALL_KEY).then(|| serde_json::json!("250"))));
+        assert_eq!(w.slow_call_ms(), 250);
+    }
 
     #[test]
     fn a_call_past_the_threshold_is_reported_once_and_leaves_when_it_ends() {

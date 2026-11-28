@@ -116,7 +116,7 @@ impl SessionObserver for RemotePush {
         // Off the session's lock: git on another machine takes as long as it takes.
         std::thread::spawn(move || {
             if let Err(e) = ws.push(&runner, project.as_deref(), &path, &branch) {
-                eprintln!("[infantry] {e}");
+                infantry_core::ilog!(info, "[infantry] {e}");
             }
         });
     }

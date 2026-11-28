@@ -263,7 +263,7 @@ impl OwnerMail {
         match self.ports.mail.send(&m, true) {
             infantry_mail::mail::mailbox::MailResult::Sent(_) => true,
             infantry_mail::mail::mailbox::MailResult::Refused(why) => {
-                eprintln!("[infantry] owner mail '{subject}' refused: {why}");
+                infantry_core::ilog!(info, "[infantry] owner mail '{subject}' refused: {why}");
                 false
             }
         }

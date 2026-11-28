@@ -287,11 +287,22 @@ async fn answer(daemon: &Arc<Daemon>, env: Envelope, conn: &mut Conn, owner: boo
             let mut job = tokio::task::spawn_blocking(move || {
                 let t = std::time::Instant::now();
                 // DAEMON-HANG-1: in flight until it returns, so the watchdog sees a call that never does.
-                let _running = d.health.hangs.inflight.begin(&env.r#type, crate::hang::frame_detail(&env.r#type, &env.data), crate::sessions::now_ms());
+                let detail = crate::hang::frame_detail(&env.r#type, &env.data);
+                let tool_call = env.r#type == crate::compose::PLUGIN_TOOL_CALL;
+                if tool_call {
+                    infantry_core::ilog!(debug, "[infantry] tool call {detail} started");
+                }
+                let _running = d.health.hangs.inflight.begin(&env.r#type, detail.clone(), crate::sessions::now_ms());
                 let replies = u.handle(env, owner);
+                if tool_call {
+                    let took = t.elapsed().as_millis() as u64;
+                    if let Some(l) = crate::hang::tool_call_finish_line(&detail, took, crate::hang::replies_failed(&replies), d.health.hangs.slow_call_ms()) {
+                        infantry_core::ilog!(info, "{l}");
+                    }
+                }
                 if timings {
                     let out: usize = replies.iter().map(String::len).sum();
-                    eprintln!("[hop] frame {ty} in={bytes_in}B answered in {:.1}ms out={out}B replies={}", t.elapsed().as_secs_f64() * 1000.0, replies.len());
+                    infantry_core::ilog!(info, "[hop] frame {ty} in={bytes_in}B answered in {:.1}ms out={out}B replies={}", t.elapsed().as_secs_f64() * 1000.0, replies.len());
                 }
                 replies
             });
@@ -310,7 +321,7 @@ async fn answer(daemon: &Arc<Daemon>, env: Envelope, conn: &mut Conn, owner: boo
     drop(running);
     if timings {
         let out: usize = replies.iter().map(String::len).sum();
-        eprintln!("[hop] frame {ty} in={bytes_in}B answered in {:.1}ms out={out}B replies={}", t.elapsed().as_secs_f64() * 1000.0, replies.len());
+        infantry_core::ilog!(info, "[hop] frame {ty} in={bytes_in}B answered in {:.1}ms out={out}B replies={}", t.elapsed().as_secs_f64() * 1000.0, replies.len());
     }
     replies
 }
@@ -637,7 +648,7 @@ pub async fn serve_os(
     let r = tokio::select! {
         r = std::future::IntoFuture::into_future(serving) => r,
         _ = async { asked.notified().await; tokio::time::sleep(bound).await } => {
-            eprintln!("[infantry] stop: open requests did not finish within {} s ({}); stopping without them", bound.as_secs(), crate::hang::STOP_BOUND_KEY);
+            infantry_core::ilog!(info, "[infantry] stop: open requests did not finish within {} s ({}); stopping without them", bound.as_secs(), crate::hang::STOP_BOUND_KEY);
             daemon.health.journal.record("stop_slow", Some("requests still open"), None);
             Ok(())
         }
@@ -653,7 +664,7 @@ pub async fn serve_os(
     daemon.health.journal.end(if r.is_ok() { "clean stop" } else { "server error" });
     let health = daemon.clone();
     if tokio::time::timeout(bound, tokio::task::spawn_blocking(move || daemon.shutdown())).await.is_err() {
-        eprintln!("[infantry] stop: ending the sessions took longer than {} s ({}); stopping without waiting", bound.as_secs(), crate::hang::STOP_BOUND_KEY);
+        infantry_core::ilog!(info, "[infantry] stop: ending the sessions took longer than {} s ({}); stopping without waiting", bound.as_secs(), crate::hang::STOP_BOUND_KEY);
         health.health.journal.record("stop_slow", Some("sessions did not end"), None);
     }
     r

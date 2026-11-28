@@ -39,7 +39,7 @@ pub struct UsageDeps {
 
 impl UsageDeps {
     pub fn new(state_dir: impl Into<PathBuf>, worker_meters: WorkerMeters) -> Self {
-        UsageDeps { state_dir: state_dir.into(), store: None, worker_meters, limits: None, clock: util::system_clock(), log: Arc::new(|m| eprintln!("{m}")) }
+        UsageDeps { state_dir: state_dir.into(), store: None, worker_meters, limits: None, clock: util::system_clock(), log: Arc::new(|m| infantry_core::ilog!(info, "{m}")) }
     }
 }
 

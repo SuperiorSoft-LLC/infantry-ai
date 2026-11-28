@@ -442,7 +442,7 @@ pub fn ensure_bootstrap(plugins_dir: &Option<PathBuf>, cfg: &InstallConfig) -> O
     match place(dir, &offer) {
         Ok(_) => Some(offer.id),
         Err(e) => {
-            eprintln!("[infantry] bootstrap plugin {id} not installed: {e}");
+            infantry_core::ilog!(info, "[infantry] bootstrap plugin {id} not installed: {e}");
             None
         }
     }

@@ -77,7 +77,7 @@ pub fn append(state_dir: &Path, sid: &str, seq: i64, frame: &str, history: &VecD
     match try_append(state_dir, sid, seq, frame, history, lines, keep) {
         Ok(n) => n,
         Err(e) => {
-            eprintln!("[infantry] could not save frame {seq} of session {sid} (history on disk now has a hole): {e}");
+            infantry_core::ilog!(warn, "[infantry] could not save frame {seq} of session {sid} (history on disk now has a hole): {e}");
             lines
         }
     }

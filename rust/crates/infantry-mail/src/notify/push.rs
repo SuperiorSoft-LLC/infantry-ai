@@ -323,7 +323,7 @@ fn write(p: &Path, text: String) {
     let tmp = p.with_extension("json.tmp");
     let res = fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, p));
     if let Err(e) = res {
-        eprintln!("[infantry] notify: could not write {}: {e}", p.display());
+        infantry_core::ilog!(warn, "[infantry] notify: could not write {}: {e}", p.display());
     }
 }
 

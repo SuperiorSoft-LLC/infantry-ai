@@ -49,7 +49,7 @@ fn default_state_dir() -> PathBuf {
 }
 
 fn fail(msg: String) -> ! {
-    eprintln!("[infantry] refusing to start: {msg}");
+    infantry_core::ilog!(error, "[infantry] refusing to start: {msg}");
     std::process::exit(2);
 }
 
@@ -85,7 +85,7 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
     let os_env = os_env.filter(|o| {
         let applies = os_app::applies_to(o, explicit_state.as_deref());
         if !applies {
-            eprintln!("[infantry] BATTALION_* present but the state dir was given explicitly and is not the OS's: not running as an OS app");
+            infantry_core::ilog!(info, "[infantry] BATTALION_* present but the state dir was given explicitly and is not the OS's: not running as an OS app");
         }
         applies
     });
@@ -112,7 +112,7 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
         match infantry_daemon::phone::migrate_standalone(&state_dir, infantry_daemon::phone::standalone_settings_dir().as_deref(), infantry_daemon::phone::standalone_default_state().as_deref()) {
             Ok(true) => println!("[infantry] phone access carried over from the standalone app"),
             Ok(false) => {}
-            Err(e) => eprintln!("[infantry] phone access was not carried over: {e}"),
+            Err(e) => infantry_core::ilog!(info, "[infantry] phone access was not carried over: {e}"),
         }
     }
     let launch = match &os_env {
@@ -179,7 +179,7 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
             Some(composed)
         }
         Err(e) => {
-            eprintln!("[infantry] units not composed, serving the sessions frames only: {e}");
+            infantry_core::ilog!(info, "[infantry] units not composed, serving the sessions frames only: {e}");
             None
         }
     };
@@ -225,7 +225,7 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
             Err(e) if os_runtime.is_some() && !auth::is_loopback_host(&host) => {
                 let why = format!("Phone connections are on, but port {port} is in use ({e}), so Infantry AI started on this computer only. Close what uses the port, then restart the app.");
                 infantry_daemon::phone::write_note(&state_dir, &why);
-                eprintln!("[infantry] {why}");
+                infantry_core::ilog!(info, "[infantry] {why}");
                 let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap_or_else(|e| fail(format!("no loopback port could be bound ({e})")));
                 (l, "127.0.0.1".to_string())
             }
@@ -280,7 +280,7 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
             println!("[infantry] gateway mode: frames no Rust unit owns go to the legacy backend on 127.0.0.1:{}", g.legacy.port);
         }
         if let Err(e) = server::serve_os(listener, app, gateway, os_runtime.clone(), stop).await {
-            eprintln!("[infantry] server stopped: {e}");
+            infantry_core::ilog!(info, "[infantry] server stopped: {e}");
         }
         let _ = std::fs::remove_file(state_dir.join("daemon.port"));
         if let Some(os) = &os_runtime {
@@ -292,7 +292,7 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
     let bound = stopping.health.hangs.stop_bound();
     let left = stopping.health.hangs.inflight.snapshot();
     if !left.is_empty() {
-        eprintln!("[infantry] stop: {} call(s) still running; waiting at most {} s for them ({})", left.len(), bound.as_secs(), infantry_daemon::hang::STOP_BOUND_KEY);
+        infantry_core::ilog!(info, "[infantry] stop: {} call(s) still running; waiting at most {} s for them ({})", left.len(), bound.as_secs(), infantry_daemon::hang::STOP_BOUND_KEY);
     }
     rt.shutdown_timeout(bound);
     Ok(())

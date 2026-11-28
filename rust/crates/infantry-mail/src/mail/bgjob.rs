@@ -320,7 +320,7 @@ impl BgJobNotifier {
     }
 
     fn skipped(&self, job: &BgJob, kind: Option<Kind>, why: &str) {
-        eprintln!("[infantry] bg notice skipped: job {} kind {}: {why}", job.id, kind.map(|k| format!("{k:?}").to_lowercase()).unwrap_or_else(|| "status".into()));
+        infantry_core::ilog!(info, "[infantry] bg notice skipped: job {} kind {}: {why}", job.id, kind.map(|k| format!("{k:?}").to_lowercase()).unwrap_or_else(|| "status".into()));
     }
 
     fn note(&self, session: &str, job: &BgJob, subject: String, verdict: &str) -> MailSendRequest {
@@ -564,7 +564,7 @@ impl BgJobNotifier {
             }
         }
         for (sid, job) in hang_end {
-            eprintln!("[infantry] hang-watch: ending job {} (session {sid})", job.id);
+            infantry_core::ilog!(info, "[infantry] hang-watch: ending job {} (session {sid})", job.id);
             self.host.end_tree(&sid, &job);
         }
         for (sid, job, req) in outgoing {

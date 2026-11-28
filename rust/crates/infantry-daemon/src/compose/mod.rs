@@ -132,7 +132,7 @@ fn clock() -> Arc<dyn Fn() -> i64 + Send + Sync> {
 }
 
 fn log_line(m: &str) {
-    eprintln!("[infantry] {m}");
+    infantry_core::ilog!(info, "[infantry] {m}");
 }
 
 /// `<dir>` of a project (its `directory`), when it names one.
@@ -278,7 +278,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         // PACE-UNIFY-1: the old private file's keys move into settings once (the file is kept).
         let moved = infantry_usage::config::migrate_file(&state_dir.join("usage-settings.json"), store.as_ref());
         if !moved.is_empty() {
-            eprintln!("usage: copied {} from usage-settings.json into settings", moved.join(", "));
+            infantry_core::ilog!(info, "usage: copied {} from usage-settings.json into settings", moved.join(", "));
         }
         let mut deps = UsageDeps::new(state_dir, meters);
         deps.store = Some(store);

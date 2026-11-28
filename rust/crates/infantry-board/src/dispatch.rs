@@ -1108,7 +1108,7 @@ impl Dispatcher {
     /// top ready ticket assigned to the same agent or role. None = nothing started.
     pub fn drain(&self, seat: &Seat) -> Option<TicketAnswer> {
         if !self.env.auto_start_next(seat.project_id.as_deref()) {
-            eprintln!("[board] auto-start skipped: hooks.json autoStart=false (project {})", seat.project_id.as_deref().unwrap_or("none"));
+            infantry_core::ilog!(info, "[board] auto-start skipped: hooks.json autoStart=false (project {})", seat.project_id.as_deref().unwrap_or("none"));
             return None;
         }
         let (rows, links, _) = self.board.rows().ok()?;
@@ -1142,7 +1142,7 @@ impl Dispatcher {
                         lane_role.as_deref().unwrap_or("agent"),
                         seat.project_id.as_deref().unwrap_or("none")
                     );
-                    eprintln!("[board] auto-start {id}: {why}");
+                    infantry_core::ilog!(info, "[board] auto-start {id}: {why}");
                     self.hook(hooks::TICKET_AUTO_STARTED, &id, seat.project_id.as_deref(), json!({ "reason": why, "role": seat.role }));
                     return Some(a);
                 }
@@ -1583,7 +1583,7 @@ impl Dispatcher {
     fn report_done(&self, row: &TicketRow, summary: Option<&str>) {
         // TICKET-FILES: the files the ticket changed, recorded once when it goes done (a git failure records nothing).
         if let Err(e) = self.board.record_ticket_files(row, None) {
-            eprintln!("[board] ticket_files: recording {} failed: {e}", row.id);
+            infantry_core::ilog!(warn, "[board] ticket_files: recording {} failed: {e}", row.id);
         }
         if !self.auto_report() {
             return;

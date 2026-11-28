@@ -157,7 +157,7 @@ impl OwnerQuestions {
     fn mail(&self, q: &OwnerQuestion, (subject, body): (String, String)) {
         let thread = thread_of(&q.id);
         if !self.host.notify(&q.session_id, &subject, &format!("{body}\n(thread {thread})"), &thread) {
-            eprintln!("[infantry] question {} mail not delivered (the asking session is gone)", q.id);
+            infantry_core::ilog!(info, "[infantry] question {} mail not delivered (the asking session is gone)", q.id);
         }
     }
 

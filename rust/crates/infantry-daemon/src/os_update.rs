@@ -57,7 +57,7 @@ pub fn prepare(daemon: &Arc<Daemon>, os: &OsRuntime, req: &Request) -> serde_jso
         *os.prepare_since.lock().unwrap_or_else(|p| p.into_inner()) = None;
         let _ = std::fs::remove_file(state_dir.join(RESUME_FILE));
         daemon.pause_turns(false);
-        eprintln!("[infantry] update put off: new turns start again");
+        infantry_core::ilog!(info, "[infantry] update put off: new turns start again");
         return serde_json::json!({"ready": false, "cancelled": true});
     }
     daemon.pause_turns(true);
@@ -70,7 +70,7 @@ pub fn prepare(daemon: &Arc<Daemon>, os: &OsRuntime, req: &Request) -> serde_jso
     }
     match write_resume(&state_dir, req.to.as_deref(), &running) {
         Ok(()) => {
-            eprintln!("[infantry] ready for the update{}: {} turn(s) to resume after the restart", req.to.as_deref().map(|t| format!(" to {t}")).unwrap_or_default(), running.len());
+            infantry_core::ilog!(info, "[infantry] ready for the update{}: {} turn(s) to resume after the restart", req.to.as_deref().map(|t| format!(" to {t}")).unwrap_or_default(), running.len());
             serde_json::json!({"ready": true})
         }
         // Not ready: stopping now would lose the turns to resume. The OS asks again (or the person chooses).
@@ -127,7 +127,7 @@ pub fn after_restart(daemon: &Arc<Daemon>) -> Option<Resumed> {
     for id in &cut {
         match daemon.deliver(id, &text) {
             Ok(()) => sessions.push(id.clone()),
-            Err(e) => eprintln!("[infantry] after the update, session {id} could not be resumed: {e}"),
+            Err(e) => infantry_core::ilog!(warn, "[infantry] after the update, session {id} could not be resumed: {e}"),
         }
     }
     for id in daemon.send_held() {
@@ -136,7 +136,7 @@ pub fn after_restart(daemon: &Arc<Daemon>) -> Option<Resumed> {
         }
     }
     let r = Resumed { to, sessions };
-    eprintln!("[infantry] {}", r.line());
+    infantry_core::ilog!(info, "[infantry] {}", r.line());
     Some(r)
 }
 
