@@ -283,8 +283,11 @@ async fn answer(daemon: &Arc<Daemon>, env: Envelope, conn: &mut Conn, owner: boo
     if !crate::sessions::owns(&env.r#type) {
         if let Some(u) = daemon.units().filter(|u| u.owns(&env.r#type)) {
             let (ty, bytes_in) = (env.r#type.clone(), env.data.len());
+            let d = daemon.clone();
             let mut job = tokio::task::spawn_blocking(move || {
                 let t = std::time::Instant::now();
+                // DAEMON-HANG-1: in flight until it returns, so the watchdog sees a call that never does.
+                let _running = d.health.hangs.inflight.begin(&env.r#type, crate::hang::frame_detail(&env.r#type, &env.data), crate::sessions::now_ms());
                 let replies = u.handle(env, owner);
                 if timings {
                     let out: usize = replies.iter().map(String::len).sum();
@@ -302,7 +305,9 @@ async fn answer(daemon: &Arc<Daemon>, env: Envelope, conn: &mut Conn, owner: boo
         }
     }
     let (ty, bytes_in, t) = (env.r#type.clone(), env.data.len(), std::time::Instant::now());
+    let running = daemon.health.hangs.inflight.begin(&ty, String::new(), crate::sessions::now_ms());
     let replies = daemon.handle(env, conn);
+    drop(running);
     if timings {
         let out: usize = replies.iter().map(String::len).sum();
         eprintln!("[hop] frame {ty} in={bytes_in}B answered in {:.1}ms out={out}B replies={}", t.elapsed().as_secs_f64() * 1000.0, replies.len());
@@ -616,7 +621,28 @@ pub async fn serve_os(
     }
     let tunnel_app = app.clone();
     let tunnel_task = tunnel.map(|t| tokio::spawn(async move { let _ = axum::serve(t, tunnel_router(tunnel_app)).await; }));
-    let r = axum::serve(listener, router_with(app, gateway.clone(), os).into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(shutdown).await;
+    // DAEMON-HANG-1: the hang watchdog runs on its own thread for as long as this server does.
+    let watch_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::hang::spawn_watch(&daemon, BUILD, watch_stop.clone());
+    // A stop drains the open connections for at most `limits.health.stopBoundSec`; a request stuck on the blocking
+    // pool no longer keeps the server from ending.
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let asked2 = asked.clone();
+    let shutdown = async move {
+        shutdown.await;
+        asked2.notify_one();
+    };
+    let serving = axum::serve(listener, router_with(app, gateway.clone(), os).into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(shutdown);
+    let bound = daemon.health.hangs.stop_bound();
+    let r = tokio::select! {
+        r = std::future::IntoFuture::into_future(serving) => r,
+        _ = async { asked.notified().await; tokio::time::sleep(bound).await } => {
+            eprintln!("[infantry] stop: open requests did not finish within {} s ({}); stopping without them", bound.as_secs(), crate::hang::STOP_BOUND_KEY);
+            daemon.health.journal.record("stop_slow", Some("requests still open"), None);
+            Ok(())
+        }
+    };
+    watch_stop.store(true, std::sync::atomic::Ordering::SeqCst);
     if let Some(g) = &gateway {
         g.stop();
     }
@@ -625,6 +651,10 @@ pub async fn serve_os(
         t.abort();
     }
     daemon.health.journal.end(if r.is_ok() { "clean stop" } else { "server error" });
-    tokio::task::spawn_blocking(move || daemon.shutdown()).await.ok();
+    let health = daemon.clone();
+    if tokio::time::timeout(bound, tokio::task::spawn_blocking(move || daemon.shutdown())).await.is_err() {
+        eprintln!("[infantry] stop: ending the sessions took longer than {} s ({}); stopping without waiting", bound.as_secs(), crate::hang::STOP_BOUND_KEY);
+        health.health.journal.record("stop_slow", Some("sessions did not end"), None);
+    }
     r
 }

@@ -16,6 +16,7 @@ pub mod harness;
 pub mod lender;
 pub mod tunnel;
 pub mod boot;
+pub mod hang;
 pub mod health;
 pub mod mcp;
 pub mod mode;

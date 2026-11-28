@@ -210,6 +210,9 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
         })
         .unwrap_or_else(|e| fail(e))
     });
+    // DAEMON-HANG-1: `health.hangRestart` ends the daemon the graceful way; its supervisor starts it again.
+    daemon.health.hangs.set_restart(Arc::new(|| STOP.notify_one()));
+    let stopping = daemon.clone();
     rt.block_on(async move {
         let (listener, host) = match infantry_daemon::listen::bind_exclusive(host.as_str(), port) {
             Ok(l) => {
@@ -284,6 +287,14 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
             os.clear_ready();
         }
     });
+    // DAEMON-HANG-1: dropping the runtime waits for every blocking task, so one stuck call kept the daemon (and the app
+    // that runs it) from ever returning. The stop waits at most `limits.health.stopBoundSec`, then leaves them.
+    let bound = stopping.health.hangs.stop_bound();
+    let left = stopping.health.hangs.inflight.snapshot();
+    if !left.is_empty() {
+        eprintln!("[infantry] stop: {} call(s) still running; waiting at most {} s for them ({})", left.len(), bound.as_secs(), infantry_daemon::hang::STOP_BOUND_KEY);
+    }
+    rt.shutdown_timeout(bound);
     Ok(())
 }
 

@@ -1328,6 +1328,7 @@ dependencies = [
 name = "infantry-distribution"
 version = "0.8.14"
 dependencies = [
+ "infantry-conformance",
  "infantry-daemon",
  "infantry-harness",
  "infantry-harness-claude",

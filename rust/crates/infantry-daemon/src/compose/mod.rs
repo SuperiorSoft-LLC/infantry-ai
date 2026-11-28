@@ -891,6 +891,15 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         }));
     }
     armory.clone().spawn();
+    // DAEMON-HANG-1: the hang watchdog reads its limits from the settings and raises a hang as an error notice.
+    {
+        let settings = settings::SettingsUnit { db: db.clone() };
+        daemon.health.hangs.set_settings(Arc::new(move |k: &str| settings.app(k)));
+        let hub = hub.clone();
+        daemon.health.hangs.set_notice(Arc::new(move |title, body| {
+            hub.post(infantry_mail::notify::hub::Notification { title: title.into(), body: body.into(), level: infantry_mail::notify::hub::NotificationLevel::Error, ..Default::default() }, "health");
+        }));
+    }
     let mut units: Vec<Arc<dyn FrameUnit>> = vec![
         Arc::new(projects_unit),
         Arc::new(git_unit),

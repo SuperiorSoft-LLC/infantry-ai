@@ -382,12 +382,14 @@ pub struct Health {
     pub journal: HealthJournal,
     pub bridges: Bridges,
     pub state_dir: PathBuf,
+    /// DAEMON-HANG-1: the frames in flight and the hang watchdog's wiring.
+    pub hangs: crate::hang::HangWatch,
     port: AtomicU16,
 }
 
 impl Health {
     pub fn new(state_dir: &Path) -> Health {
-        Health { journal: HealthJournal::new(state_dir), bridges: Bridges::default(), state_dir: state_dir.to_path_buf(), port: AtomicU16::new(0) }
+        Health { journal: HealthJournal::new(state_dir), bridges: Bridges::default(), state_dir: state_dir.to_path_buf(), hangs: Default::default(), port: AtomicU16::new(0) }
     }
 
     pub fn started(&self, port: u16, build: &str) {

@@ -54,8 +54,12 @@ uses when the key is unset, where it sits next to the key; otherwise read the co
 | `limits.concurrency.maxDepth` |  | `rust/crates/infantry-daemon/src/compose/scope.rs` |
 | `limits.health.crashFiles` | `20` | `rust/crates/infantry-daemon/src/health.rs` |
 | `limits.health.eventTail` | `10` | `rust/crates/infantry-daemon/src/health.rs` |
+| `limits.health.hangAfterSec` | `60` | `rust/crates/infantry-daemon/src/hang.rs` |
+| `limits.health.hangCheckSec` | `5` | `rust/crates/infantry-daemon/src/hang.rs` |
+| `limits.health.hangFiles` | `20` | `rust/crates/infantry-daemon/src/hang.rs` |
 | `limits.health.maxEvents` | `200` | `rust/crates/infantry-daemon/src/health.rs` |
 | `limits.health.panicLogBytes` | `256 * 1024` | `rust/crates/infantry-daemon/src/health.rs` |
+| `limits.health.stopBoundSec` | `20` | `rust/crates/infantry-daemon/src/hang.rs` |
 | `limits.mail.maxPerThread` |  | `rust/crates/infantry-mail/src/mail/mailbox.rs` |
 | `limits.mail.perSenderPerWindow` |  | `rust/crates/infantry-mail/src/mail/mailbox.rs` |
 | `limits.mail.windowMinutes` |  | `rust/crates/infantry-mail/src/mail/mailbox.rs` |

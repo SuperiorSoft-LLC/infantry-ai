@@ -10,6 +10,7 @@ mod background_tasks;
 mod context_limit;
 mod fresh_state;
 mod gateway;
+mod hang_watch;
 mod hung_child;
 mod migrated_state;
 mod owner_first;
