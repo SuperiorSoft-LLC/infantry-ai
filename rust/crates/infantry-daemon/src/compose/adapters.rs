@@ -680,6 +680,19 @@ pub struct WorkObserver {
     pub handle: tokio::runtime::Handle,
 }
 
+impl WorkObserver {
+    /// A ticket worker's turn started or ended, or its process went: push a fresh `usage_report` so every client's
+    /// running count matches the start gate (it was only pushed on the limits refresh). Off the observer's call, which
+    /// may hold the session entry, and after the state change it reports.
+    fn push_usage(&self, rec: &SessionRecord) {
+        if rec.ticket_id.is_none() {
+            return;
+        }
+        let usage = self.usage.clone();
+        self.handle.spawn_blocking(move || usage.publish_report());
+    }
+}
+
 fn usage_info(r: &SessionRecord) -> UsageSession {
     UsageSession { id: r.id.clone(), run_count: r.run_count as i64, ticket_id: r.ticket_id.clone(), role: r.role.clone(), provider: r.provider.clone(), model: r.model.clone() }
 }
@@ -813,12 +826,14 @@ impl SessionObserver for WorkObserver {
     fn on_turn(&self, rec: &SessionRecord, _text: &str) {
         let origin = if rec.ticket_id.is_some() || rec.spawner_session_id.is_some() { TurnOrigin::Agent } else { TurnOrigin::Owner };
         self.usage.on_turn(&usage_info(rec), &origin);
+        self.push_usage(rec);
     }
     fn on_stdout(&self, rec: &SessionRecord, line: &str) {
         self.usage.on_stdout(&usage_info(rec), line);
     }
     fn on_exit(&self, rec: &SessionRecord) {
         self.usage.on_exit(&usage_info(rec));
+        self.push_usage(rec);
     }
     fn on_rest_exit(&self, rec: &SessionRecord, code: Option<i32>) {
         let Some(ticket) = rec.ticket_id.clone() else { return };
@@ -832,6 +847,7 @@ impl SessionObserver for WorkObserver {
         });
     }
     fn on_turn_end(&self, rec: &SessionRecord, outcome: &str, detail: &str) {
+        self.push_usage(rec);
         let (id, ticket) = (rec.id.clone(), rec.ticket_id.clone());
         let (d, m) = (self.dispatcher.clone(), self.mail.clone());
         let report = ticket.map(|t| DoneReport { ticket_id: t, session_id: id.clone(), outcome: outcome.to_string(), detail: Some(detail.to_string()).filter(|s| !s.is_empty()), background_running: rec.background_tasks.len() as u32 });

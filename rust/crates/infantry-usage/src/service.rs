@@ -332,6 +332,17 @@ impl UsageService {
 
     // ---- background ----
 
+    /// Pushes a fresh `usage_report` to every client now (no-op before [`UsageService::start_background`]). Call it when a
+    /// ticket worker starts or ends, so a client's "N of M workers running" line follows the start gate's count instead
+    /// of the last limits refresh.
+    pub fn publish_report(&self) {
+        let bus = self.bus.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(b) = bus {
+            let r = self.report();
+            b.publish(self.report_envelope(&r));
+        }
+    }
+
     /// Frames the background work pushes: `usage_report` after every refresh, `limits` alongside it.
     pub fn report_envelope(&self, report: &UsageReport) -> Envelope {
         Envelope::new(frames::USAGE_REPORT, serde_json::to_string(report).unwrap_or_default())
@@ -415,5 +426,34 @@ impl UsageService {
         for mut t in self.tickers.lock().unwrap_or_else(|p| p.into_inner()).drain(..) {
             t.stop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::MemoryStore;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_worker_start_pushes_a_report_with_the_running_count() {
+        let dir = std::env::temp_dir().join(format!("infantry-usage-push-{}", std::process::id()));
+        let workers = Arc::new(AtomicUsize::new(0));
+        let w = workers.clone();
+        let mut deps = UsageDeps::new(&dir, Arc::new(move || vec!["claude".to_string(); w.load(Ordering::SeqCst)]));
+        deps.store = Some(Arc::new(MemoryStore::default()));
+        let svc = UsageService::open(deps);
+        svc.publish_report(); // before the bus is known: nothing to push, no panic
+        let bus = EventBus::new(16);
+        let mut rx = bus.subscribe();
+        svc.start_background(bus);
+        workers.store(1, Ordering::SeqCst);
+        svc.publish_report();
+        let env = rx.try_recv().expect("a usage_report is pushed when a worker starts");
+        assert_eq!(env.r#type, frames::USAGE_REPORT);
+        let r: UsageReport = serde_json::from_str(&env.data).unwrap();
+        assert_eq!(r.meters.iter().find(|m| m.meter == "claude").map(|m| m.running), Some(1));
+        svc.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
