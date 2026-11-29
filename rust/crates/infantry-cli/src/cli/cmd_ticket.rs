@@ -484,6 +484,22 @@ fn save_notify(ctx: &mut Ctx, p: &Parsed, ticket_id: &str, created: bool) -> Res
     }
 }
 
+/// PROJECT-RESOLVE-1: the project a new ticket is filed under, resolved like the MCP bridge does: `--project`, else
+/// `INFANTRY_PROJECT_ID`, else the `.infantry` config's project, else the project registered for this folder.
+fn ticket_project(ctx: &mut Ctx, p: &Parsed) -> Result<Option<String>, String> {
+    if let Some(given) = Some(board_project(p, ctx.getenv)).filter(|x| !x.trim().is_empty()) {
+        return Ok(Some(given));
+    }
+    if let Some(c) = crate::config::load(&ctx.cwd).ok().flatten().and_then(|c| c.project_id).filter(|x| !x.trim().is_empty()) {
+        return Ok(Some(c));
+    }
+    let answer = ctx.stream().request(&Envelope::new("project_list", ""), "projects", "project_list", true)?;
+    let rows: Vec<Value> = serde_json::from_str(&answer.data).unwrap_or_default();
+    let projects: Vec<(String, String)> = rows.iter().filter_map(|r| Some((s(r, "id")?, s(r, "directory").unwrap_or_default()))).collect();
+    let cwd = ctx.cwd.clone();
+    Ok(crate::config::project_for_dir(&projects, &cwd))
+}
+
 /// Whether the daemon lists a project with this exact id (a ticket under an unknown project is refused).
 fn project_known(ctx: &mut Ctx, id: &str) -> Result<bool, String> {
     let answer = ctx.stream().request(&Envelope::new("project_list", ""), "projects", "project_list", true)?;
@@ -495,7 +511,7 @@ fn project_known(ctx: &mut Ctx, id: &str) -> Result<bool, String> {
 fn create(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     check_contract(ctx)?;
     let title = p.val("title").unwrap_or("").trim().to_string();
-    let project = Some(board_project(p, ctx.getenv)).filter(|x| !x.trim().is_empty());
+    let project = ticket_project(ctx, p)?;
     if let Some(pid) = project.as_deref() {
         if !project_known(ctx, pid)? {
             ctx.err(format!("error: unknown project '{}': `infantry project list` shows the project ids", pid.chars().take(80).collect::<String>()));
@@ -553,7 +569,7 @@ fn create(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
 fn checkout(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     check_contract(ctx)?;
     let title = p.args.get(1).map(String::as_str).or(p.val("title")).unwrap_or("").trim().to_string();
-    let project = Some(board_project(p, ctx.getenv)).filter(|x| !x.trim().is_empty());
+    let project = ticket_project(ctx, p)?;
     if let Some(pid) = project.as_deref() {
         if !project_known(ctx, pid)? {
             ctx.err(format!("error: unknown project '{}': `infantry project list` shows the project ids", pid.chars().take(80).collect::<String>()));
@@ -569,8 +585,11 @@ fn checkout(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
 fn update(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     check_contract(ctx)?;
     let project = Some(board_project(p, ctx.getenv)).filter(|x| !x.trim().is_empty());
-    let Some(full) = resolve_id(ctx, p.args[1].trim(), project.as_deref().unwrap_or(""))? else { return Ok(1) };
-    let Ok(epic_id) = epic_for(ctx, p, project.as_deref())? else { return Ok(2) };
+    let Some(found) = resolve_ticket(ctx, p.args[1].trim(), project.as_deref().unwrap_or(""))? else { return Ok(1) };
+    let full = s(&found, "id").unwrap_or_default();
+    // PROJECT-RESOLVE-1: --epic names an epic of the ticket's own project, whatever the flag / env project is.
+    let own = s(&found, "projectId").filter(|x| !x.trim().is_empty()).or(project.clone());
+    let Ok(epic_id) = epic_for(ctx, p, own.as_deref())? else { return Ok(2) };
     let (add, remove) = (p.vals("image"), p.vals("remove-image"));
     let images = if add.is_empty() && remove.is_empty() {
         None

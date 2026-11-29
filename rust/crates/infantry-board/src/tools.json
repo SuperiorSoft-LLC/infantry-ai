@@ -176,6 +176,10 @@
      "type": "string",
      "description": "File the ticket under this epic (id or name), or none to clear."
     },
+    "epicId": {
+     "type": "string",
+     "description": "Same as epic (accepted like ticket create does)."
+    },
     "notify": {
      "type": "array",
      "items": {

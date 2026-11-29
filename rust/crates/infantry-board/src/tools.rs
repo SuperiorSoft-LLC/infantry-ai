@@ -292,7 +292,7 @@ pub fn call(ctx: &Ctx, name: &str, a: &Map<String, Value>, who: &Caller) -> Opti
             let t = board.find(&s(a, "ticketId").ok_or("ticketId is required")?).map_err(err)?;
             let mut req = TicketSave { id: Some(t.id.clone()), ..Default::default() };
             save_fields(a, &mut req)?;
-            if let Some(e) = s(a, "epic") {
+            if let Some(e) = s(a, "epic").or_else(|| s(a, "epicId")) {
                 req.epic_id = epic_id(ctx.work, t.project_id.as_deref(), &e)?;
             }
             let saved_t = board.save(req, ctx.publish).map_err(err)?.ticket;
