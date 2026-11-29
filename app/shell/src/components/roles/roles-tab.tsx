@@ -5,10 +5,11 @@
 // modal.
 import { useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, Plus, RefreshCw, Sparkle, Trash2, UserCog, X } from "lucide-react";
-import { MAX_ROLE_TRAITS, pinOptions, roleList, type Role, type Trait } from "@infantry/client";
+import { MAX_ROLE_TRAITS, pinOptions, roleList, type Role, type RoleSave, type Trait } from "@infantry/client";
 import { AppDialog, Button, Chip, EmptyState, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea } from "@infantry/ui";
 import { TabPage } from "../tabs/tab-page";
 import { ROLE_ICON_NAMES, RoleGlyph } from "../agents/role-icon";
+import { DEFAULT_ROLE_COLOR, RoleAvatar, roleFaceColor } from "../agents/agent-avatar";
 import { useLauncher } from "../dialogs/new-agent-dialog";
 import { Field, RefusalBanner, Segmented } from "../knowledge/parts";
 import { rolesStore, useRoles, useRolesLoaded } from "../knowledge/use-knowledge";
@@ -20,6 +21,8 @@ interface RoleDraft {
   id: string;
   name: string;
   color: string;
+  /** The colour the editor opened with: saving writes `color` only when it changed (open-and-save keeps the face). */
+  color0: string;
   icon: string;
   description: string;
   persona: string;
@@ -44,6 +47,13 @@ function sourceTone(r: Role): "neutral" | "blue" | "amber" {
   return r.source === "BUILT_IN" ? "neutral" : r.source === "CUSTOM" ? "blue" : "amber";
 }
 
+/** The role a save writes (ROLES-FACE-1): `color` only when the user changed it, so open-and-save keeps the face colour. */
+export function roleSave(d: Pick<RoleDraft, "name" | "color" | "color0" | "icon" | "description" | "persona">, id: string): RoleSave {
+  const r: RoleSave = { id, name: d.name.trim(), icon: d.icon, description: d.description, persona: d.persona };
+  if (d.color !== d.color0) r.color = d.color;
+  return r;
+}
+
 export function RolesTab() {
   useRolesLoaded();
   const roles = useRoles((s) => s.roles);
@@ -66,7 +76,8 @@ export function RolesTab() {
         isNew: !r,
         id: r?.id ?? "",
         name: r?.name ?? "",
-        color: r?.color || "#5b8def",
+        color: r ? roleFaceColor(r) : DEFAULT_ROLE_COLOR,
+        color0: r ? roleFaceColor(r) : DEFAULT_ROLE_COLOR,
         icon: r?.icon || "assistant",
         description: r?.description ?? "",
         persona: r?.persona ?? "",
@@ -114,9 +125,11 @@ export function RolesTab() {
               const n = roleTraits[r.id]?.length ?? 0;
               return (
                 <button key={r.id} type="button" onClick={() => editRole(r)} className="flex items-center gap-3 rounded-lg border bg-card p-3 text-left transition-colors hover:border-info/50">
-                  <div className="relative grid size-9 shrink-0 place-items-center rounded-md border bg-raised" style={{ color: r.color || undefined }}>
-                    <RoleGlyph icon={r.icon} className="size-4" />
-                    <span className="absolute -top-1 -right-1 size-2.5 rounded-full border border-background" style={{ background: r.color || "var(--muted-foreground)" }} />
+                  <div className="relative shrink-0">
+                    <RoleAvatar roleId={r.id} size="md" />
+                    <span className="absolute -right-1 -bottom-1 grid size-4 place-items-center rounded-full border bg-raised" style={{ color: roleFaceColor(r) }}>
+                      <RoleGlyph icon={r.icon} className="size-2.5" />
+                    </span>
                   </div>
                   <div className="min-w-0 flex-1">
                     <h3 className="truncate font-medium">{r.name}</h3>
@@ -249,7 +262,7 @@ function RolesDialog({ modal, setModal, traits, roles }: { modal: Modal | null; 
     if (!d) return;
     const s = store();
     const id = d.id.trim();
-    s.saveRole({ id, name: d.name.trim(), color: d.color, icon: d.icon, description: d.description, persona: d.persona });
+    s.saveRole(roleSave(d, id));
     const before = s.roleTraits[id] ?? [];
     if (before.join("\n") !== d.traitIds.join("\n")) s.setRoleTraits(id, d.traitIds);
     const b = s.bindings[id];
@@ -299,7 +312,7 @@ function RolesDialog({ modal, setModal, traits, roles }: { modal: Modal | null; 
             </Field>
             <Field id="role-color" label="Colour">
               <div className="flex gap-2">
-                <input type="color" aria-label="Pick colour" value={/^#[0-9a-f]{6}$/i.test(d.color) ? d.color : "#5b8def"} onChange={(e) => set({ color: e.target.value })} className="h-9 w-10 cursor-pointer rounded-md border bg-transparent" />
+                <input type="color" aria-label="Pick colour" value={/^#[0-9a-f]{6}$/i.test(d.color) ? d.color : DEFAULT_ROLE_COLOR} onChange={(e) => set({ color: e.target.value })} className="h-9 w-10 cursor-pointer rounded-md border bg-transparent" />
                 <Input id="role-color" className="font-mono text-xs" value={d.color} onChange={(e) => set({ color: e.target.value })} />
               </div>
             </Field>

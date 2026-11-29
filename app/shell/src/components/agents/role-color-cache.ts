@@ -7,7 +7,7 @@ export const DEFAULT_ROLE_COLOR = "#6b7cff";
 
 /** AVATAR-CONSISTENT-1: the one colour choice for a role's face, so every window draws the same one. */
 export function roleFaceColor(role: { color?: string | null; avatar?: { color?: string | null } | null } | undefined): string {
-  return role?.avatar?.color ?? role?.color ?? DEFAULT_ROLE_COLOR;
+  return role?.avatar?.color || role?.color || DEFAULT_ROLE_COLOR;
 }
 
 const KEY = "infantry.roleColors";
