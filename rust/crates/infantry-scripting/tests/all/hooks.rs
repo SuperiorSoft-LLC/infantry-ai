@@ -61,3 +61,32 @@ fn setting_changed_hook_fires_on_settings_changed() {
     assert!(!canon.matches("setting.changed", &p));
     assert!(!alias.matches("settings.changedx", &p));
 }
+
+/// HOOK-PROJECT-1 (ticket 19d59f5a): an event that carries only `ticketId` (ticket.commented) finds its project by
+/// reading the ticket in its JSON form (`detail: full`); the tool's default text summary never parsed, so no project hook
+/// ran on a real comment.
+#[test]
+fn a_ticket_only_event_reads_the_ticket_as_json_to_find_its_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let infantry = tmp.path().join(".infantry");
+    std::fs::create_dir_all(infantry.join("scripts")).unwrap();
+    std::fs::write(infantry.join("scripts/note.lua"), "ih.call('infantry_ticket_comment', {ticketId = input.args.ticketId, body = 'seen'})").unwrap();
+    let dir = infantry.clone();
+    let dirs: ProjectDirs = Arc::new(move |p: &str| (p == "p1").then(|| dir.clone()));
+    let engines = ScriptEngines::standard();
+    let exts = engines.extensions();
+    let scripts = ScriptStore::new(dirs.clone(), Arc::new(move || exts.clone()));
+    let store = Arc::new(HookStore::new(dirs, None));
+    let host = FakeHost::new(&["infantry_ticket_comment", "infantry_ticket_get"]).answer("infantry_ticket_get", r#"{"id":"t-1","projectId":"p1"}"#);
+    let probe = host.clone();
+    let dispatcher = ScriptDispatcher::new(Arc::new(host), Arc::new(BTreeMap::new), Arc::new(|| 3));
+    let cfg = HooksConfig { projects: Arc::new(|| vec!["p1".to_string()]), ..HooksConfig::default() };
+    let hooks = Arc::new(ScriptHooks::new(store.clone(), scripts, engines, dispatcher, Arc::new(ScriptRunLog::default()), cfg));
+    store.add("p1", infantry_scripting::hooks::Hook::new("c1", HookOn::parse("ticket.commented").unwrap(), "note")).unwrap();
+
+    hooks.on_event(HookEvent::new("ticket.commented", json!({"ticketId": "t-1", "commentId": "c-1"})));
+
+    let gets = probe.named("infantry_ticket_get");
+    assert!(!gets.is_empty() && gets.iter().all(|a| a["detail"] == json!("full")), "the ticket is read as JSON: {gets:?}");
+    assert_eq!(probe.named("infantry_ticket_comment").len(), 1, "the project hook ran: {:?}", probe.calls());
+}

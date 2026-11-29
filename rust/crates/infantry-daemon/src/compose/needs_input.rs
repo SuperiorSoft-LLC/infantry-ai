@@ -193,4 +193,66 @@ mod tests {
         assert_eq!(state(&daemon), SessionState::Busy, "answered = working again");
         assert!(!daemon.set_answer_hold(&sid, false), "nothing to release");
     }
+
+    /// CLOSE-HANG-1 (ticket 19d59f5a): stopping a session held at an open card returns: the kill ends the card after the
+    /// session's lock is released, because the resolve observer (sync_hold) locks the same session. Before, `ticket close`
+    /// of a worker waiting on a tool approval deadlocked and the CLI timed out after 60 s.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stopping_a_session_held_at_an_open_card_does_not_deadlock() {
+        use infantry_mail::notify::prompts::{QuestionSpec, TimeoutPolicy};
+        use infantry_protocol::session::SessionState;
+        struct Ends(Arc<PendingPrompts>);
+        impl crate::harness::Prompter for Ends {
+            fn mode(&self, _: &str, _: Option<&str>, _: Option<&str>) -> infantry_harness::ApprovalMode {
+                infantry_harness::ApprovalMode::Ask
+            }
+            fn approve(&self, _: &str, _: &str, _: &str, done: Box<dyn FnOnce(bool) + Send>) {
+                done(false)
+            }
+            fn ask(&self, _: &str, _: Vec<infantry_harness::HarnessQuestion>, done: Box<dyn FnOnce(Vec<infantry_harness::HarnessAnswer>) + Send>) {
+                done(Vec::new())
+            }
+            fn end(&self, session: &str) {
+                self.0.end_session(session)
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("infantry-close-hang-1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let daemon = Daemon::new(Arc::new(crate::harness::stub::Stub { start_ms: 60_000, line_ms: 25 }), crate::sessions::Config::new(dir.clone(), dir)).unwrap();
+        let prompts = Arc::new(PendingPrompts::new(None, Arc::new(|_| None), Arc::new(|_| TimeoutPolicy { timeout_ms: 0, on_timeout: infantry_mail::notify::prompts::Decision::Deny }), Arc::new(|| 0)));
+        let (weak, d) = (Arc::downgrade(&prompts), daemon.clone());
+        prompts.set_observer(move |ev| match ev {
+            PromptEvent::Asked(r) | PromptEvent::Resolved(r, _) => sync_hold(&weak, &d, &r.session_id),
+        });
+        daemon.set_prompter(Arc::new(Ends(prompts.clone())));
+        let sid = daemon.launch(crate::sessions::NewOpts { prompt: Some("work".into()), ..Default::default() }).unwrap();
+        let state = |d: &Daemon| d.record(&sid).unwrap().state;
+        for _ in 0..100 {
+            if state(&daemon) == SessionState::Busy { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let spec = QuestionSpec { question: "Allow Bash?".into(), options: vec![PromptOption { label: "Allow".into(), description: String::new() }], multi_select: false, allow_other: false, timeout_ms: None, recommended: None };
+        let (p2, s2) = (prompts.clone(), sid.clone());
+        let asker = tokio::spawn(async move { p2.ask_question(&s2, &spec).await });
+        for _ in 0..100 {
+            if state(&daemon) == SessionState::WaitingInput { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(state(&daemon), SessionState::WaitingInput, "held at the open card");
+
+        let (d2, s3) = (daemon.clone(), sid.clone());
+        // A plain thread, not spawn_blocking: a deadlocked stop must fail this test, not hang the runtime's shutdown.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = tokio::runtime::Handle::current();
+        std::thread::spawn(move || {
+            let _rt = handle.enter(); // as the board's session adapter does
+            let _ = tx.send(d2.stop_session(&s3, "ticket closed"));
+        });
+        let stopped = rx.recv_timeout(std::time::Duration::from_secs(10));
+        assert!(stopped.is_ok(), "stop_session of a session held at a card must return, not deadlock");
+        stopped.unwrap().unwrap();
+        assert!(prompts.snapshot().is_empty(), "the card was closed by the stop");
+        tokio::time::timeout(std::time::Duration::from_secs(5), asker).await.expect("the asker got its no-answer").unwrap();
+        assert_eq!(state(&daemon), SessionState::Exited);
+    }
 }

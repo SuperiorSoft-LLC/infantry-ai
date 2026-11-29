@@ -1392,6 +1392,9 @@ impl ScriptHooks {
     fn read_ticket(&self, ticket_id: &str) -> Option<Map<String, Value>> {
         let mut a = Map::new();
         a.insert("ticketId".into(), json!(ticket_id));
+        // HOOK-PROJECT-1: the JSON form. The tool's default answer is a text summary, which never parsed here, so an event
+        // carrying only `ticketId` (ticket.commented) resolved no project and no project hook ran on it.
+        a.insert("detail".into(), json!("full"));
         let r = self.dispatcher.host().invoke("infantry_ticket_get", &a, &ToolInvoker::automation(None, "script-hooks"));
         if r.is_error {
             return None;

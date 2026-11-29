@@ -2148,9 +2148,6 @@ impl Daemon {
         if let Some(mut hs) = e.hs.take() {
             hs.close(force);
         }
-        if let Some(p) = self.prompter.get() {
-            p.end(sid);
-        }
         let now = now_ms();
         e.turn_active = false;
         e.gen += 1;
@@ -2175,6 +2172,12 @@ impl Daemon {
         self.emit(&mut e, wire::STATUS, wire::status_run("IDLE", "finished", now, started));
         let (gen, d, ms) = (e.gen, self.clone(), self.cfg.kill_settle_ms);
         drop(e);
+        // CLOSE-HANG-1: the session's open prompts end AFTER its lock is released. Ending one resolves it, and the resolve
+        // observer (needs_input sync_hold -> set_answer_hold) locks this same session: called under the lock, a kill of a
+        // worker held at a tool-approval prompt deadlocked (ticket_close never answered).
+        if let Some(p) = self.prompter.get() {
+            p.end(sid);
+        }
         crate::sessions::spawn_bg(async move {
             tokio::time::sleep(Duration::from_millis(ms)).await;
             let mut e = entry.lock().unwrap();
