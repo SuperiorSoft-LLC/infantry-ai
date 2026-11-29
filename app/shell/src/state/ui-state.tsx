@@ -4,6 +4,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { layoutFor, type Layout } from "@infantry/client";
 import { OPEN_RUNNER_SETUP_EVENT } from "@infantry/ui-plugin-api/contract";
+import { subscribePreferences } from "@/plugins/preferences";
 
 /** A right-panel view id; which ones exist comes from the plugin registry (plugins/catalog.tsx). */
 export type RightTab = string;
@@ -77,6 +78,14 @@ export function initialUiScale(): number {
   }
 }
 
+/**
+ * POPOUT-PREFS-1: theme and UI size follow a change made in another window (the main window and its pop-outs share
+ * localStorage). Rides the preferences store's change and `storage` listener; [apply] gets the stored values.
+ */
+export function followThemeAndScale(apply: (v: { theme: Theme; uiScale: number }) => void): () => void {
+  return subscribePreferences(() => apply({ theme: initialTheme(), uiScale: initialUiScale() }));
+}
+
 export function UiProvider({ children }: { children: ReactNode }) {
   const narrow = typeof window !== "undefined" && window.innerWidth < 1100;
   const [state, setState] = useState<UiState>({
@@ -97,6 +106,14 @@ export function UiProvider({ children }: { children: ReactNode }) {
     globalWorkers: initialGlobalWorkers(),
     uiScale: initialUiScale(),
   });
+
+  useEffect(
+    () =>
+      followThemeAndScale(({ theme, uiScale }) =>
+        setState((s) => (s.theme === theme && s.uiScale === uiScale ? s : { ...s, theme, uiScale })),
+      ),
+    [],
+  );
 
   useEffect(() => {
     document.documentElement.style.fontSize = state.uiScale === 1 ? "" : `${state.uiScale * 100}%`;
