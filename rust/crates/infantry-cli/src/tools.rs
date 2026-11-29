@@ -321,6 +321,9 @@ impl Tools {
         if name == crate::localrepo::MCP_NAME {
             return app_publish(&self.cwd, &arguments);
         }
+        if name == crate::personalapp::MCP_NAME {
+            return app_install_personal(&self.cwd, &arguments);
+        }
         let mut stream = match self.connect() {
             Ok(s) => {
                 opened(s.abort_handle());
@@ -533,6 +536,31 @@ fn app_publish(cwd: &Path, a: &Map<String, Value>) -> ToolResult {
         Ok(p) => ToolResult { text: crate::localrepo::summary(&p), is_error: false },
         Err(e) => ToolResult::error(e),
     }
+}
+
+/// PERSONAL-APPS-1: `infantry_app_install_personal`, served by the bridge itself: a request into the OS inbox, then its answer.
+fn app_install_personal(cwd: &Path, a: &Map<String, Value>) -> ToolResult {
+    let env = |k: &str| std::env::var(k).ok();
+    let home = match crate::localrepo::os_home(None, &env) {
+        Ok(h) => h,
+        Err(e) => return ToolResult::error(e),
+    };
+    let wait = a.get("waitSec").and_then(Value::as_f64).filter(|w| *w >= 0.0);
+    let rid = match content_or_null(a.get("requestId")) {
+        Some(r) if crate::personalapp::valid_rid(&r) => r,
+        Some(_) => return ToolResult::error("requestId is not a request id"),
+        None => {
+            let Some(folder) = content_or_null(a.get("folder")) else { return ToolResult::error("folder (or requestId) is required") };
+            let agent = content_or_null(a.get("agent")).or_else(|| env("INFANTRY_ROLE").filter(|r| !r.trim().is_empty())).unwrap_or_else(|| "an agent".into());
+            match crate::personalapp::request(&home, &resolve(cwd, &folder), &agent) {
+                Ok(r) => r,
+                Err(e) => return ToolResult::error(e),
+            }
+        }
+    };
+    let v = crate::personalapp::answer(&home, &rid, std::time::Duration::from_secs_f64(wait.unwrap_or(10.0)), wait.is_none());
+    let bad = matches!(v.get("state").and_then(Value::as_str), Some("refused" | "failed"));
+    ToolResult { text: crate::personalapp::summary(&v), is_error: bad }
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ mod env;
 mod frames;
 mod kjson;
 mod localrepo;
+mod personalapp;
 mod launcher;
 mod output;
 mod server;
