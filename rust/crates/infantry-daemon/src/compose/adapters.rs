@@ -615,6 +615,16 @@ impl SessionLauncher for DaemonLauncher {
 pub struct Directory {
     pub daemon: Arc<Daemon>,
     pub projects: Arc<Projects>,
+    /// Who started a ticket (the board's `started_by`): the starter of a worker the board launched.
+    pub ticket_starter: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+}
+
+/// The session that spawned `session`, else the session that started its ticket (a board start: MCP / CLI ticket_start,
+/// a lane move, start-next). `owner` and blanks are no starter. Mail `starter` and chat both resolve through this.
+pub fn starter_of(daemon: &Daemon, ticket_starter: &dyn Fn(&str) -> Option<String>, session: &str) -> Option<String> {
+    let rec = daemon.record(session)?;
+    let blank = |x: Option<String>| x.filter(|v| !v.trim().is_empty() && v != "owner");
+    blank(rec.spawner_session_id).or_else(|| blank(ticket_starter(rec.ticket_id.as_deref()?)))
 }
 
 impl SessionDirectory for Directory {
@@ -638,7 +648,7 @@ impl SessionDirectory for Directory {
         self.projects.store.list().into_iter().map(|p| ProjectRef { key: p.name.clone(), id: p.id }).collect()
     }
     fn starter_of(&self, session: &str) -> Option<String> {
-        self.daemon.record(session)?.spawner_session_id
+        starter_of(&self.daemon, self.ticket_starter.as_ref(), session)
     }
 }
 
@@ -981,5 +991,40 @@ mod session_event_tests {
         assert_eq!(names(&got), vec![SESSION_MCP]);
         assert_eq!(got[0].1["state"], "connected");
         assert!(got[0].1["previous"].is_null());
+    }
+}
+
+#[cfg(test)]
+mod starter_tests {
+    use super::*;
+    use infantry_mail::mail::router::SessionDirectory as _;
+
+    /// SEND-STARTER-1: a board-started worker has no spawner session (the launcher passes none); `send starter`
+    /// resolves to the session that started its ticket, as chat does. A spawned session keeps its spawner; `owner` is none.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_board_started_worker_resolves_its_starter_from_the_ticket() {
+        use crate::sessions::{Config, NewOpts};
+        let dir = std::env::temp_dir().join(format!("infantry-starter-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let daemon = Daemon::new(Arc::new(crate::harness::stub::Stub { start_ms: 5_000, line_ms: 25 }), Config::new(dir.clone(), dir.clone())).unwrap();
+        let c = crate::compose::build(&daemon, &dir).unwrap();
+        let lead = daemon.launch(NewOpts::default()).unwrap();
+        let board_worker = daemon.launch(NewOpts { prompt: Some("go".into()), ticket_id: Some("t1".into()), ..Default::default() }).unwrap();
+        let owner_worker = daemon.launch(NewOpts { prompt: Some("go".into()), ticket_id: Some("t2".into()), ..Default::default() }).unwrap();
+        let spawned = daemon.launch(NewOpts { prompt: Some("go".into()), spawner: Some(lead.clone()), ticket_id: Some("t1".into()), ..Default::default() }).unwrap();
+        let l = lead.clone();
+        let d = Directory {
+            daemon: daemon.clone(),
+            projects: c.projects.clone(),
+            ticket_starter: Arc::new(move |t: &str| match t {
+                "t1" => Some(l.clone()),
+                "t2" => Some("owner".into()),
+                _ => None,
+            }),
+        };
+        assert_eq!(d.starter_of(&board_worker).as_deref(), Some(lead.as_str()));
+        assert_eq!(d.starter_of(&spawned).as_deref(), Some(lead.as_str()));
+        assert_eq!(d.starter_of(&owner_worker), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

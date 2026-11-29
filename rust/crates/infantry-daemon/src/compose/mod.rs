@@ -316,7 +316,11 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     // ---- mail + notifications -------------------------------------------------------------------------------
     let mailbox = Arc::new(Mailbox::new(Arc::new(JsonMailStore::in_state_dir(state_dir))));
     mailbox.load();
-    let dir = Arc::new(adapters::Directory { daemon: daemon.clone(), projects: projects.clone() });
+    let ticket_starter: Arc<dyn Fn(&str) -> Option<String> + Send + Sync> = {
+        let b = board.clone();
+        Arc::new(move |t: &str| b.started_by_of(t))
+    };
+    let dir = Arc::new(adapters::Directory { daemon: daemon.clone(), projects: projects.clone(), ticket_starter: ticket_starter.clone() });
     let turns = Arc::new(adapters::Turns { daemon: daemon.clone(), handle: handle.clone() });
     let mail = Arc::new(MailRouter::new(mailbox, dir, turns, Arc::new(RouterConfig::default)));
     MailUnit::attach_bus(&mail, bus.clone());
@@ -756,12 +760,8 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         )
         .with_starter_of({
             // CHAT-IMG-4: the session that spawned the caller, else the session that started its ticket (a board start).
-            let (d, b) = (daemon.clone(), board.clone());
-            Arc::new(move |s: &str| {
-                let rec = d.record(s)?;
-                let blank = |x: Option<String>| x.filter(|v| !v.trim().is_empty() && v != "owner");
-                blank(rec.spawner_session_id).or_else(|| blank(b.started_by_of(rec.ticket_id.as_deref()?)))
-            })
+            let (d, t) = (daemon.clone(), ticket_starter.clone());
+            Arc::new(move |s: &str| adapters::starter_of(&d, t.as_ref(), s))
         })
         .with_projectless(
             {
