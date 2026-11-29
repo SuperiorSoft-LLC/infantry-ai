@@ -8,6 +8,12 @@ use super::conn::Envelope;
 use super::Ctx;
 use serde_json::{Map, Value};
 
+/// CLI-SHARE-1: the daemon has no such tool. The Rust daemon answers `<name> refused: no such tool on this daemon`;
+/// the Kotlin daemon answered `Unknown tool: <name>` (still matched for an older daemon).
+pub fn no_such_tool(text: &str) -> bool {
+    text.starts_with("Unknown tool:") || text.trim_end().ends_with(" refused: no such tool on this daemon")
+}
+
 /// A tool's answer: its text and whether it is an error.
 pub struct ToolResult {
     pub text: String,
@@ -72,5 +78,15 @@ pub fn print(ctx: &mut Ctx, r: &ToolResult) -> i32 {
     } else {
         ctx.out(&r.text);
         0
+    }
+}
+
+#[cfg(test)]
+mod share_tests {
+    #[test]
+    fn a_missing_tool_is_recognised_from_the_rust_and_the_kotlin_daemon() {
+        assert!(super::no_such_tool("infantry_ticket_comment refused: no such tool on this daemon"));
+        assert!(super::no_such_tool("Unknown tool: infantry_ticket_comment"));
+        assert!(!super::no_such_tool("infantry_ticket_comment refused: no ticket 'x'"));
     }
 }

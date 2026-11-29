@@ -1565,37 +1565,9 @@ pub fn archive_command(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
 // ---- comment / epic: one plugin tool call each ----
 
 /// `McpPluginTools.call` as the CLI uses it: one `plugin_tool_call`, never re-sent. (text, isError).
+/// CLI-SHARE-1: the one CLI client, `plugin_tools::call`.
 pub fn plugin_tool_call(ctx: &mut Ctx, name: &str, arguments: Map<String, Value>) -> Result<(String, bool), String> {
-    let mut client = Map::new();
-    let env_val = |k: &str| ctx.env(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    if let Some(v) = env_val("INFANTRY_SESSION_ID") {
-        client.insert("sessionId".into(), Value::String(v));
-    }
-    if let Some(v) = env_val("INFANTRY_ROLE") {
-        client.insert("role".into(), Value::String(v));
-    }
-    if let Some(v) = env_val("INFANTRY_PROJECT_ID") {
-        client.insert("projectId".into(), Value::String(v));
-    }
-    // The tool's own timeout, from the daemon's descriptors; else limits.plugins.toolTimeoutMs.
-    let listed = ctx
-        .stream()
-        .request(&Envelope::new("plugin_tools", ""), "plugin_tools", "plugin_tools", true)
-        .ok()
-        .and_then(|a| serde_json::from_str::<Value>(&a.data).ok())
-        .and_then(|v| v.as_array().and_then(|a| a.iter().find(|d| s(d, "name").as_deref() == Some(name)).and_then(|d| n(d, "timeoutMs"))));
-    let t = match listed {
-        Some(t) => t,
-        None => crate::env::PLUGIN_TOOL_TIMEOUT_MS.from_env(ctx.getenv)?,
-    }
-    .max(0) as u64;
-    let payload = json!({"name": name, "arguments": Value::Object(arguments), "client": Value::Object(client)});
-    let answer =
-        ctx.stream().request_within(&Envelope::new("plugin_tool_call", payload.to_string()), "plugin_tool_result", "plugin_tool_call", false, t + t / 4)?;
-    let Some(result) = serde_json::from_str::<Value>(&answer.data).ok().filter(|v| v.is_object()) else {
-        return Ok(("malformed plugin_tool_result".into(), true));
-    };
-    Ok((s(&result, "text").unwrap_or_default(), result.get("isError").and_then(|x| x.as_bool()).unwrap_or(false)))
+    super::plugin_tools::call(ctx, name, arguments).map(|r| (r.text, r.is_error))
 }
 
 /// The `infantry_ticket_comments` arguments of `ticket comments <id> [--which] [--kind] [--limit]`.
@@ -1629,7 +1601,7 @@ fn comment(ctx: &mut Ctx, args: &[String], kind_flag: Option<&str>, state_flag: 
 
 fn run_comment_tool(ctx: &mut Ctx, tool: &str, a: Map<String, Value>) -> CmdResult {
     let (text, is_error) = plugin_tool_call(ctx, tool, a)?;
-    if text.starts_with("Unknown tool:") {
+    if super::plugin_tools::no_such_tool(&text) {
         ctx.err("error: this daemon has no ticket comment tools (Infantry_Board's daemon half is not loaded)");
         return Ok(1);
     }
@@ -1685,7 +1657,7 @@ fn epic(ctx: &mut Ctx, args: &[String], force: bool) -> CmdResult {
         a.insert("force".into(), Value::Bool(true));
     }
     let (text, is_error) = plugin_tool_call(ctx, EPIC_TOOL, a)?;
-    if text.starts_with("Unknown tool:") {
+    if super::plugin_tools::no_such_tool(&text) {
         ctx.err(format!("error: this daemon has no {EPIC_TOOL} tool (Infantry_Board's daemon half is not loaded, or it is older)"));
         return Ok(1);
     }

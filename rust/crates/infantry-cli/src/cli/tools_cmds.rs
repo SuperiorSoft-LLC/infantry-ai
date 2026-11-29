@@ -22,7 +22,7 @@ pub fn absolute(cwd: &Path, p: &str) -> String {
 const NO_RUN_TOOLS: &str = "error: this daemon has no Run tools (Infantry_Run's daemon half is not loaded)";
 
 fn print_run_tool(ctx: &mut Ctx, r: ToolResult) -> CmdResult {
-    if r.text.starts_with("Unknown tool:") {
+    if plugin_tools::no_such_tool(&r.text) {
         ctx.err(NO_RUN_TOOLS);
         return Ok(1);
     }
