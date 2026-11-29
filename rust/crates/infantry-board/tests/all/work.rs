@@ -969,4 +969,20 @@ mod one_path {
         let mails = notes(&f)[before..].to_vec();
         assert!(mails.len() <= 1, "at most one notify mail per finish: {mails:?}");
     }
+
+    /// #8: an in_progress ticket is not deleted on any surface; other lanes still delete.
+    #[test]
+    fn delete_refuses_an_in_progress_ticket_on_every_surface() {
+        let (f, _l, d, o) = setup("one-path-delete", StaticEnv { lane_cap: 10, ..kotlin_daemon_env() }, Duration::ZERO);
+        let ids = tickets(&f, 2);
+        start(&o, &ids[0]);
+        let e = block_on(o.delete(ids[0].clone())).unwrap_err();
+        assert!(e.to_string().contains("in progress"), "{e}");
+        let publish = |_e: infantry_protocol::Envelope| {};
+        assert!(f.board.delete(&ids[0], &publish).is_err(), "the frame path (Board::delete) refuses");
+        let owner = Caller { owner: true, project_id: Some("p1".into()), ..Default::default() };
+        assert!(tool(&d, "infantry_ticket_delete", json!({"ticketId": ids[0]}), &owner).unwrap_err().contains("in progress"));
+        assert_eq!(block_on(o.get(ids[0].clone())).unwrap().status, "in_progress");
+        block_on(o.delete(ids[1].clone())).unwrap();
+    }
 }

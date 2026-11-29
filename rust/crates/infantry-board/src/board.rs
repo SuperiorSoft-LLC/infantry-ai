@@ -572,7 +572,15 @@ impl Board {
         let _g = self.guard();
         let wanted = rules::check_id(id).map_err(OrchError::Refused)?;
         let outcome = self.commit(|s, _| {
-            s.require(&wanted)?;
+            let row = s.require(&wanted)?;
+            // GUARD-DELETE-1: a running ticket is never deleted, on any surface (frame, MCP, CLI, orchestrator).
+            if row.status == status::IN_PROGRESS {
+                return Err(format!(
+                    "ticket {} is in progress (worker session {}): unassign or close it first, then delete it",
+                    row.id,
+                    row.session_id.as_deref().unwrap_or("unknown")
+                ));
+            }
             s.delete(&wanted);
             Ok(())
         })?;
