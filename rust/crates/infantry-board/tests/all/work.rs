@@ -985,4 +985,31 @@ mod one_path {
         assert_eq!(block_on(o.get(ids[0].clone())).unwrap().status, "in_progress");
         block_on(o.delete(ids[1].clone())).unwrap();
     }
+
+    /// #9: a worker does not close or restart its own ticket through the dispatcher (the frames, the CLI); the lead and
+    /// the owner still do, and the worker's done comment with complete:true still finishes.
+    #[test]
+    fn a_worker_does_not_close_or_restart_its_own_ticket_on_any_surface() {
+        let (f, launcher, d, o) = setup("one-path-close", StaticEnv { lane_cap: 10, ..kotlin_daemon_env() }, Duration::ZERO);
+        let ids = tickets(&f, 3);
+        start(&o, &ids[0]);
+        let own = TicketClose { ticket_id: ids[0].clone(), summary: None, keep_worktree: false, closed_by: Some("s1".into()) };
+        let e = block_on(o.close(own)).unwrap_err();
+        assert!(e.to_string().contains("does not close its own ticket"), "{e}");
+        launcher.live.lock().unwrap().insert("s1".into(), WorkerState::Ended);
+        let again = infantry_orchestrator_api::TicketRestart { ticket_id: ids[0].clone(), fresh: false, restarted_by: Some("s1".into()) };
+        let e = block_on(o.restart(again)).unwrap_err();
+        assert!(e.to_string().contains("does not restart itself"), "{e}");
+        assert_eq!(block_on(o.get(ids[0].clone())).unwrap().status, "in_progress");
+        let lead = infantry_orchestrator_api::TicketRestart { ticket_id: ids[0].clone(), fresh: false, restarted_by: Some("pm-session".into()) };
+        block_on(o.restart(lead)).unwrap();
+        block_on(o.close(close(&ids[0]))).unwrap();
+        start(&o, &ids[1]);
+        let by_owner = TicketClose { ticket_id: ids[1].clone(), summary: None, keep_worktree: false, closed_by: None };
+        assert_eq!(block_on(o.close(by_owner)).unwrap().ticket.status, "done");
+        let s = start(&o, &ids[2]).ticket.session_id.unwrap();
+        let w = Caller { session_id: Some(s), project_id: Some("p1".into()), ..Default::default() };
+        tool(&d, "infantry_ticket_comment", json!({"ticketId": ids[2], "body": "commit def", "kind": "done", "complete": true}), &w).unwrap();
+        assert_eq!(block_on(o.get(ids[2].clone())).unwrap().status, "done");
+    }
 }

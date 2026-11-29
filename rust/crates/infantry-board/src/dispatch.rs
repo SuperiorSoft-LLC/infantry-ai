@@ -1354,6 +1354,14 @@ impl Dispatcher {
         let t = self.board.find(&req.ticket_id)?;
         let (rows, _, _) = self.board.rows()?;
         let row = rows.get(&t.id).cloned().ok_or_else(|| OrchError::Refused(format!("no ticket '{}'", t.id)))?;
+        // GUARD-CLOSE-1: the ticket's own worker does not close it on any surface (frame, CLI, MCP); it finishes with a
+        // done comment (complete:true), and the lead or the owner closes.
+        if req.closed_by.is_some() && req.closed_by == row.session_id {
+            return Err(OrchError::Refused(format!(
+                "ticket {}: a worker does not close its own ticket: report it done (ticket comment --kind done --complete), and the lead closes it",
+                row.id
+            )));
+        }
         if row.status == status::BACKLOG {
             return Err(OrchError::Refused(format!("ticket {} is in backlog: it was never started, so there is nothing to close (move it instead)", row.id)));
         }
@@ -1453,6 +1461,10 @@ impl Dispatcher {
         let t = self.board.find(&req.ticket_id)?;
         let (rows, _, runs) = self.board.rows()?;
         let row = rows.get(&t.id).cloned().ok_or_else(|| OrchError::Refused(format!("no ticket '{}'", t.id)))?;
+        // GUARD-CLOSE-1: the ticket's own worker does not restart itself on any surface; its lead or the owner does.
+        if req.restarted_by.is_some() && req.restarted_by == row.session_id {
+            return Err(OrchError::Refused(format!("ticket {}: a worker does not restart itself: its lead restarts it", row.id)));
+        }
         if row.status != status::IN_PROGRESS {
             return Err(OrchError::Refused(format!(
                 "ticket {} is {}: only an in_progress ticket restarts (a todo ticket starts with ticket start)",
