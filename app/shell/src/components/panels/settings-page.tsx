@@ -8,12 +8,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { roleList, scopedBody, type ConfigField, type ScopeTarget } from "@infantry/client";
-import { Button, Chip, EmptyState, Input, PanelCard, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from "@infantry/ui";
+import { Button, Chip, EmptyState, PanelCard } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
 import { useProjects } from "@/components/git/use-projects";
 import { TabPage } from "@/components/tabs/tab-page";
 import { Segmented } from "@/components/knowledge/parts";
 import { useRoles, useRolesLoaded } from "@/components/knowledge/use-knowledge";
+import { FieldControl, fieldSchema, formValue } from "@/components/settings/config-card";
 import { DeclaredSettings, SettingsSearch, useDeclaredTabs } from "@/components/settings/declared-settings";
 import { useSettings } from "@/components/settings/use-settings";
 import { Picker, Served } from "./parts";
@@ -29,42 +30,52 @@ const SCOPES: { id: Scope; label: string }[] = [
 
 const show = (v: unknown): string => (v === null || v === undefined ? "—" : typeof v === "string" ? v : JSON.stringify(v));
 
-/** One field at the picked scope: its resolved value, where it comes from, and an editor for this scope's layer. */
+/** The scopes a value can be set at on this page; `app`, `daemon` and `device` fields are not per target. */
+export const TARGET_SCOPES: ReadonlySet<string> = new Set(["project", "role", "session"]);
+
+/** A declared field in the shape the ONE field editor (`FieldControl`) knows: the old `boolean`/`int` names map to
+ *  `checkbox`/`number`, a field with options and no editor type is a `select`, anything else is `text`. */
+export function editorField(f: ConfigField): ConfigField {
+  const t = f.type === "boolean" ? "checkbox" : f.type === "int" ? "number" : f.type;
+  if (t === "checkbox" || t === "number" || t === "select" || t === "multiSelect" || t === "text") return t === f.type ? f : { ...f, type: t };
+  return { ...f, type: f.options?.length ? "select" : "text" };
+}
+
+/** The value a scoped edit writes, checked by the same zod schema as `ConfigCard`; `undefined` writes nothing
+ *  (an invalid value, or a blank number/text: use Clear to drop this scope's value). */
+export function scopedWriteValue(f: ConfigField, raw: unknown): { value?: unknown; error?: string } {
+  const e = editorField(f);
+  if ((e.type === "number" || e.type === "text") && (raw == null || String(raw).trim() === "")) return {};
+  const r = fieldSchema(e).safeParse(raw);
+  return r.success ? { value: r.data } : { error: r.error.issues[0]?.message ?? "Invalid value" };
+}
+
+/** One field at the picked scope: its resolved value, where it comes from, and the ONE field editor for this scope's layer. */
 function ScopedRow({ field, scope, target }: { field: ConfigField; scope: Exclude<Scope, "app">; target: ScopeTarget }) {
   const store = scopedStore();
   const v = useQuery(store, (s) => s.data[field.key]);
   const here = v?.layers.find((l) => l.scope === scope);
-  const [draft, setDraft] = useState("");
+  const f = editorField(field);
+  const [draft, setDraft] = useState<unknown>(undefined);
+  const [error, setError] = useState<string | undefined>();
   const write = (value: unknown) => store.getState().send("settings_set", scopedBody(field.key, target, { scope, value }));
-  const editor =
-    field.type === "boolean" ? (
-      <Switch aria-label={field.label ?? field.key} checked={here ? here.value === true : v?.value === true || (v?.value == null && field.default === true)} onCheckedChange={write} />
-    ) : field.options?.length ? (
-      <Select value={here ? String(here.value) : undefined} onValueChange={write}>
-        <SelectTrigger aria-label={field.label ?? field.key} className="h-7 w-40 text-xs">
-          <SelectValue placeholder="Inherit" />
-        </SelectTrigger>
-        <SelectContent>
-          {field.options.map((o) => (
-            <SelectItem key={o} value={o}>
-              {field.optionLabels?.[o] ?? o}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    ) : (
-      <form
-        className="flex gap-1"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!draft.trim()) return;
-          write(field.type === "number" || field.type === "int" ? Number(draft) : draft);
-          setDraft("");
-        }}
-      >
-        <Input aria-label={field.label ?? field.key} className="h-7 w-28 text-xs" placeholder={show(here?.value ?? v?.value ?? field.default)} value={draft} onChange={(e) => setDraft(e.target.value)} />
-      </form>
-    );
+  const effective = here ? here.value : v?.value ?? field.default;
+  const typed = f.type === "number" || f.type === "text";
+  // A typed field shows this scope's own value (blank = inherit, with the inherited value as placeholder).
+  const value = draft !== undefined ? draft : typed ? formValue(f, here?.value) : formValue(f, effective);
+  const commit = (raw: unknown) => {
+    const r = scopedWriteValue(f, raw);
+    setError(r.error);
+    if (r.error) return;
+    setDraft(undefined);
+    if (r.value !== undefined && r.value !== here?.value) write(r.value);
+  };
+  const editor = (
+    <div className="flex flex-col items-end">
+      <FieldControl field={f} value={value} invalid={!!error} placeholder={typed ? show(v?.value ?? field.default) : "Inherit"} onChange={setDraft} onCommit={commit} />
+      {error && <span className="text-[11px] text-destructive">{error}</span>}
+    </div>
+  );
   return (
     <li className="flex flex-wrap items-center gap-2 py-1.5 text-[13px]">
       <div className="min-w-0 flex-1">
@@ -96,8 +107,8 @@ function ScopedSettings({ scope }: { scope: Exclude<Scope, "app"> }) {
   const p = project ?? projects[0]?.id ?? null;
   const target: ScopeTarget = scope === "session" ? { session: session ?? undefined } : scope === "role" ? { project: p ?? undefined, role: role ?? undefined } : { project: p ?? undefined };
   const ready = scope === "session" ? !!session : scope === "role" ? !!p && !!role : !!p;
-  // A field takes a scope when it declares one; the rest are app-wide.
-  const fields = useMemo(() => groups.flatMap((g) => (g.fields ?? []).filter((f) => !!f.scope && f.scope !== "app")), [groups]);
+  // A field takes a target scope (project, role, session) when it declares one; app, daemon and device fields do not.
+  const fields = useMemo(() => groups.flatMap((g) => (g.fields ?? []).filter((f) => !!f.scope && TARGET_SCOPES.has(f.scope))), [groups]);
   const key = JSON.stringify(target);
   const link = useDaemon((s) => s.connection.state);
   useEffect(() => {
