@@ -13,7 +13,7 @@
   },
   "ui": {
     "entry": "shell/dist/index.html",
-    "window": { "width": 1360, "height": 860 },
+    "window": { "width": 1360, "height": 860, "mode": "fill", "chrome": { "minimize": true, "close": true, "popOut": true } },
     "connect": ["http://127.0.0.1:*", "ws://127.0.0.1:*", "http://localhost:*", "ws://localhost:*"]
   },
   "state": {
