@@ -144,6 +144,13 @@ impl JsonSeed {
     }
 }
 
+/// The runner's home folder: the process env's HOME / USERPROFILE first (TEST-ISOLATE-1: a sandboxed spawn seeds its sandbox,
+/// never the host's real home), then the runner's own.
+fn runner_home_in(env: &[(String, String)]) -> String {
+    let from = |n: &str| env.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
+    from("HOME").or_else(|| from("USERPROFILE")).unwrap_or_else(runner_home)
+}
+
 fn runner_home() -> String {
     std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default()
 }
@@ -160,13 +167,13 @@ pub fn expand_seed_path(path: &str, env: &[(String, String)]) -> String {
         let Some(j) = rest[i..].find('}') else { break };
         let inner = &rest[i + 2..i + j];
         let (name, fallback) = inner.split_once(":-").map_or((inner, None), |(n, f)| (n, Some(f)));
-        let fb = |f: &str| if f == "~" { runner_home() } else { f.to_string() };
+        let fb = |f: &str| if f == "~" { runner_home_in(env) } else { f.to_string() };
         out.push_str(&lookup(name).unwrap_or_else(|| fallback.map(fb).unwrap_or_default()));
         rest = &rest[i + j + 1..];
     }
     out.push_str(rest);
     match out.strip_prefix('~') {
-        Some(t) => format!("{}{t}", runner_home()),
+        Some(t) => format!("{}{t}", runner_home_in(env)),
         None => out,
     }
 }
@@ -417,5 +424,23 @@ mod json_seed_tests {
         assert_eq!(x("${CFG}/.claude.json", &env), "/data/claude/.claude.json");
         assert_eq!(x("${CFG_UNSET_X:-/fb}/a", &env), "/fb/a");
         assert_eq!(x("${CFG_UNSET_X:-~}/.claude.json", &env), format!("{}/.claude.json", super::runner_home()));
+    }
+
+    /// TEST-ISOLATE-1 guard: a spawn whose env points HOME/USERPROFILE at a sandbox seeds the sandbox; the host's real home
+    /// path is never the target (it is only compared, never opened).
+    #[test]
+    fn seed_with_a_sandboxed_home_never_targets_the_real_home() {
+        let sandbox = std::env::temp_dir().join(format!("seed-home-{}", std::process::id()));
+        let sb = sandbox.to_string_lossy().into_owned();
+        let env = vec![("HOME".to_string(), sb.clone()), ("USERPROFILE".to_string(), sb.clone())];
+        let mut seed = JsonSeed { path: "${CLAUDE_CFG_UNSET_ISOLATE:-~}/.claude.json".into(), ..Default::default() };
+        seed.set.insert("hasCompletedOnboarding".into(), true.into());
+        let target = super::expand_seed_path(&seed.path, &env);
+        assert!(target.starts_with(&sb), "{target} is outside the sandbox");
+        assert_ne!(target, format!("{}/.claude.json", super::runner_home()), "real home targeted");
+        assert_eq!(super::expand_seed_path("~/.codex/x", &env), format!("{sb}/.codex/x"));
+        assert!(seed.apply(&env));
+        assert!(sandbox.join(".claude.json").is_file());
+        let _ = std::fs::remove_dir_all(&sandbox);
     }
 }

@@ -9,7 +9,7 @@
 # Daemon binary: --bin; else --worktree builds `cargo build -p infantry-distribution` there; else the newest packaged
 # Rust build (*-rust-*) in agenthq-dist/builds. Detached, loopback, free 189xx port (never 18990/8787/8788/8797/8798),
 # fresh temp state dir, env with every INFANTRY_*/AGENTHQ_*/BATTALION_*/CLAUDE* removed, INFANTRY_PLUGINS_DIR = --plugins
-# or an empty dir, output to <state>/daemon.log.
+# or an empty dir, output to <state>/daemon.log. HOME/USERPROFILE and every harness config dir point inside <state>/userhome.
 set -u
 act="${1:-}"; shift || true; wt=""; bin=""; plugins=""; name=""; pid=""
 while [ $# -gt 0 ]; do case "$1" in --worktree) wt="$2"; shift 2;; --bin|--dist) bin="$2"; shift 2;; --plugins) plugins="$2"; shift 2;;
@@ -41,7 +41,18 @@ start)
   left="$(env "${scrub[@]}" env | grep -i '^battalion' | cut -d= -f1 | tr '\n' ' ')"
   [ -z "$left" ] || { echo "test-daemon: refused: OS-app variables survive the scrub: $left" >&2; rm -rf "$state"; exit 2; }
   case "$state" in "$tmp"/td-*) ;; *) echo "test-daemon: refused: state dir $state is not inside $tmp" >&2; exit 2;; esac
-  env "${scrub[@]}" INFANTRY_STATE_DIR="$(win "$state")" INFANTRY_PLUGINS_DIR="$(win "$plugins")" \
+  # TEST-ISOLATE-1: every harness config (claude's ~/.claude.json and ~/.claude, ~/.codex, opencode's XDG dirs, ~/.pi, the
+  # global git config) resolves inside <state>/userhome, never the owner's real home. CARGO_HOME/RUSTUP_HOME keep the real
+  # toolchain (pinned before HOME moves). Refused unless every other one is inside the state dir.
+  uh="$state/userhome"; mkdir -p "$uh/.claude" "$uh/.config" "$uh/.local/share" "$uh/.cache" "$uh/.local/state"; : >"$uh/.gitconfig"
+  rh="${USERPROFILE:-${HOME:-}}"; command -v cygpath >/dev/null && [ -n "$rh" ] && rh="$(cygpath -m "$rh")"
+  iso=(HOME="$(win "$uh")" USERPROFILE="$(win "$uh")" CLAUDE_CONFIG_DIR="$(win "$uh/.claude")" CODEX_HOME="$(win "$uh/.codex")"
+    XDG_CONFIG_HOME="$(win "$uh/.config")" XDG_DATA_HOME="$(win "$uh/.local/share")" XDG_CACHE_HOME="$(win "$uh/.cache")"
+    XDG_STATE_HOME="$(win "$uh/.local/state")" PI_CODING_AGENT_DIR="$(win "$uh/.pi/agent")" GIT_CONFIG_GLOBAL="$(win "$uh/.gitconfig")"
+    CARGO_HOME="${CARGO_HOME:-$rh/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$rh/.rustup}")
+  for kv in "${iso[@]}"; do case "${kv%%=*}" in CARGO_HOME|RUSTUP_HOME) continue;; esac
+    case "${kv#*=}" in "$(win "$state")"/*) ;; *) echo "test-daemon: refused: ${kv%%=*} is outside the state dir" >&2; rm -rf "$state"; exit 2;; esac; done
+  env "${scrub[@]}" "${iso[@]}" INFANTRY_STATE_DIR="$(win "$state")" INFANTRY_PLUGINS_DIR="$(win "$plugins")" \
     nohup "$bin" --host 127.0.0.1 --port "$port" --state-dir "$(win "$state")" >"$log" 2>&1 </dev/null &
   bpid=$!; wpid="$(cat /proc/$bpid/winpid 2>/dev/null || echo $bpid)"
   printf 'NAME=%s\nPORT=%s\nSTATE=%s\nPID=%s\nWINPID=%s\nLOG=%s\n' "$name" "$port" "$state" "$bpid" "$wpid" "$log" >"$REG/$name.env"
@@ -56,7 +67,7 @@ start)
   # TESTENV-3: the agents' folders (workspace.root) go inside the temp state dir, never the real ~/Infantry AI (the daemon
   # also derives its home from an explicit --state-dir). Not settable = not isolated: stop it and refuse.
   ws="$(win "$state")/home"; cli="$(dirname "$bin")/infantry.exe"; [ -f "$cli" ] || cli="$(dirname "$bin")/infantry"
-  if ! env "${scrub[@]}" INFANTRY_URL="ws://127.0.0.1:$port/ws" INFANTRY_STATE_DIR="$(win "$state")" "$cli" settings set workspace.root "$ws" >&2; then
+  if ! env "${scrub[@]}" INFANTRY_URL="ws://127.0.0.1:$port/ws" INFANTRY_STATE_DIR="$(win "$state")" "${iso[@]}" "$cli" settings set workspace.root "$ws" >&2; then
     echo "test-daemon: refused: could not set workspace.root=$ws on port $port; stopping it" >&2
     kill "$bpid" 2>/dev/null; taskkill //PID "$wpid" //F >/dev/null 2>&1; rm -f "$REG/$name.env"; rm -rf "$state"; exit 2; fi
   printf '{"name":"%s","port":%s,"url":"ws://127.0.0.1:%s/ws","health":"http://127.0.0.1:%s/health","stateDir":"%s","pid":%s,"log":"%s","bin":"%s","plugins":"%s","env":["INFANTRY_URL=ws://127.0.0.1:%s/ws","INFANTRY_STATE_DIR=%s"],"stop":"scripts/test-daemon.sh stop --pid %s"}\n' \
