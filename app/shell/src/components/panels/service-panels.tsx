@@ -9,7 +9,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, Globe, GitPullRequest, Plug, Server } from "lucide-react";
 import { accountProviders, accountState, cardChip, SEPARATE_SIGN_IN_TEXT, flowView, hubView, NO_PROVIDERS_TEXT, servicePages, shouldOpenApproval, signOutConfirm, planNotice, type ServicePage, manageUrl, serverStatus, settingKey, shownAnswer, siteDate, sitesSignIn, SITES_REFRESH_DEFAULT, SITES_REFRESH_KEY, SITES_REFRESH_NODE, startAutoRefresh, reviewQueue, signInBody, signInTracker, signInUri, signOutBody, type AccountProvider, type McpServerView } from "@infantry/client";
-import { AppDialog, Button, Chip, EmptyState, PanelCard, Switch } from "@infantry/ui";
+import { Button, Chip, EmptyState, PanelCard, Switch, ConfirmDialog } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
 import { TabPage } from "@/components/tabs/tab-page";
 import { ago, RefusalBanner } from "@/components/knowledge/parts";
@@ -413,29 +413,20 @@ function ServiceDashboard({ p, pages, onBack }: { p: AccountProvider; pages: Ser
         )}
         <div className="min-w-0 flex-1">{body}</div>
       </div>
-      <AppDialog
+      <ConfirmDialog
         open={confirming}
-        onOpenChange={setConfirming}
+        onCancel={() => setConfirming(false)}
+        onConfirm={() => {
+          setConfirming(false);
+          store.getState().send("account_sign_out", signOutBody(p.id));
+        }}
         title={confirm.title}
         description={confirm.body}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setConfirming(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={() => {
-                setConfirming(false);
-                store.getState().send("account_sign_out", signOutBody(p.id));
-              }}
-            >
-              Sign out
-            </Button>
-          </>
-        }
+        confirmLabel="Sign out"
+        destructive={false}
       >
         <p className="text-sm">{confirm.body}</p>
-      </AppDialog>
+      </ConfirmDialog>
     </div>
   );
 }

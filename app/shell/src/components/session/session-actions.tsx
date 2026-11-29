@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { chatKey, createSessionActions, dropChatDraft, formatContextLimit, isMidTurnRefusal, parseContextLimit, type SessionActions } from "@infantry/client";
-import { AppDialog, Button, Input } from "@infantry/ui";
+import { AppDialog, Button, Input, ConfirmDialog } from "@infantry/ui";
 import { daemonStore, useDaemon } from "@/daemon/daemon";
 import { useLauncher } from "@/components/dialogs/new-agent-dialog";
 import { ContextLimitField } from "@/components/dialogs/context-limit-field";
@@ -56,24 +56,16 @@ function DeleteDialog({ sessionId, onClose }: { sessionId: string; onClose: () =
     onClose();
   };
   return (
-    <AppDialog
+    <ConfirmDialog
       open
-      onOpenChange={(o) => !o && onClose()}
+      onCancel={onClose}
+      onConfirm={remove}
       title={`Remove ${name ?? "this session"}?`}
       description="The session and its transcript are removed. This can't be undone."
-      footer={
-        <>
-          <Button variant="ghost" autoFocus onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="destructive" onClick={remove}>
-            Remove
-          </Button>
-        </>
-      }
+      confirmLabel="Remove"
     >
       <p className="text-sm text-muted-foreground">A running turn is stopped first. Git branches and worktrees are not touched.</p>
-    </AppDialog>
+    </ConfirmDialog>
   );
 }
 

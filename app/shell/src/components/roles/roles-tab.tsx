@@ -4,9 +4,9 @@
 // colour, icon, ordered traits, the model pin) and the trait library as a second view. Editing goes through the one
 // modal.
 import { useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, Plus, RefreshCw, Sparkle, Trash2, UserCog, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, RefreshCw, Sparkle, UserCog, X } from "lucide-react";
 import { MAX_ROLE_TRAITS, pinOptions, roleList, type Role, type RoleSave, type Trait } from "@infantry/client";
-import { AppDialog, Button, Chip, EmptyState, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea } from "@infantry/ui";
+import { AppDialog, Button, Chip, EmptyState, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea, ConfirmDeleteButton } from "@infantry/ui";
 import { TabPage } from "../tabs/tab-page";
 import { ROLE_ICON_NAMES, RoleGlyph } from "../agents/role-icon";
 import { DEFAULT_ROLE_COLOR, RoleAvatar, roleFaceColor } from "../agents/agent-avatar";
@@ -199,16 +199,14 @@ function RolesDialog({ modal, setModal, traits, roles }: { modal: Modal | null; 
         footer={
           <div className="flex w-full justify-between gap-2">
             {!d.isNew ? (
-              <Button
-                variant="destructive"
-                size="sm"
-                onClick={() => {
+              <ConfirmDeleteButton
+                title={`Delete the trait ${d.name}?`}
+                description="Roles that list it lose its text. This can't be undone."
+                onConfirm={() => {
                   store().deleteTrait(d.id);
                   close();
                 }}
-              >
-                <Trash2 /> Delete
-              </Button>
+              />
             ) : (
               <span />
             )}
@@ -282,16 +280,15 @@ function RolesDialog({ modal, setModal, traits, roles }: { modal: Modal | null; 
       footer={
         <div className="flex w-full justify-between gap-2">
           {role ? (
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={() => {
+            <ConfirmDeleteButton
+              label={role.source === "BUILT_IN" ? "Reset to built-in" : "Delete"}
+              title={role.source === "BUILT_IN" ? `Reset ${role.name} to built-in?` : `Delete the role ${role.name}?`}
+              description={role.source === "BUILT_IN" ? "Your edits to this role are dropped." : "This can't be undone."}
+              onConfirm={() => {
                 store().deleteRole(role.id);
                 close();
               }}
-            >
-              <Trash2 /> {role.source === "BUILT_IN" ? "Reset to built-in" : "Delete"}
-            </Button>
+            />
           ) : (
             <span />
           )}

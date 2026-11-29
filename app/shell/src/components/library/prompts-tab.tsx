@@ -2,9 +2,9 @@
 // Copyright (c) SuperiorSoft LLC
 // Prompts: the saved prompt library, filtered by tag; copy one to the clipboard, edit or delete it through the one modal.
 import { useMemo, useState } from "react";
-import { Check, Copy, MessageSquare, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { Check, Copy, MessageSquare, Plus, RefreshCw, Search } from "lucide-react";
 import { sortedByName, tagsOf, type LibraryPrompt } from "@infantry/client";
-import { AppDialog, Button, Chip, EmptyState, Input, Textarea, cn } from "@infantry/ui";
+import { AppDialog, Button, Chip, EmptyState, Input, Textarea, cn, ConfirmDeleteButton } from "@infantry/ui";
 import { TabPage } from "../tabs/tab-page";
 import { Field, RefusalBanner, splitTags } from "../knowledge/parts";
 import { libraryStore, useLibrary, useLibraryLoaded } from "../knowledge/use-knowledge";
@@ -111,16 +111,13 @@ export function PromptsTab() {
         footer={
           <div className="flex w-full justify-between gap-2">
             {draft && !draft.isNew ? (
-              <Button
-                variant="destructive"
-                size="sm"
-                onClick={() => {
+              <ConfirmDeleteButton
+                title={`Delete the prompt ${draft.name || draft.id}?`}
+                onConfirm={() => {
                   libraryStore().getState().deletePrompt(draft.id);
                   setDraft(null);
                 }}
-              >
-                <Trash2 /> Delete
-              </Button>
+              />
             ) : (
               <span />
             )}

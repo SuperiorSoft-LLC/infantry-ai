@@ -5,7 +5,7 @@
 import { useMemo, useState } from "react";
 import { Download, FolderGit2, Puzzle, RefreshCw, Trash2 } from "lucide-react";
 import { searchCatalog, type CatalogRow, type PluginRow, type PluginSource, type PluginUpdate } from "@infantry/client";
-import { AppDialog, Button, Chip, EmptyState, Field, IconButton, Input } from "@infantry/ui";
+import { AppDialog, Button, Chip, EmptyState, Field, IconButton, Input, ConfirmDialog } from "@infantry/ui";
 import { pluginsStore } from "@/plugins/use-plugins";
 
 /** What the user is asked to approve: a new install, or an update of an installed plugin. */
@@ -184,31 +184,19 @@ export function SourcesPanel({ sources, pending }: { sources: PluginSource[]; pe
         </div>
       )}
       {confirm && (
-        <AppDialog
+        <ConfirmDialog
           open
-          onOpenChange={(o) => !o && setConfirm(null)}
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => {
+            pluginsStore().getState().removeSource(confirm.id);
+            setConfirm(null);
+          }}
           title={`Remove the ${confirm.label} source?`}
           description={confirm.location}
-          footer={
-            <>
-              <Button variant="ghost" onClick={() => setConfirm(null)}>
-                Cancel
-              </Button>
-              <Button
-                variant="destructive"
-                aria-label={`Confirm remove ${confirm.id}`}
-                onClick={() => {
-                  pluginsStore().getState().removeSource(confirm.id);
-                  setConfirm(null);
-                }}
-              >
-                Remove
-              </Button>
-            </>
-          }
+          confirmLabel="Remove"
         >
           <p className="text-[13px] text-muted-foreground">Its plugins leave Browse. It is not added back on its own; add its URL again to restore it.</p>
-        </AppDialog>
+        </ConfirmDialog>
       )}
     </div>
   );

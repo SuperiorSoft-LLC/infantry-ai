@@ -4,9 +4,9 @@
 // decisions struck through) and the issues list with each issue's attempts and fix. Viewing, editing and adding go
 // through the one modal.
 import { useEffect, useMemo, useState } from "react";
-import { Bug, FileText, Folder, Gavel, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { Bug, FileText, Folder, Gavel, Plus, RefreshCw, Search } from "lucide-react";
 import { decisionTimeline, notesByFolder, type Decision, type Issue, type KnowledgeKind, type MemoryScope } from "@infantry/client";
-import { AppDialog, Button, Chip, EmptyState, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea, cn } from "@infantry/ui";
+import { AppDialog, Button, Chip, EmptyState, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea, cn, ConfirmDeleteButton } from "@infantry/ui";
 import { TabPage } from "../tabs/tab-page";
 import { RefusalBanner, Segmented, Field, ago } from "./parts";
 import { useKnowledge, useKnowledgeProject } from "./use-knowledge";
@@ -286,16 +286,13 @@ function KnowledgeDialog({ modal, setModal }: { modal: Modal | null; setModal: (
       </Button>
     ) : (
       <div className="flex w-full justify-between gap-2">
-        <Button
-          variant="destructive"
-          size="sm"
-          onClick={() => {
+        <ConfirmDeleteButton
+          title={`Delete the note ${m.name}?`}
+          onConfirm={() => {
             deleteNote(m.name);
             close();
           }}
-        >
-          <Trash2 /> Delete
-        </Button>
+        />
         <Button variant="outline" size="sm" onClick={() => setModal({ ...m, editing: true })}>
           Edit
         </Button>

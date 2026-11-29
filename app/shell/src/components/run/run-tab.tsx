@@ -5,11 +5,10 @@
 // Editing goes through the one modal; refusals show in the shared banner. A branch command starts on a branch picked
 // from `run_branches` (the command's project, else the current one).
 import { useEffect, useMemo, useState } from "react";
-import { Cpu, Pencil, Play, Plus, RefreshCw, Square, SquareTerminal, Trash2, Zap } from "lucide-react";
+import { Cpu, Pencil, Play, Plus, RefreshCw, Square, SquareTerminal, Zap } from "lucide-react";
 import { isRunActive, type RunCommand, type RunSummary, type TrackedProcess } from "@infantry/client";
 import {
-  AppDialog, Button, Chip, EmptyState, Input, PanelCard, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Label, cn, type Tone,
-} from "@infantry/ui";
+  AppDialog, Button, Chip, EmptyState, Input, PanelCard, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Label, cn, type Tone, ConfirmDeleteButton } from "@infantry/ui";
 import { useProjects } from "@/components/git/use-projects";
 import { TabPage } from "../tabs/tab-page";
 import { Field, RefusalBanner, Segmented, ago } from "../knowledge/parts";
@@ -235,16 +234,13 @@ function CommandDialog({ draft: d, setDraft }: { draft: Draft | null; setDraft: 
       footer={
         <div className="flex w-full justify-between gap-2">
           {d && !d.isNew ? (
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={() => {
+            <ConfirmDeleteButton
+              title={`Delete the run command ${d.name || d.id}?`}
+              onConfirm={() => {
                 runsStore().getState().deleteCommand(d.id);
                 close();
               }}
-            >
-              <Trash2 /> Delete
-            </Button>
+            />
           ) : (
             <span />
           )}

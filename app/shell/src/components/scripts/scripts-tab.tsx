@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Download, FileCode, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
 import { allTags, filterScripts, type ScriptDetail, type ScriptFilter, type ScriptRow, type ScriptSort } from "@infantry/client";
-import { AppDialog, Button, Chip, EmptyState, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Textarea } from "@infantry/ui";
+import { AppDialog, Button, Chip, EmptyState, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Textarea, ConfirmDeleteButton } from "@infantry/ui";
 import { TabPage } from "../tabs/tab-page";
 import { Field, RefusalBanner, ago, splitTags } from "../knowledge/parts";
 import { scriptsStore, useScripts, useScriptsLoaded } from "./use-scripts";
@@ -239,9 +239,7 @@ function ScriptDialog({ detail, open, projectId, onClose }: { detail: ScriptDeta
         <div className="flex w-full items-center justify-between gap-2">
           {detail ? (
             <div className="flex items-center gap-3">
-              <Button variant="destructive" size="sm" onClick={() => (act().remove(detail.id), onClose())}>
-                <Trash2 /> Delete
-              </Button>
+              <ConfirmDeleteButton title={`Delete the script ${detail.id}?`} onConfirm={() => (act().remove(detail.id), onClose())} />
               <label className="flex items-center gap-2 text-xs">
                 <Switch checked={detail.enabled} onCheckedChange={(v) => act().setEnabled(detail.id, v)} /> Enabled
               </label>
