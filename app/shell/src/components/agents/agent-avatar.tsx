@@ -7,6 +7,7 @@ import { daemonStore } from "@/daemon/daemon";
 import { useRoles, useRolesLoadedOnce } from "@/components/knowledge/use-knowledge";
 import type { Agent, AgentStatus } from "@/mock/types";
 import { PixelBot } from "./pixel-bot";
+import { DEFAULT_ROLE_COLOR, readRoleColor, roleFaceColor } from "./role-color-cache";
 
 const sizes = {
   xs: "size-6",
@@ -28,12 +29,23 @@ function avatarSrc(url: string, version?: string | null): string {
   return `${base}${url}${version ? `?v=${encodeURIComponent(version)}` : ""}`;
 }
 
-/** The fallback colour when the role (or its colour) is not known. */
-export const DEFAULT_ROLE_COLOR = "#6b7cff";
+export { DEFAULT_ROLE_COLOR, roleFaceColor };
 
-/** AVATAR-CONSISTENT-1: the one colour choice for a role's face, so every window draws the same one. */
-export function roleFaceColor(role: { color?: string | null; avatar?: { color?: string | null } | null } | undefined): string {
-  return role?.avatar?.color ?? role?.color ?? DEFAULT_ROLE_COLOR;
+/** The grey drawn while a role's colour is not known yet: it claims no role colour. */
+export const PLACEHOLDER_COLOR = "#8a8f98";
+
+/**
+ * AVATAR-CONSISTENT-2: the colour to draw, or null for the neutral placeholder. A loaded role wins; before the roles load,
+ * the cached colour of the last session; the blue fallback only once the roles are loaded and the role is truly unknown.
+ */
+export function faceColorFor(
+  role: Parameters<typeof roleFaceColor>[0],
+  loaded: boolean,
+  cached: string | undefined,
+): string | null {
+  if (role) return roleFaceColor(role);
+  if (cached) return cached;
+  return loaded ? DEFAULT_ROLE_COLOR : null;
 }
 
 /** The picture for a role: its image, else the generated pixel bot. Square, fills its box. */
@@ -42,9 +54,15 @@ export function RoleFace({ roleId, status = "idle", live = true, className }: { 
   useRolesLoadedOnce();
   const role = useRoles((s) => s.roles[roleId]);
   const av = role?.avatar;
-  const color = roleFaceColor(role);
+  const loaded = useRoles((s) => s.loaded);
+  const color = faceColorFor(role, loaded, role ? undefined : readRoleColor(roleId));
   if (av?.url) {
     return <img src={avatarSrc(av.url, av.version)} alt="" draggable={false} className={cn("size-full object-cover [image-rendering:pixelated]", className)} />;
+  }
+  if (color === null) {
+    return (
+      <PixelBot roleId={roleId} color={PLACEHOLDER_COLOR} status="idle" live={false} className={cn("size-full opacity-40", className)} />
+    );
   }
   return <PixelBot roleId={roleId} color={color} status={status} live={live} className={cn("size-full", className)} />;
 }
