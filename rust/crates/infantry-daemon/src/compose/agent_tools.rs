@@ -127,6 +127,30 @@ fn pm(inv: &ToolInvoker) -> bool {
     inv.owner || inv.session_id.is_none() || inv.role.as_deref().map(|r| r.eq_ignore_ascii_case("pm")).unwrap_or(false)
 }
 
+/// GUARD-SCOPE-1: the scoped operations (`compose::scope::Op`) of one MCP tool call by an agent session: project for
+/// a spawn, a ticket create or a board read; spawn depth for `infantry_spawn` without a `ticketId` (with one it starts
+/// the ticket, and the board's worker has no spawner, so depth 0); kill for `infantry_kill` / `infantry_session_remove`;
+/// restart for `infantry_session_restart`. Targets resolve as [AgentTools::find] does (id or unique prefix); one no
+/// session matches is left to the tool ("no session"). `ToolsUnit` checks these whichever unit serves the tool.
+pub fn scoped_ops<'a>(name: &str, args: &'a Map<String, Value>, records: &'a [SessionRecord]) -> Vec<super::scope::Op<'a>> {
+    use super::scope::{resolve, Op};
+    let arg = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let target = || arg("sessionId").and_then(|w| resolve(w, records));
+    let mut ops = Vec::new();
+    match name {
+        "infantry_spawn" | "infantry_ticket_create" | "infantry_board" => {
+            ops.extend(arg("projectId").map(Op::Project));
+            if name == "infantry_spawn" && arg("ticketId").is_none() {
+                ops.push(Op::Spawn);
+            }
+        }
+        "infantry_kill" | "infantry_session_remove" => ops.extend(target().map(Op::Kill)),
+        "infantry_session_restart" => ops.extend(target().map(Op::Restart)),
+        _ => {}
+    }
+    ops
+}
+
 /// OWNER-SESSION-GUARD-1: an agent or script (anyone but the owner's own client) may not control an owner-owned session.
 fn owner_guard(inv: &ToolInvoker, action: &str, r: &SessionRecord) -> Option<String> {
     (!inv.owner_client).then(|| super::scope::owner_session_refusal(action, r)).flatten()
@@ -1203,5 +1227,79 @@ mod wake_route_tests {
         let bad = json!({"command": cmd, "cwd": dir.display().to_string(), "progress": {"percentRegex": "("}});
         assert!(c.tools.invoke("infantry_exec", bad.as_object().unwrap(), &me).text.contains("not a regex"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::super::scope::{ops_refusal, Limits, Who};
+    use super::*;
+
+    fn rec(id: &str, spawner: Option<&str>, role: Option<&str>, project: &str) -> SessionRecord {
+        let mut v = json!({ "id": id, "projectId": project, "provider": "claude", "workingDir": ".", "spawnedAt": 0, "lastHeartbeat": 0, "state": "IDLE" });
+        if let Some(s) = spawner {
+            v["spawnerSessionId"] = s.into();
+        }
+        if let Some(r) = role {
+            v["role"] = r.into();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn args(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap()
+    }
+
+    fn who(id: &str) -> Who<'_> {
+        Who { session: id, ..Default::default() }
+    }
+
+    fn refusal(name: &str, a: &Map<String, Value>, w: &Who, rs: &[SessionRecord], lim: Limits) -> Option<String> {
+        ops_refusal(name, &scoped_ops(name, a, rs), w, rs, lim)
+    }
+
+    /// GUARD-SCOPE-1: the MCP tools take role and project from the session record, not the client's claim.
+    #[test]
+    fn mcp_tools_are_scoped_by_the_session_record() {
+        let rs = vec![
+            rec("pm", None, Some("pm"), "p"),
+            rec("w", None, Some("dev"), "p"),
+            rec("kid", Some("pm"), Some("dev"), "p"),
+            rec("other", None, Some("dev"), "q"),
+            rec("free-pm", None, Some("pm"), ""),
+        ];
+        let lim = Limits::surfaces(1);
+        let t = |name: &str, a: Value, w: &Who| refusal(name, &args(a), w, &rs, lim);
+        // The PM flow: start a ticket, spawn, kill and remove its workers, restart one.
+        assert_eq!(t("infantry_spawn", serde_json::json!({"ticketId": "t1"}), &who("pm")), None);
+        assert_eq!(t("infantry_spawn", serde_json::json!({"task": "go"}), &who("pm")), None);
+        assert_eq!(t("infantry_kill", serde_json::json!({"sessionId": "w"}), &who("pm")), None);
+        assert_eq!(t("infantry_session_remove", serde_json::json!({"sessionId": "kid", "force": true}), &who("pm")), None);
+        assert_eq!(t("infantry_session_restart", serde_json::json!({"sessionId": "w"}), &who("pm")), None);
+        // Kept: a pm reaches another project over MCP, and a pm with no project kills any session.
+        assert_eq!(t("infantry_ticket_create", serde_json::json!({"projectId": "q"}), &who("pm")), None);
+        assert_eq!(t("infantry_kill", serde_json::json!({"sessionId": "other"}), &who("free-pm")), None);
+        // Refused: a pm across projects, a worker on someone else's session, a worker claiming to be the pm.
+        assert!(t("infantry_kill", serde_json::json!({"sessionId": "other"}), &who("pm")).unwrap().contains("own project"));
+        assert!(t("infantry_kill", serde_json::json!({"sessionId": "pm"}), &who("w")).unwrap().starts_with("infantry_kill refused: session pm was not spawned by"));
+        let liar = Who { session: "w", role_claim: Some("pm"), project_claim: None };
+        assert!(t("infantry_kill", serde_json::json!({"sessionId": "kid"}), &liar).unwrap().contains("a dev may only kill"));
+        assert!(t("infantry_kill", serde_json::json!({"sessionId": "pm"}), &who("pm")).unwrap().contains("itself"));
+        // A session may restart itself; a prefix resolves like the tool does; an unknown id is left to the tool.
+        assert_eq!(t("infantry_session_restart", serde_json::json!({"sessionId": "w"}), &who("w")), None);
+        assert!(t("infantry_kill", serde_json::json!({"sessionId": "ot"}), &who("w")).unwrap().contains("session other"));
+        assert_eq!(t("infantry_kill", serde_json::json!({"sessionId": "nope"}), &who("w")), None);
+        // Depth: a spawned session (depth 1) may not spawn at maxDepth 1, nor at a bridge's maxDepth 0 may the pm;
+        // starting a ticket never deepens (the board's worker has no spawner).
+        assert!(t("infantry_spawn", serde_json::json!({"task": "go"}), &who("kid")).unwrap().contains("depth limit"));
+        assert_eq!(t("infantry_spawn", serde_json::json!({"ticketId": "t1"}), &who("kid")), None);
+        assert!(refusal("infantry_spawn", &args(serde_json::json!({})), &who("pm"), &rs, Limits::surfaces(0)).unwrap().contains("maximum of 0"));
+        // Project: a worker may not create or read in another project; `all` is left to the tool's own pm check.
+        assert!(t("infantry_ticket_create", serde_json::json!({"projectId": "q"}), &who("w")).unwrap().contains("another project"));
+        assert!(t("infantry_board", serde_json::json!({"projectId": "q"}), &who("w")).unwrap().contains("another project"));
+        assert_eq!(t("infantry_board", serde_json::json!({"projectId": "all"}), &who("w")), None);
+        assert_eq!(t("infantry_board", serde_json::json!({"projectId": "p"}), &who("w")), None);
+        // Tools outside the scoped set pass.
+        assert_eq!(t("infantry_prompt", serde_json::json!({"sessionId": "other"}), &who("w")), None);
     }
 }

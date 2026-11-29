@@ -233,9 +233,11 @@ async fn ws(
         upgrade
     };
     let owner = is_owner(&app, &headers, s.gateway.as_deref());
+    // GUARD-SCOPE-1: the agent session behind a non-owner connection (its own token, else the session header its CLI sends).
+    let agent = (!owner).then(|| agent_of(&app, &headers).or_else(|| h(&headers, header::HeaderName::from_static("x-infantry-session")).map(str::trim).filter(|s| !s.is_empty()).map(String::from))).flatten();
     match s.gateway {
-        Some(g) => upgrade.on_upgrade(move |socket| gateway_connection(app.daemon, g, owner, socket)),
-        None => upgrade.on_upgrade(move |socket| connection(app.daemon, owner, socket)),
+        Some(g) => upgrade.on_upgrade(move |socket| gateway_connection(app.daemon, g, owner, agent, socket)),
+        None => upgrade.on_upgrade(move |socket| connection(app.daemon, owner, agent, socket)),
     }
 }
 
@@ -263,7 +265,7 @@ type Detached = futures_util::stream::FuturesUnordered<tokio::task::JoinHandle<V
 /// One frame. Session frames and the plugin-bridge note run in order on the connection (they are quick and own `conn`).
 /// A unit frame runs on the blocking pool; one that is still running after `frame_detach_ms` is detached, so a slow
 /// handler (a CLI probe, a git status) no longer holds up every frame behind it, the board's included.
-async fn answer(daemon: &Arc<Daemon>, env: Envelope, conn: &mut Conn, owner: bool, detached: &mut Detached) -> Vec<String> {
+async fn answer(daemon: &Arc<Daemon>, env: Envelope, conn: &mut Conn, owner: bool, agent: Option<&str>, detached: &mut Detached) -> Vec<String> {
     // A tool call carrying a session id is that session's MCP bridge alive on this connection.
     if env.r#type == crate::compose::PLUGIN_TOOL_CALL {
         if let Some(sid) = serde_json::from_str::<serde_json::Value>(&env.data).ok().and_then(|v| v["client"]["sessionId"].as_str().map(String::from)) {
@@ -273,6 +275,17 @@ async fn answer(daemon: &Arc<Daemon>, env: Envelope, conn: &mut Conn, owner: boo
     // AGENT-OWNER-TOKEN-1: an agent's raw connection may not control the owner's own sessions (OWNER-SESSION-GUARD-1).
     if !owner && crate::compose::scope::is_control(&env.r#type) {
         if let Some(why) = crate::compose::scope::owner_frame_refusal(&env.r#type, &env.data, env.session_id.as_deref(), &daemon.records()) {
+            let mut e = Envelope::new(crate::wire::ERROR, why);
+            e.request_id = env.request_id.clone();
+            e.session_id = env.session_id.clone();
+            return vec![serde_json::to_string(&e).unwrap_or_default()];
+        }
+    }
+    // GUARD-SCOPE-1: an agent's raw connection (`infantry kill`, `session rm`, `restart`, a bare `new`) gets the same
+    // spawn-depth, kill and project scope as its MCP tools (compose::scope::authorize).
+    if let Some(me) = agent.filter(|_| !owner) {
+        let max_depth = crate::compose::scope::max_depth(daemon.units().and_then(|u| u.setting(crate::compose::scope::MAX_DEPTH_KEY)).as_ref(), None);
+        if let Some(why) = crate::compose::scope::ws_refusal(&env.r#type, &env.data, env.session_id.as_deref(), me, &daemon.records(), max_depth) {
             let mut e = Envelope::new(crate::wire::ERROR, why);
             e.request_id = env.request_id.clone();
             e.session_id = env.session_id.clone();
@@ -331,7 +344,7 @@ fn finished(done: Option<Result<Vec<String>, tokio::task::JoinError>>) -> Vec<St
     done.and_then(|r| r.ok()).unwrap_or_default()
 }
 
-async fn connection(daemon: Arc<Daemon>, owner: bool, mut socket: WebSocket) {
+async fn connection(daemon: Arc<Daemon>, owner: bool, agent: Option<String>, mut socket: WebSocket) {
     // Subscribe first so nothing pushed during the burst is lost.
     let mut rx = daemon.subscribe();
     for f in hello(&daemon).await {
@@ -353,7 +366,7 @@ async fn connection(daemon: Arc<Daemon>, owner: bool, mut socket: WebSocket) {
                 };
                 // A client that passed the access policy is the owner, unless it presented a session's own token (an agent).
                 let replies = match serde_json::from_str::<Envelope>(&text) {
-                    Ok(env) => answer(&daemon, env, &mut conn, owner, &mut detached).await,
+                    Ok(env) => answer(&daemon, env, &mut conn, owner, agent.as_deref(), &mut detached).await,
                     Err(e) => vec![serde_json::to_string(&Envelope::new(crate::wire::ERROR, format!("frame refused: not an envelope ({e})"))).unwrap_or_default()],
                 };
                 let mut gone = false;
@@ -387,7 +400,7 @@ async fn connection(daemon: Arc<Daemon>, owner: bool, mut socket: WebSocket) {
 
 /// A client of the strangler gateway: the frames a Rust unit owns are answered here, the rest go to the legacy backend;
 /// the client gets Rust's pushes and the gateway's relays (Kotlin's broadcasts and its answers to this client).
-async fn gateway_connection(daemon: Arc<Daemon>, gw: Arc<Gateway>, owner: bool, mut socket: WebSocket) {
+async fn gateway_connection(daemon: Arc<Daemon>, gw: Arc<Gateway>, owner: bool, agent: Option<String>, mut socket: WebSocket) {
     let mut rx = daemon.subscribe();
     let (id, mut relay) = gw.register();
     for f in gw.hello(owner, hello(&daemon).await).await {
@@ -409,7 +422,7 @@ async fn gateway_connection(daemon: Arc<Daemon>, gw: Arc<Gateway>, owner: bool, 
                     Some(Ok(_)) => continue,
                 };
                 let replies = match serde_json::from_str::<Envelope>(&text) {
-                    Ok(env) if gw.routes.is_rust(&env.r#type) => answer(&daemon, env, &mut conn, owner, &mut detached).await,
+                    Ok(env) if gw.routes.is_rust(&env.r#type) => answer(&daemon, env, &mut conn, owner, agent.as_deref(), &mut detached).await,
                     Ok(_) => gw.forward(&text, id, owner).into_iter().collect(),
                     Err(e) => vec![serde_json::to_string(&Envelope::new(crate::wire::ERROR, format!("frame refused: not an envelope ({e})"))).unwrap_or_default()],
                 };
@@ -503,7 +516,7 @@ async fn tunnel_connection(daemon: Arc<Daemon>, sid: String, mut socket: WebSock
                             e.request_id = env.request_id.clone();
                             vec![serde_json::to_string(&e).unwrap_or_default()]
                         }
-                        None => answer(&daemon, env, &mut conn, true, &mut detached).await,
+                        None => answer(&daemon, env, &mut conn, true, None, &mut detached).await,
                     },
                     Err(e) => vec![serde_json::to_string(&Envelope::new(crate::wire::ERROR, format!("frame refused: not an envelope ({e})"))).unwrap_or_default()],
                 };

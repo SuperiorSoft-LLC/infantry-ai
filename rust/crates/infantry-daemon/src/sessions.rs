@@ -281,6 +281,10 @@ pub trait FrameUnits: Send + Sync {
     fn frame_provider(&self, _ty: &str) -> Option<String> {
         None
     }
+    /// GUARD-SCOPE-1: the app-scope value of setting `key` (None when unset or no store), for the guards `server::answer` runs.
+    fn setting(&self, _key: &str) -> Option<serde_json::Value> {
+        None
+    }
     /// Serves a declared plugin route: (status, headers, body). Blocking: call it on the blocking pool.
     fn serve_route(&self, _req: RouteCall) -> (u16, Vec<(String, String)>, Vec<u8>) {
         (404, Vec::new(), b"no such route".to_vec())

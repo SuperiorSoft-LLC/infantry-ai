@@ -1271,6 +1271,10 @@ impl FrameUnits for Composed {
         host_frames::frame_provider(&plugins_dir(), ty)
     }
 
+    fn setting(&self, key: &str) -> Option<serde_json::Value> {
+        settings::SettingsUnit { db: self.db.clone() }.app(key)
+    }
+
     fn handle(&self, env: Envelope, owner: bool) -> Vec<String> {
         let id = self.next_conn.fetch_add(1, Ordering::Relaxed);
         self.dispatch(&env, id, owner).unwrap_or_default()

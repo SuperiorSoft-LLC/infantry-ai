@@ -280,6 +280,19 @@ impl Tools {
         (!tools.is_empty()).then_some(tools)
     }
 
+    /// GUARD-SCOPE-1: why the agent session in a tool call's `client` (`{sessionId, role, projectId, maxDepth}`, the MCP
+    /// bridge's) may not make it, or None (also for the owner's client, which names no session). The depth limit is
+    /// `limits.concurrency.maxDepth`, lowered by the bridge's own `maxDepth` (`infantry mcp serve --max-depth`).
+    pub fn scope_refusal(&self, name: &str, args: &Map<String, Value>, client: &Map<String, Value>) -> Option<String> {
+        let s = |k: &str| client.get(k).and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty());
+        let who = super::scope::Who { session: s("sessionId")?, role_claim: s("role"), project_claim: s("projectId") };
+        let setting = self.agents.get().and_then(|a| a.settings.app(super::scope::MAX_DEPTH_KEY));
+        let max_depth = super::scope::max_depth(setting.as_ref(), client.get("maxDepth").and_then(Value::as_i64));
+        let records = self.daemon.records();
+        let ops = super::agent_tools::scoped_ops(name, args, &records);
+        super::scope::ops_refusal(name, &ops, &who, &records, super::scope::Limits::surfaces(max_depth))
+    }
+
     /// The `plugin_tools` descriptors this caller may use (AR-8).
     pub fn descriptors_for(&self, session: Option<&str>, client_role: Option<&str>) -> Vec<Value> {
         let allow = self.allow_list(session, client_role);
@@ -348,6 +361,11 @@ impl FrameUnit for ToolsUnit {
                 // AR-8: enforced here, not only by hiding the tool from the list.
                 if !tool_allowed(self.tools.allow_list(session.as_deref(), s("role").as_deref()).as_deref(), name) {
                     return Ok(vec![reply(env, PLUGIN_TOOL_RESULT, json!({"text": not_enabled(name), "isError": true}).to_string())]);
+                }
+                // GUARD-SCOPE-1: spawn depth, kill scope and project scope, by the role and project of the session
+                // record (the client's claims only when the record has none), whichever unit answers the tool.
+                if let Some(why) = self.tools.scope_refusal(name, &args, &client) {
+                    return Ok(vec![reply(env, PLUGIN_TOOL_RESULT, json!({"text": why, "isError": true}).to_string())]);
                 }
                 let inv = ToolInvoker {
                     // OWNER-SESSION-GUARD-1: the owner's connection with no session is the owner's own client.

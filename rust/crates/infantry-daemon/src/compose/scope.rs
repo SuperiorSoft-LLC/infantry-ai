@@ -115,53 +115,179 @@ pub fn owner_frame_refusal(ty: &str, data: &str, frame_session: Option<&str>, re
     records.iter().find(|r| r.id == target).and_then(|r| owner_session_refusal(ty, r))
 }
 
+/// GUARD-SCOPE-1: one scoped operation an agent session asks for, on any surface (a plugin frame, an MCP tool call,
+/// a raw `/ws` frame). Kill and restart targets are full session ids (see [resolve]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op<'a> {
+    /// A new session whose spawner is the caller: one level deeper than the caller.
+    Spawn,
+    /// End or remove a session (`kill`, `session_delete`, `infantry_kill`, `infantry_session_remove`).
+    Kill(&'a str),
+    /// Restart a session's conversation: the kill rule, except that a session may restart itself.
+    Restart(&'a str),
+    /// Reach a project by id (`projectId` of a create, a spawn or a board read).
+    Project(&'a str),
+}
+
+/// The agent session asking. Role and project come from its session record; the claims (what its client says) are
+/// read only when the record has none.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Who<'a> {
+    pub session: &'a str,
+    pub role_claim: Option<&'a str>,
+    pub project_claim: Option<&'a str>,
+}
+
+/// The limits [authorize] applies.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// `limits.concurrency.maxDepth`, narrowed by the caller's MCP bridge `maxDepth` when it set a lower one.
+    pub max_depth: i64,
+    /// GUARD-SCOPE-1: the MCP tools and the raw `/ws` frames had no project scope, and let a pm with no project kill
+    /// any session. Kept on those surfaces so the PM flow does not change: a pm may reach another project, and a pm
+    /// whose record has no project may end any non-owner session. Plugin frames keep the stricter rule (false).
+    pub pm_as_before: bool,
+}
+
+impl Limits {
+    /// Plugin frames (`frame_request`): the rules of [refusal].
+    pub fn frames(max_depth: i64) -> Limits {
+        Limits { max_depth, pm_as_before: false }
+    }
+    /// MCP tool calls and raw `/ws` frames.
+    pub fn surfaces(max_depth: i64) -> Limits {
+        Limits { max_depth, pm_as_before: true }
+    }
+}
+
+/// The depth limit in force: the setting's value (else [MAX_DEPTH]), lowered by a bridge's own `maxDepth`. A bridge can
+/// only narrow the limit, never widen it.
+pub fn max_depth(setting: Option<&Value>, bridge: Option<i64>) -> i64 {
+    let set = setting.and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).unwrap_or(MAX_DEPTH);
+    bridge.filter(|b| *b >= 0).map_or(set, |b| b.min(set))
+}
+
+/// The full session id for `want` (an exact id, else a unique prefix, as the tools accept); None when none or several match.
+pub fn resolve<'a>(want: &str, records: &'a [SessionRecord]) -> Option<&'a str> {
+    let want = want.trim();
+    if want.is_empty() {
+        return None;
+    }
+    if let Some(r) = records.iter().find(|r| r.id == want) {
+        return Some(&r.id);
+    }
+    let mut hits = records.iter().filter(|r| r.id.starts_with(want));
+    match (hits.next(), hits.next()) {
+        (Some(r), None) => Some(&r.id),
+        _ => None,
+    }
+}
+
+/// GUARD-SCOPE-1: whether `who` may do `op`; the refusal starts with `what` (the frame or tool name). The one rule
+/// behind [refusal] (plugin frames), [ops_refusal] (the MCP `ToolsUnit`) and [ws_refusal] (`server::answer`).
+pub fn authorize(what: &str, op: Op, who: &Who, records: &[SessionRecord], lim: Limits) -> Result<(), String> {
+    let me = who.session;
+    let rec = records.iter().find(|r| r.id == me);
+    let claim = |c: Option<&'_ str>| c.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let role = rec.and_then(|r| blank(&r.role)).map(str::to_string).or_else(|| claim(who.role_claim)).map(|r| r.to_lowercase());
+    let role_str = role.as_deref().unwrap_or("worker");
+    let own_project = rec.and_then(|r| blank(&r.project_id)).map(str::to_string).or_else(|| claim(who.project_claim));
+    let privileged = PRIVILEGED_ROLES.contains(&role_str);
+    match op {
+        Op::Project(named) => {
+            let named = named.trim();
+            let crosses = CROSS_PROJECT_ROLES.contains(&role_str) || (lim.pm_as_before && privileged);
+            match own_project.as_deref() {
+                // `all` on the tools is answered by the tool's own pm check; a plugin frame keeps the old rule.
+                Some(own) if !crosses && !named.is_empty() && !(lim.pm_as_before && named == "all") && named != own => {
+                    Err(format!("{what} refused: project '{named}' is not this session's project '{own}'; a {role_str} may not reach another project"))
+                }
+                _ => Ok(()),
+            }
+        }
+        Op::Spawn => {
+            let here = depth_of(me, records);
+            let child = here + 1;
+            if child > lim.max_depth {
+                return Err(format!(
+                    "{what} refused: depth limit. Session {me} runs at depth {here}, so the new session would be at depth {child}, above the maximum of {} ({MAX_DEPTH_KEY})",
+                    lim.max_depth
+                ));
+            }
+            Ok(())
+        }
+        Op::Kill(target) | Op::Restart(target) => {
+            if target == me {
+                if matches!(op, Op::Restart(_)) {
+                    return Ok(());
+                }
+                return Err(format!("{what} refused: session {target} is this session itself; an agent may not kill its own session. End your turn instead, or ask the owner to stop it."));
+            }
+            let t = records.iter().find(|r| r.id == target);
+            if t.and_then(|t| blank(&t.spawner_session_id)) == Some(me) {
+                return Ok(());
+            }
+            if privileged {
+                let theirs = t.and_then(|t| blank(&t.project_id));
+                return match own_project.as_deref() {
+                    Some(own) if theirs == Some(own) => Ok(()),
+                    None if lim.pm_as_before => Ok(()),
+                    own => Err(format!(
+                        "{what} refused: session {target} belongs to project '{}', not this session's project '{}'; a pm may only kill sessions in its own project",
+                        theirs.unwrap_or("none"),
+                        own.unwrap_or("none")
+                    )),
+                };
+            }
+            Err(format!("{what} refused: session {target} was not spawned by this session ({me}); a {role_str} may only kill sessions it spawned itself"))
+        }
+    }
+}
+
 /// Why `caller` may not send this frame, or None when it may.
 pub fn refusal(ty: &str, data: &str, frame_session: Option<&str>, ctx: Option<&CallContext>, records: &[SessionRecord], max_depth: i64) -> Option<String> {
     let me = caller_session(ctx)?;
-    let rec = records.iter().find(|r| r.id == me);
-    let role = rec.and_then(|r| blank(&r.role)).or_else(|| ctx.and_then(|c| blank(&c.client_role))).map(str::to_lowercase);
-    let role_str = role.as_deref().unwrap_or("worker");
-    let own_project = rec.and_then(|r| blank(&r.project_id)).or_else(|| ctx.and_then(|c| blank(&c.client_project_id))).map(str::to_string);
-    let crosses = CROSS_PROJECT_ROLES.contains(&role_str);
-
-    if !crosses {
-        let named = serde_json::from_str::<Value>(data).ok().and_then(|v| v.get("projectId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string));
-        if let (Some(named), Some(own)) = (named, own_project.as_deref()) {
-            if named != own {
-                return Some(format!("{ty} refused: project '{named}' is not this session's project '{own}'; a {role_str} may not reach another project"));
-            }
+    let who = Who { session: me, role_claim: ctx.and_then(|c| blank(&c.client_role)), project_claim: ctx.and_then(|c| blank(&c.client_project_id)) };
+    let lim = Limits::frames(max_depth);
+    let named = serde_json::from_str::<Value>(data).ok().and_then(|v| v.get("projectId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string));
+    if let Some(named) = named.as_deref() {
+        if let Err(why) = authorize(ty, Op::Project(named), &who, records, lim) {
+            return Some(why);
         }
     }
     if SPAWNS.contains(&ty) {
-        let here = depth_of(me, records);
-        let child = here + 1;
-        if child > max_depth {
-            return Some(format!(
-                "{ty} refused: depth limit. Session {me} runs at depth {here}, so the new session would be at depth {child}, above the maximum of {max_depth} ({MAX_DEPTH_KEY})"
-            ));
+        if let Err(why) = authorize(ty, Op::Spawn, &who, records, lim) {
+            return Some(why);
         }
     }
     if KILLS.contains(&ty) {
         let target = kill_target(frame_session, data)?;
-        if target == me {
-            return Some(format!("{ty} refused: session {target} is this session itself; an agent may not kill its own session. End your turn instead, or ask the owner to stop it."));
-        }
-        let t = records.iter().find(|r| r.id == target);
-        if t.and_then(|t| blank(&t.spawner_session_id)) == Some(me) {
-            return None;
-        }
-        if PRIVILEGED_ROLES.contains(&role_str) {
-            let theirs = t.and_then(|t| blank(&t.project_id));
-            return match own_project.as_deref() {
-                Some(own) if theirs == Some(own) => None,
-                own => Some(format!(
-                    "{ty} refused: session {target} belongs to project '{}', not this session's project '{}'; a pm may only kill sessions in its own project",
-                    theirs.unwrap_or("none"),
-                    own.unwrap_or("none")
-                )),
-            };
-        }
-        return Some(format!("{ty} refused: session {target} was not spawned by this session ({me}); a {role_str} may only kill sessions it spawned itself"));
+        return authorize(ty, Op::Kill(&target), &who, records, lim).err();
+    }
+    None
+}
+
+/// GUARD-SCOPE-1: the first refusal among `ops` (one tool call's scoped operations, see `agent_tools::scoped_ops`), or None.
+pub fn ops_refusal(what: &str, ops: &[Op], who: &Who, records: &[SessionRecord], lim: Limits) -> Option<String> {
+    ops.iter().find_map(|op| authorize(what, *op, who, records, lim).err())
+}
+
+/// GUARD-SCOPE-1: why the agent session `me` may not send this raw `/ws` frame (its CLI's `infantry kill`, `session rm`,
+/// `restart`, a bare `new`), or None. `ticket_start` is no Spawn: the board's worker has no spawner (depth 0).
+pub fn ws_refusal(ty: &str, data: &str, frame_session: Option<&str>, me: &str, records: &[SessionRecord], max_depth: i64) -> Option<String> {
+    let who = Who { session: me, ..Default::default() };
+    let lim = Limits::surfaces(max_depth);
+    let named = |k: &str| serde_json::from_str::<Value>(data).ok().and_then(|v| v.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string));
+    let full = |t: String| resolve(&t, records).map(str::to_string).unwrap_or(t);
+    let check = |op: Op| authorize(ty, op, &who, records, lim).err();
+    if ty == crate::wire::NEW {
+        return named("projectId").and_then(|p| check(Op::Project(&p))).or_else(|| check(Op::Spawn));
+    }
+    if KILLS.contains(&ty) {
+        return kill_target(frame_session, data).map(full).and_then(|t| check(Op::Kill(&t)));
+    }
+    if ty == infantry_protocol::frames::SESSION_RESTART {
+        return named("sessionId").or_else(|| frame_session.map(str::to_string)).map(full).and_then(|t| check(Op::Restart(&t)));
     }
     None
 }
@@ -235,5 +361,36 @@ mod tests {
         assert!(refusal("session_delete", "pm", None, Some(&by("w")), &rs, 1).unwrap().contains("not spawned by"));
         assert!(refusal("ticket_list", r#"{"projectId":"q"}"#, None, Some(&by("w")), &rs, 1).unwrap().contains("another project"));
         assert_eq!(refusal("ticket_list", r#"{"projectId":"p"}"#, None, Some(&by("w")), &rs, 1), None);
+    }
+
+    #[test]
+    fn max_depth_is_the_setting_lowered_by_the_bridge() {
+        assert_eq!(max_depth(None, None), MAX_DEPTH);
+        assert_eq!(max_depth(Some(&serde_json::json!(3)), None), 3);
+        assert_eq!(max_depth(Some(&serde_json::json!("2")), None), 2);
+        assert_eq!(max_depth(Some(&serde_json::json!(3)), Some(1)), 1, "a bridge narrows");
+        assert_eq!(max_depth(Some(&serde_json::json!(1)), Some(5)), 1, "a bridge never widens");
+        assert_eq!(max_depth(None, Some(0)), 0);
+        assert_eq!(max_depth(None, Some(-1)), MAX_DEPTH);
+    }
+
+    /// GUARD-SCOPE-1: a raw `/ws` frame from an agent's connection (`infantry kill` from its shell).
+    #[test]
+    fn ws_frames_from_an_agent_are_scoped() {
+        let rs = vec![rec("pm", None, Some("pm"), "p"), rec("w", None, Some("dev"), "p"), rec("kid", Some("w"), Some("dev"), "p"), rec("other", None, Some("dev"), "q")];
+        let ws = |ty: &str, data: &str, sid: Option<&str>, me: &str| ws_refusal(ty, data, sid, me, &rs, 1);
+        assert_eq!(ws("kill", "w", None, "pm"), None);
+        assert_eq!(ws("session_delete", "", Some("w"), "pm"), None);
+        assert_eq!(ws("kill", "kid", None, "w"), None, "its own child");
+        assert!(ws("kill", "pm force", None, "w").unwrap().starts_with("kill refused: session pm was not spawned by"));
+        assert!(ws("kill", "other", None, "pm").unwrap().contains("own project"));
+        assert!(ws("kill", "ot", None, "pm").unwrap().contains("session other"), "a prefix resolves");
+        assert!(ws("session_restart", r#"{"sessionId":"pm"}"#, None, "w").is_some());
+        assert_eq!(ws("session_restart", r#"{"sessionId":"w"}"#, None, "w"), None);
+        assert!(ws("new", "{}", None, "kid").unwrap().contains("depth limit"));
+        assert_eq!(ws("new", "{}", None, "w"), None);
+        assert!(ws("new", r#"{"projectId":"q"}"#, None, "w").unwrap().contains("another project"));
+        assert_eq!(ws("ticket_start", "{}", None, "kid"), None, "starting a ticket never deepens");
+        assert_eq!(ws("prompt", "hi", Some("other"), "w"), None);
     }
 }
