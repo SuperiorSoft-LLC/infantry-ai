@@ -17,7 +17,7 @@ describe("checkout card", () => {
     const html = renderToString(createElement(TicketCardView, { t: checkout() }));
     expect(html).toContain("border-dashed");
     expect(html).toContain("Ship 0.9");
-    expect(html).toContain(">checkout<");
+    expect(html).toContain(">checkpoint<");
     expect(html).toContain("lucide-flag");
   });
 
@@ -52,7 +52,16 @@ describe("checkout title input", () => {
 
   it("renders a labelled text box, not a native prompt", () => {
     const html = renderToString(createElement(CheckoutTitleInput, { onCreate: () => {}, onCancel: () => {} }));
-    expect(html).toContain('aria-label="Checkout title"');
+    expect(html).toContain('aria-label="Checkpoint title"');
     expect(html).toContain("<input");
+  });
+});
+
+// BOARD-CHECKPOINT-1: the type is "checkpoint"; an old stored "checkout" still renders as a checkpoint strip.
+describe("checkpoint type", () => {
+  it("renders both the new and the old spelling as a checkpoint strip", () => {
+    for (const ticketType of ["checkpoint", "checkout"]) {
+      expect(renderToString(createElement(TicketCardView, { t: checkout({ ticketType }) }))).toContain(">checkpoint<");
+    }
   });
 });

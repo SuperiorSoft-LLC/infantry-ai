@@ -186,9 +186,9 @@ pub fn usage_error(p: &Parsed) -> Option<String> {
             }
             role_usage_error(p.val("role"))
         }
-        Some("checkout") => {
+        Some("checkpoint" | "checkout") => {
             let title = p.args.get(1).map(String::as_str).or(p.val("title")).unwrap_or("");
-            title.trim().is_empty().then(|| "ticket checkout requires a title: infantry ticket checkout \"<title>\" [--project <id>]".into())
+            title.trim().is_empty().then(|| "ticket checkpoint requires a title: infantry ticket checkpoint \"<title>\" [--project <id>]".into())
         }
         Some("create") => {
             if !p.vals("remove-image").is_empty() {
@@ -258,7 +258,7 @@ pub fn usage_error(p: &Parsed) -> Option<String> {
 pub fn run(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     match p.arg(0) {
         Some("create") => create(ctx, p),
-        Some("checkout") => checkout(ctx, p),
+        Some("checkpoint" | "checkout") => checkout(ctx, p),
         Some("update") => update(ctx, p),
         Some("move") => move_ticket(ctx, p),
         Some("unassign") => unassign(ctx, p),
@@ -560,8 +560,8 @@ fn checkout(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
             return Ok(2);
         }
     }
-    let ticket = save(ctx, Save { title: Some(title), project_id: project, ticket_type: Some("checkout".into()), ..Default::default() }, false)?;
-    ctx.out(format!("created checkout {}", short_id(&s(&ticket, "id").unwrap_or_default())));
+    let ticket = save(ctx, Save { title: Some(title), project_id: project, ticket_type: Some("checkpoint".into()), ..Default::default() }, false)?;
+    ctx.out(format!("created checkpoint {}", short_id(&s(&ticket, "id").unwrap_or_default())));
     Ok(0)
 }
 

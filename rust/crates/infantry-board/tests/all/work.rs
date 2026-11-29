@@ -835,11 +835,23 @@ fn checkout_events(rx: &mut tokio::sync::broadcast::Receiver<infantry_core::bus:
 }
 
 #[test]
+fn checkpoint_and_its_checkout_alias_both_create_a_checkpoint() {
+    let (f, _l, _d, _o) = setup("checkpoint-create", kotlin_daemon_env(), Duration::ZERO);
+    f.env.push_ids(&["ticket-0000c101", "ticket-0000c102"]);
+    for t in ["checkpoint", "checkout"] {
+        let a = save(&f.orch, &format!(r#"{{"title":"Mark {t}","projectId":"p1","ticketType":"{t}"}}"#));
+        assert_eq!(a.ticket.ticket_type.as_deref(), Some("checkpoint"));
+    }
+    assert_eq!(infantry_orchestrator_api::dto::ticket_type::normalize("checkout"), "checkpoint");
+}
+
+#[test]
 fn checkout_is_a_title_only_ticket() {
     let (f, _l, _d, _o) = setup("checkout-create", kotlin_daemon_env(), Duration::ZERO);
     f.env.push_ids(&["ticket-0000c001"]);
     let a = save(&f.orch, r#"{"title":"Halfway","projectId":"p1","ticketType":"checkout"}"#);
-    assert_eq!(a.ticket.ticket_type.as_deref(), Some("checkout"));
+    // BOARD-CHECKPOINT-1: "checkout" is the retired spelling; it is stored and shown as "checkpoint".
+    assert_eq!(a.ticket.ticket_type.as_deref(), Some("checkpoint"));
     assert_eq!(a.ticket.description, "");
     let bad = |json: &str| {
         let req: infantry_orchestrator_api::dto::TicketSave = serde_json::from_str(json).unwrap();

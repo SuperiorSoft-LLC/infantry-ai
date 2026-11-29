@@ -66,7 +66,7 @@ export function TicketCardView({ t, dragging, overlay, ...rest }: { t: BoardTick
   const badges = useSlotFills("card.badge");
   const selected = useSelection((s) => s.ids.includes(t.id));
   // BOARD-CHECKOUT-1: a checkout is a slim flag strip; it drags and orders like any card.
-  if (t.ticketType === "checkout") {
+  if (t.ticketType === "checkpoint" || t.ticketType === "checkout") {
     return (
       <article
         {...rest}
@@ -76,7 +76,7 @@ export function TicketCardView({ t, dragging, overlay, ...rest }: { t: BoardTick
         <Flag className="size-3.5 shrink-0 text-warn" aria-hidden />
         {/* BOARD-VISUAL-1: wraps to two lines (a one-line truncate cut "Release candidate 0.9 ready" in a normal lane); the full title on hover. */}
         <span title={t.title} className="line-clamp-2 min-w-0 flex-1 break-words text-xs font-medium">{t.title}</span>
-        <span className="font-mono text-[10px] text-muted-foreground">{t.status === "done" ? "reached" : "checkout"}</span>
+        <span className="font-mono text-[10px] text-muted-foreground">{t.status === "done" ? "reached" : "checkpoint"}</span>
         {!overlay && t.status === "todo" && <CardActions t={t} />}
       </article>
     );

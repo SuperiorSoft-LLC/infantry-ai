@@ -22,8 +22,8 @@ export function CheckoutTitleInput({ onCreate, onCancel }: { onCreate: (title: s
       <Input
         autoFocus
         value={value}
-        placeholder="Checkout title, Enter to add"
-        aria-label="Checkout title"
+        placeholder="Checkpoint title, Enter to add"
+        aria-label="Checkpoint title"
         aria-invalid={refused || undefined}
         className="h-8 w-56"
         onChange={(e) => {

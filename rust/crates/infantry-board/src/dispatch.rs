@@ -57,7 +57,7 @@ pub mod reason {
     pub const REFUSED: &str = "start_refused";
     pub const ALREADY_IN_PROGRESS: &str = "already_in_progress";
     /// BOARD-CHECKOUT-1: the ticket was a checkout: it fired (or had fired) and went to done; no worker.
-    pub const CHECKOUT: &str = "checkout";
+    pub const CHECKOUT: &str = "checkpoint";
 }
 
 /// BOARD-CHECKOUT-1: the bus event a checkout fires (payload: ticketId, projectId, title, doneSince, trigger).
@@ -65,7 +65,7 @@ pub const CHECKOUT_EVENT: &str = "board.checkout";
 const CHECKOUT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS board_checkouts (ticket_id TEXT NOT NULL PRIMARY KEY, project_id TEXT, fired_at INTEGER NOT NULL)";
 
 pub fn is_checkout(row: &TicketRow) -> bool {
-    row.ticket_type.as_deref() == Some(infantry_orchestrator_api::dto::ticket_type::CHECKOUT)
+    row.ticket_type.as_deref() == Some(infantry_orchestrator_api::dto::ticket_type::CHECKPOINT)
 }
 
 /// The run outcome of a clean exit (`FinishedPayload.Outcome.SUCCEEDED`).
@@ -741,14 +741,14 @@ impl Dispatcher {
                 json!({ "title": row.title, "doneSince": done_since, "trigger": trigger, "startedBy": starter }),
             );
             if let Some(s) = starter.as_deref() {
-                let line = format!("Checkout reached: {} ({done_since} tickets done since the previous checkout)", take(&row.title, 80));
-                self.env.notify_notice(s, CHECKOUT_EVENT, &row.id, "[AUTOMATIC] checkout reached", &line);
+                let line = format!("Checkpoint reached: {} ({done_since} tickets done since the previous checkpoint)", take(&row.title, 80));
+                self.env.notify_notice(s, CHECKOUT_EVENT, &row.id, "[AUTOMATIC] checkpoint reached", &line);
             }
         }
         if row.status != status::DONE {
             self.board.move_lane(TicketMove { id: row.id.clone(), status: Some(status::DONE.into()), position: None, wont_fix: None }, &self.publish())?;
         }
-        let detail = format!("{} tickets done since the previous checkout{}", done_since, if first { "" } else { " (already fired)" });
+        let detail = format!("{} tickets done since the previous checkpoint{}", done_since, if first { "" } else { " (already fired)" });
         let t = self.board.view_with_start(&row.id, TicketStart { ok: true, reason: reason::CHECKOUT.into(), detail: Some(detail) })?;
         Ok(TicketAnswer { ticket: t, pushed: false })
     }

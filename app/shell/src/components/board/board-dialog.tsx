@@ -109,13 +109,13 @@ export function BoardDialog({ onClose }: { onClose: () => void }) {
             <CheckoutTitleInput
               onCancel={() => setCheckingOut(false)}
               onCreate={(title) => {
-                boardStore().getState().save({ title, ticketType: "checkout" });
+                boardStore().getState().save({ title, ticketType: "checkpoint" });
                 setCheckingOut(false);
               }}
             />
           ) : (
-            <Button size="sm" variant="outline" title="Checkout: a title-only milestone; reaching it or starting it rings and notifies" onClick={() => setCheckingOut(true)}>
-              <Flag /> Checkout
+            <Button size="sm" variant="outline" title="Checkpoint: a title-only milestone; reaching it or starting it rings and notifies" onClick={() => setCheckingOut(true)}>
+              <Flag /> Checkpoint
             </Button>
           )}
           <Button size="sm" onClick={() => setCreating(true)}>

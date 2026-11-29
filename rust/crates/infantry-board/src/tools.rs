@@ -206,7 +206,7 @@ fn save_fields(a: &Map<String, Value>, req: &mut TicketSave) -> Result<(), Strin
     }
     req.provider = pin("provider");
     req.model = pin("model");
-    // BOARD-CHECKOUT-1: `type` ("checkout" = a title-only milestone marker); `ticketType` is its alias.
+    // BOARD-CHECKOUT-1: `type` ("checkpoint" = a title-only milestone marker; "checkout" is its old alias); `ticketType` is its alias.
     req.ticket_type = pin("type").or_else(|| pin("ticketType"));
     req.weight = i(a, "weight").map(|w| w as i32);
     req.effort = s(a, "effort");

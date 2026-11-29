@@ -16,7 +16,7 @@
     },
     "type": {
      "type": "string",
-     "description": "Ticket type, e.g. defect or enhancement. checkout = a title-only milestone marker: no description, never a worker; when the queue reaches it or it is started it notifies the owner, plays a sound and goes to done."
+     "description": "Ticket type, e.g. defect or enhancement. checkpoint = a title-only milestone marker (old alias: checkout): no description, never a worker; when the queue reaches it or it is started it notifies the owner, plays a sound and goes to done."
     },
     "projectId": {
      "type": "string",

@@ -1166,8 +1166,8 @@ pub(crate) fn checkout_notice(p: &serde_json::Value) -> infantry_mail::notify::h
     let id = p["ticketId"].as_str().unwrap_or_default();
     let done = p["doneSince"].as_u64().unwrap_or(0);
     infantry_mail::notify::hub::Notification {
-        title: format!("Checkout reached: {}", p["title"].as_str().unwrap_or(id)),
-        body: format!("{done} ticket{} done since the previous checkout", if done == 1 { "" } else { "s" }),
+        title: format!("Checkpoint reached: {}", p["title"].as_str().unwrap_or(id)),
+        body: format!("{done} ticket{} done since the previous checkpoint", if done == 1 { "" } else { "s" }),
         level: infantry_mail::notify::hub::NotificationLevel::Success,
         dedupe_key: Some(format!("checkout:{id}")),
         ticket_id: Some(id.into()),
@@ -1310,13 +1310,13 @@ mod checkout_notice_tests {
     use serde_json::json;
 
     // BOARD-CHECKOUT-2: a fired checkout (the `board.checkout` payload the board emits) becomes the owner notice
-    // "Checkout reached: <title>" carrying the done-since count.
+    // "Checkpoint reached: <title>" carrying the done-since count.
     #[test]
     fn fired_checkout_posts_the_reached_notice_with_the_done_since_count() {
         let p = json!({ "ticketId": "ticket-c1", "projectId": "project-1", "title": "Ship 0.9", "doneSince": 3, "trigger": "done" });
         let n = checkout_notice(&p);
-        assert_eq!(n.title, "Checkout reached: Ship 0.9");
-        assert_eq!(n.body, "3 tickets done since the previous checkout");
+        assert_eq!(n.title, "Checkpoint reached: Ship 0.9");
+        assert_eq!(n.body, "3 tickets done since the previous checkpoint");
         assert_eq!(n.level, NotificationLevel::Success);
         assert_eq!(n.ticket_id.as_deref(), Some("ticket-c1"));
         assert_eq!(n.project_id.as_deref(), Some("project-1"));
@@ -1326,8 +1326,8 @@ mod checkout_notice_tests {
     #[test]
     fn one_done_reads_singular_and_a_missing_title_falls_back_to_the_id() {
         let n = checkout_notice(&json!({ "ticketId": "ticket-c2", "doneSince": 1 }));
-        assert_eq!(n.title, "Checkout reached: ticket-c2");
-        assert_eq!(n.body, "1 ticket done since the previous checkout");
+        assert_eq!(n.title, "Checkpoint reached: ticket-c2");
+        assert_eq!(n.body, "1 ticket done since the previous checkpoint");
         assert_eq!(n.project_id, None);
     }
 }

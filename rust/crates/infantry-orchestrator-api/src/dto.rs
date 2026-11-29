@@ -17,11 +17,14 @@ pub mod status {
 
 /// A ticket's type; [`ticket_type::normalize`] maps a retired spelling to its replacement.
 pub mod ticket_type {
-    /// BOARD-CHECKOUT-1: a bare milestone marker (title only). It never gets a worker: reaching it fires a notice.
+    /// BOARD-CHECKOUT-1 / BOARD-CHECKPOINT-1: a bare milestone marker (title only). It never gets a worker: reaching it
+    /// fires a notice. Stored and shown as "checkpoint"; the old spelling "checkout" is a retired alias.
+    pub const CHECKPOINT: &str = "checkpoint";
+    /// The retired spelling of [`CHECKPOINT`]; [`normalize`] maps it (input and stored rows alike).
     pub const CHECKOUT: &str = "checkout";
     pub const ALL: [&str; 10] =
-        ["enhancement", "defect", "restructure", "upkeep", "documentation", "cosmetic", "performance", "testing", "hardening", CHECKOUT];
-    const RETIRED: [(&str, &str); 9] = [
+        ["enhancement", "defect", "restructure", "upkeep", "documentation", "cosmetic", "performance", "testing", "hardening", CHECKPOINT];
+    const RETIRED: [(&str, &str); 10] = [
         ("feature", "enhancement"),
         ("bug", "defect"),
         ("refactor", "restructure"),
@@ -31,6 +34,7 @@ pub mod ticket_type {
         ("perf", "performance"),
         ("test", "testing"),
         ("security", "hardening"),
+        (CHECKOUT, CHECKPOINT),
     ];
     pub fn normalize(t: &str) -> &str {
         RETIRED.iter().find(|(old, _)| *old == t).map(|(_, new)| *new).unwrap_or(t)

@@ -14,7 +14,7 @@ Tickets:
   tickets --epic <id|prefix> --project <id>   Only that epic's tickets, in board order
   ticket show <id|prefix>        One ticket in full: title, status, agent, links, description
   ticket create --title <t> [--desc <d> | --desc-file <path> | --desc -] [--project <id>] [--epic <id|prefix>] [--role <id>] [--provider <id>] [--model <id>] [--weight 1-5] [--context-limit 200k|off] [--effort low|medium|high|xhigh|max|off] [--runner local|<name>|any|none] [--mcp <server>=<purpose>]... [--image <file>]... [--status todo|backlog]   Save a todo (or backlog) ticket; prints its id
-  ticket checkout "<title>" [--project <id>]   A checkout: a title-only milestone marker (no worker); reaching it or a start fires a notice and a sound, then it goes to done
+  ticket checkpoint "<title>" [--project <id>] A checkpoint: a title-only milestone marker (no worker); reaching it or a start fires a notice and a sound, then it goes to done
   ticket update <id|prefix> [--title <t>] [--desc <d> | --desc-file <path> | --desc -] [--epic <id|prefix>] [--role <id>] [--provider <id>] [--model <id>] [--weight 1-5|0] [--context-limit 200k|off] [--effort low|medium|high|xhigh|max|off] [--runner local|<name>|any|none] [--mcp <server>=<purpose>|none]... [--image <file>]... [--remove-image <path>]...   Edit a ticket; flags left out keep their value
                       --weight: how likely the ticket is to come back wrong, not its size (ROUTING-1 rubric):
             4-5 touches the wire / contract, the daemon, auth or project scope, concurrency or SSR timing,

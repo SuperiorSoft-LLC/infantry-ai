@@ -134,7 +134,8 @@ pub(crate) fn row_of(r: &Row<'_>) -> rusqlite::Result<TicketRow> {
         id: r.get(0)?,
         title: r.get(1)?,
         description: r.get(2)?,
-        ticket_type: r.get(3)?,
+        // BOARD-CHECKPOINT-1: a stored retired spelling (e.g. "checkout") reads as its current type.
+        ticket_type: r.get::<_, Option<String>>(3)?.map(|t| infantry_orchestrator_api::dto::ticket_type::normalize(&t).to_string()),
         status: r.get(4)?,
         position: r.get(5)?,
         wont_fix: r.get::<_, i64>(6)? != 0,
