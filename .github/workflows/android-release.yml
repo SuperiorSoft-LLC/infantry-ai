@@ -26,7 +26,11 @@ on:
     inputs:
       feed_only_version:
         description: 'Version whose android-v<version> release gets its .apk.sig and the android.json feed (e.g. 0.8.5)'
-        required: true
+        required: false
+      # NIGHTLY-025: build an EXISTING android-v<version> tag as a test prerelease; android-stable/android.json is NOT moved.
+      prerelease_build_version:
+        description: 'Build android-v<version> as a test prerelease without moving the android.json feed (e.g. 0.8.14)'
+        required: false
 
 permissions:
   contents: write
@@ -37,7 +41,7 @@ concurrency:
 
 jobs:
   android:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || inputs.prerelease_build_version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -54,8 +58,10 @@ jobs:
           for n in ANDROID_KEYSTORE_B64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD TAURI_SIGNING_PRIVATE_KEY; do
             if [ -z "${!n}" ]; then echo "::error::the secret $n is missing: a tag run never signs with a throwaway key"; exit 1; fi
           done
-          echo "VERSION=${GITHUB_REF_NAME#android-v}" >> "$GITHUB_ENV"
+          if [ -n "${{ inputs.prerelease_build_version }}" ]; then echo "VERSION=${{ inputs.prerelease_build_version }}" >> "$GITHUB_ENV"; echo "SKIP_FEED=1" >> "$GITHUB_ENV"
+          else echo "VERSION=${GITHUB_REF_NAME#android-v}" >> "$GITHUB_ENV"; fi
       - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.prerelease_build_version != '' && format('android-v{0}', inputs.prerelease_build_version) || github.ref }}" }
       - name: The tag must match the app version
         run: |
           set -euo pipefail
@@ -141,11 +147,12 @@ jobs:
           pip install cryptography
           python scripts/android-feed.py --apk "dist/InfantryAI_${VERSION}_arm64.apk" --repo "$GITHUB_REPOSITORY"             --out dist/android.json --tauri-sign
           gh release upload "android-v$VERSION" "dist/InfantryAI_${VERSION}_arm64.apk.sig"
+          if [ "${SKIP_FEED:-}" = "1" ]; then echo "test prerelease: android.json not moved"; exit 0; fi
           gh release view android-stable >/dev/null 2>&1 || gh release create android-stable --prerelease --latest=false             --title "Infantry AI for Android: update feed" --notes "The phone app's update feed (android.json); every android-v* tag replaces it."
           gh release upload android-stable dist/android.json --clobber
 
   feed-only:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.feed_only_version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
