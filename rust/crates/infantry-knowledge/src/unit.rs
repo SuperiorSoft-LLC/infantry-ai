@@ -5,9 +5,10 @@
 //! like the Kotlin daemon; a refusal is the `<frame> refused: <reason>` text.
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use base64::Engine;
+use infantry_core::bus::EventBus;
 use infantry_core::db::Db;
 use infantry_core::frames::{Envelope, FrameCtx, FrameUnit, Refusal};
 use infantry_protocol::frames as f;
@@ -79,6 +80,23 @@ pub struct Knowledge {
     pub library: Arc<Library>,
     pub avatars: Arc<Avatars>,
     pub daemon: Arc<dyn DaemonPorts>,
+    /// ROLES-PUSH-1: the bus a role write publishes on (set once by the composition root); unset = no push.
+    bus: OnceLock<EventBus>,
+}
+
+/// ROLES-PUSH-1: one role write, from a frame or an MCP tool.
+pub enum RoleWrite<'a> {
+    Create(&'a RoleSave),
+    Update(&'a RoleSave),
+    /// The UI's `role_save`: create or update.
+    Save(&'a RoleSave),
+    Delete(&'a str),
+}
+
+/// What a role write published: the frame and its data.
+pub struct RoleWritten {
+    pub frame: &'static str,
+    pub data: String,
 }
 
 /// The env var that moves the custom roles folder (`RoleService.ENV`).
@@ -99,7 +117,7 @@ impl Knowledge {
     pub fn with_roles(db: Arc<Db>, roles_dir: PathBuf, avatars_dir: PathBuf, daemon: Arc<dyn DaemonPorts>, bundle: Vec<crate::roles::Role>) -> Knowledge {
         let roles = Arc::new(RoleService::with_bundle(roles_dir, bundle));
         let library = Arc::new(Library::new(db, Arc::new(Ports { roles: roles.clone(), daemon: daemon.clone() })));
-        Knowledge { roles, library, avatars: Arc::new(Avatars::new(avatars_dir)), daemon }
+        Knowledge { roles, library, avatars: Arc::new(Avatars::new(avatars_dir)), daemon, bus: OnceLock::new() }
     }
 
     /// The standard layout under the daemon's state dir: `<state>/roles` (or `$INFANTRY_ROLES_DIR`), `<state>/avatars`.
@@ -110,6 +128,51 @@ impl Knowledge {
     /// [`Knowledge::open`] over the role bundle the loaded plugins ship.
     pub fn open_with_roles(db: Arc<Db>, state_dir: &Path, daemon: Arc<dyn DaemonPorts>, bundle: Vec<crate::roles::Role>) -> Knowledge {
         Self::with_roles(db, roles_dir(state_dir), state_dir.join("avatars"), daemon, bundle)
+    }
+
+    /// ROLES-PUSH-1: the bus role writes are published on, so every client's role list follows an MCP edit too.
+    pub fn attach_bus(&self, bus: EventBus) {
+        let _ = self.bus.set(bus);
+    }
+
+    /// ROLES-PUSH-1: the one role write policy plus the push, used by the `role_save`/`role_delete` frames and the MCP
+    /// role tools. An agent caller may only update an existing role's persona, description and cards: never create,
+    /// delete, rename, recolour, set the icon, the MCP grants or `tools` (the AR-8 allow-list).
+    pub fn role_write(&self, w: RoleWrite<'_>, agent: bool) -> Result<RoleWritten, String> {
+        if agent {
+            let req = match w {
+                RoleWrite::Update(r) => r,
+                RoleWrite::Delete(_) => return Err("an agent may not delete roles".into()),
+                _ => return Err("an agent may only update the persona and description of an existing role".into()),
+            };
+            let existing = self.roles.role(&req.id).ok_or_else(|| format!("unknown role '{}'", crate::roles::take(&req.id, 40)))?;
+            let mut bad = vec![];
+            if req.name != existing.name {
+                bad.push("name");
+            }
+            if req.color.as_ref().is_some_and(|c| *c != existing.color) {
+                bad.push("color");
+            }
+            for (k, set) in [("icon", req.icon.is_some()), ("mcp", req.mcp.is_some()), ("mcpPurpose", req.mcp_purpose.is_some()), ("tools", req.tools.is_some())] {
+                if set {
+                    bad.push(k);
+                }
+            }
+            if !bad.is_empty() {
+                return Err(format!("an agent may change only persona, description and cards (never its MCP grants or tools); {} need a non-agent caller", bad.join(", ")));
+            }
+        }
+        let out = match w {
+            RoleWrite::Create(r) | RoleWrite::Update(r) | RoleWrite::Save(r) => RoleWritten { frame: f::ROLE, data: json(&self.with_avatar(self.roles.save(r)?)) },
+            RoleWrite::Delete(id) => match self.roles.delete(id, &self.daemon.live_role_ids())? {
+                Some(r) => RoleWritten { frame: f::ROLE, data: json(&self.with_avatar(r)) },
+                None => RoleWritten { frame: f::ROLE_REMOVED, data: id.trim().to_string() },
+            },
+        };
+        if let Some(bus) = self.bus.get() {
+            bus.publish(Envelope::new(out.frame, out.data.clone()));
+        }
+        Ok(out)
     }
 
     /// PLUGIN-AGENTS-1: seeds the roles the enabled modules declare (module.json `roles`), marks the roles of every other
@@ -169,6 +232,19 @@ fn push(ctx: &FrameCtx, env: &Envelope, frame: &str, data: String) -> Vec<Envelo
         vec![reply(env, frame, data)]
     } else {
         vec![]
+    }
+}
+
+/// A role write already published on the knowledge bus when one is attached; otherwise the frame's own bus does it.
+fn role_push(k: &Knowledge, ctx: &FrameCtx, env: &Envelope, w: RoleWritten) -> Vec<Envelope> {
+    if k.bus.get().is_some() {
+        if direct(env) {
+            vec![reply(env, w.frame, w.data)]
+        } else {
+            vec![]
+        }
+    } else {
+        push(ctx, env, w.frame, w.data)
     }
 }
 
@@ -243,13 +319,9 @@ impl FrameUnit for RolesUnit {
             f::ROLE_LIST => Ok(vec![reply(env, f::ROLES, json(&k.roles_with_avatars()))]),
             f::ROLE_SAVE => {
                 let req: RoleSave = strict(&env.data, "role_save payload").map_err(|m| refused(t, m))?;
-                let saved = k.roles.save(&req).map_err(|m| refused(t, m))?;
-                Ok(push(ctx, env, f::ROLE, json(&k.with_avatar(saved))))
+                Ok(role_push(k, ctx, env, k.role_write(RoleWrite::Save(&req), false).map_err(|m| refused(t, m))?))
             }
-            f::ROLE_DELETE => match k.roles.delete(data, &k.daemon.live_role_ids()).map_err(|m| refused(t, m))? {
-                Some(r) => Ok(push(ctx, env, f::ROLE, json(&k.with_avatar(r)))),
-                None => Ok(push(ctx, env, f::ROLE_REMOVED, data.to_string())),
-            },
+            f::ROLE_DELETE => Ok(role_push(k, ctx, env, k.role_write(RoleWrite::Delete(data), false).map_err(|m| refused(t, m))?)),
             f::ROLE_BINDING_LIST => Ok(vec![reply(env, f::ROLE_BINDINGS, json(&k.library.role_binding_list().map_err(|e| refuse(t, e))?))]),
             f::ROLE_BINDING_GET => Ok(vec![reply(env, f::ROLE_BINDING, json(&k.library.role_binding_get(data).map_err(|e| refuse(t, e))?))]),
             f::ROLE_BINDING_SET => {
@@ -469,6 +541,34 @@ mod tests {
         assert!(!k.roles.role("forecast-agent").unwrap().disabled);
         k.sync_module_roles(&[]);
         assert!(k.roles.role("forecast-agent").unwrap().disabled, "a removed module's role reads disabled");
+    }
+
+    /// ROLES-PUSH-1: an MCP role edit reaches the UI (the `role` frame on the bus), and an agent may not widen `tools`.
+    #[test]
+    fn mcp_role_edits_are_pushed_and_agents_may_not_change_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path().join("infantry.db")).unwrap();
+        db.write(|c| c.execute_batch(crate::library::SCHEMA)).unwrap();
+        let k = Knowledge::open(Arc::new(db), dir.path(), Arc::new(NoPorts));
+        let bus = EventBus::default();
+        k.attach_bus(bus.clone());
+        let mut rx = bus.subscribe();
+        let owner = crate::tools::Caller { agent: false, project_id: None, role: None };
+        let agent = crate::tools::Caller { agent: true, project_id: None, role: None };
+        let call = |a: serde_json::Value, c: &crate::tools::Caller, n: &str| crate::tools::call(&k, n, &a, c).unwrap();
+        call(serde_json::json!({"id": "qa-x", "name": "QA X", "persona": "p"}), &owner, "infantry_role_create").unwrap();
+        let e = rx.try_recv().expect("create pushed");
+        assert_eq!(e.r#type, f::ROLE);
+        call(serde_json::json!({"id": "qa-x", "persona": "new"}), &agent, "infantry_role_update").unwrap();
+        let e = rx.try_recv().expect("update pushed");
+        assert!(e.data.contains("new"));
+        let err = call(serde_json::json!({"id": "qa-x", "tools": "infantry_kill"}), &agent, "infantry_role_update").unwrap_err();
+        assert!(err.contains("tools"), "{err}");
+        assert!(rx.try_recv().is_err(), "a refused write pushes nothing");
+        call(serde_json::json!({"id": "qa-x", "tools": "infantry_kill"}), &owner, "infantry_role_update").unwrap();
+        rx.try_recv().unwrap();
+        call(serde_json::json!({"id": "qa-x"}), &owner, "infantry_role_delete").unwrap();
+        assert_eq!(rx.try_recv().unwrap().r#type, f::ROLE_REMOVED);
     }
 
     #[test]

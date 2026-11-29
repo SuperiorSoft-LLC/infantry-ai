@@ -458,6 +458,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         bundle
     };
     let knowledge = Arc::new(infantry_knowledge::Knowledge::open_with_roles(db.clone(), state_dir, Arc::new(adapters::KnowledgePorts { daemon: daemon.clone() }), role_bundle));
+    knowledge.attach_bus(bus.clone()); // ROLES-PUSH-1: MCP role edits reach the UI like the frames do
     {
         let roles = knowledge.roles.clone();
         daemon.set_role_brief(Arc::new(move |id: &str| roles.role(id).filter(|r| !r.disabled).map(|r| r.persona)));

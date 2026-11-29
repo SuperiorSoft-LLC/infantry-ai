@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 
 use crate::library::SkillScope;
 use crate::roles::RoleSave;
-use crate::unit::Knowledge;
+use crate::unit::{Knowledge, RoleWrite};
 
 /// Who is calling a tool.
 #[derive(Debug, Clone, Default)]
@@ -36,7 +36,7 @@ const ID: (&str, &str) = ("id", "The role id, e.g. automation.");
 const PERSONA: (&str, &str) = ("persona", "The role notes: the instructions every NEW session of this role receives at start. Replaces the stored text.");
 const DESCRIPTION: (&str, &str) = ("description", "One line describing the role (at most 200 characters); shown in the role editor, never sent to a session.");
 const CARDS: (&str, &str) = ("cards", "Preferred card types, comma separated (e.g. acme-weather). Empty string clears. Named at session start while loaded.");
-const TOOLS: (&str, &str) = ("tools", "Preferred tool or capability names, comma separated. Empty string clears. Named at session start while loaded.");
+const TOOLS: (&str, &str) = ("tools", "Preferred tool or capability names, comma separated (non-agent caller only: it is the role's tool allow-list). Empty string clears. Named at session start while loaded.");
 const MCP: (&str, &str) = ("mcp", "MCP server names this role's sessions are granted, comma separated (non-agent caller only; walled when empty). Needs mcpPurpose. Empty string clears.");
 const MCP_PURPOSE: (&str, &str) = ("mcpPurpose", "Why the role needs those MCP servers (non-agent caller only).");
 const SCOPE: (&str, &str) = ("scope", "global, project or role.");
@@ -140,10 +140,6 @@ fn run(k: &Knowledge, name: &str, a: &Value, caller: &Caller) -> Result<String, 
         "infantry_role_update" => {
             let id = s(a, "id").ok_or(format!("{name} needs an id"))?;
             let existing = role_of(id).ok_or(format!("{name}: unknown role '{id}'"))?;
-            let restricted: Vec<&str> = ["name", "color", "icon", "mcp", "mcpPurpose", "cards", "tools"].into_iter().filter(|k| s(a, k).is_some()).collect();
-            if caller.agent && restricted.iter().any(|k| ["name", "color", "icon", "mcp", "mcpPurpose"].contains(k)) {
-                return Err(format!("{name}: an agent may change only persona and description (never its MCP grants); {} need a non-agent caller", restricted.join(", ")));
-            }
             if ["persona", "description", "cards", "tools", "mcp", "mcpPurpose", "name", "color", "icon"].iter().all(|k| s(a, k).is_none()) {
                 return Err(format!("{name}: nothing to change (give persona, description, cards or tools)"));
             }
@@ -159,7 +155,7 @@ fn run(k: &Knowledge, name: &str, a: &Value, caller: &Caller) -> Result<String, 
                 mcp: ids(a, "mcp"),
                 mcp_purpose: s(a, "mcpPurpose").map(String::from),
             };
-            k.roles.save(&req).map(|r| serde_json::to_string(&k.with_avatar(r)).unwrap_or_default()).map_err(|e| format!("{name} refused: {e}"))
+            k.role_write(RoleWrite::Update(&req), caller.agent).map(|w| w.data).map_err(|e| format!("{name} refused: {e}"))
         }
         "infantry_role_create" => {
             if caller.agent {
@@ -181,16 +177,18 @@ fn run(k: &Knowledge, name: &str, a: &Value, caller: &Caller) -> Result<String, 
                 mcp: ids(a, "mcp"),
                 mcp_purpose: s(a, "mcpPurpose").map(String::from),
             };
-            k.roles.save(&req).map(|r| serde_json::to_string(&k.with_avatar(r)).unwrap_or_default()).map_err(|e| format!("{name} refused: {e}"))
+            k.role_write(RoleWrite::Create(&req), caller.agent).map(|w| w.data).map_err(|e| format!("{name} refused: {e}"))
         }
         "infantry_role_delete" => {
             if caller.agent {
                 return Err(format!("{name} needs a non-agent caller: an agent may not delete roles"));
             }
             let id = s(a, "id").ok_or(format!("{name} needs an id"))?;
-            match k.roles.delete(id, &k.daemon.live_role_ids()).map_err(|e| format!("{name} refused: {e}"))? {
-                Some(r) => Ok(json!({ "reset": true, "role": k.with_avatar(r) }).to_string()),
-                None => Ok(json!({ "removed": id.trim() }).to_string()),
+            let w = k.role_write(RoleWrite::Delete(id), caller.agent).map_err(|e| format!("{name} refused: {e}"))?;
+            if w.frame == infantry_protocol::frames::ROLE_REMOVED {
+                Ok(json!({ "removed": w.data }).to_string())
+            } else {
+                Ok(json!({ "reset": true, "role": serde_json::from_str::<Value>(&w.data).unwrap_or(Value::Null) }).to_string())
             }
         }
         _ => {
