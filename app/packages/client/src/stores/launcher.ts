@@ -71,14 +71,20 @@ export function createLauncherStore(link: FrameLink): LauncherStore {
     loaded: false,
     runners: [],
     ensureLoaded() {
+      const ask = (): boolean => {
+        const ok = link.sendFrame({ type: "providers", data: "" }) && link.sendFrame({ type: "models", data: "" });
+        if (ok) link.sendFrame({ type: "runner_admin", data: JSON.stringify({ op: "list" }) });
+        return ok;
+      };
       off ??= link.onFrame((e: Envelope) => {
-        if (e.type === "providers") set({ harnesses: list<HarnessInfo>(e.data), loaded: true });
+        // CACHE-ONE-1: a reconnect (`ready`) re-asks, as the runner stores do, so the harness list is never one connection old.
+        if (e.type === "ready") asked = ask();
+        else if (e.type === "providers") set({ harnesses: list<HarnessInfo>(e.data), loaded: true });
         else if (e.type === "models") set({ catalog: list<ModelGroup>(e.data) });
         else if (e.type === "runner_admin") set({ runners: pairedRunners(e.data) });
       });
       if (asked) return;
-      asked = link.sendFrame({ type: "providers", data: "" }) && link.sendFrame({ type: "models", data: "" });
-      if (asked) link.sendFrame({ type: "runner_admin", data: JSON.stringify({ op: "list" }) });
+      asked = ask();
     },
     dispose() {
       off?.();

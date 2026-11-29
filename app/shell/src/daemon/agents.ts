@@ -9,6 +9,7 @@ import { holdOf, inProject, isRunning, withoutAssistant, type AgentProfile, type
 import type { Agent, AgentStatus } from "@/mock/types";
 import { useDaemon } from "./daemon";
 import { useProjects } from "@/components/git/use-projects";
+import { useBoard } from "@/components/board/use-board";
 
 /**
  * [ticketStatus]: the board lane of the session's ticket; a quiet session whose ticket is Pending is ready to check.
@@ -137,6 +138,21 @@ function cachedAgent(
   return agent;
 }
 
+/**
+ * CACHE-ONE-1: the board store owns tickets. It replaces its map on every `tickets` and drops a deleted ticket, so an
+ * agent whose ticket is gone loses its "review" (the daemon store only merges). Until the board has loaded, the
+ * daemon store's copy stands in.
+ */
+export function ticketSource(board: { loaded: boolean; tickets: Record<string, TicketSummary> }, daemon: Record<string, TicketSummary>): Record<string, TicketSummary> {
+  return board.loaded ? board.tickets : daemon;
+}
+
+function useTicketSource(): Record<string, TicketSummary> {
+  const board = useBoard(useShallow((s) => ({ loaded: s.loaded, tickets: s.tickets })));
+  const daemon = useDaemon((s) => s.tickets);
+  return ticketSource(board, daemon);
+}
+
 /** FIRST-SYNC-1: true until the project list has arrived and a project is selected. Lists of sessions stay empty
  *  ("Syncing") meanwhile, so no session shows under a wrong or default project and nothing jumps when projects load. */
 export function useSyncing(): boolean {
@@ -153,9 +169,10 @@ export function useDaemonHost(): string {
 /** Every session of the selected project as an Agent, newest first. The Assistant is not one of them: it lives in its own box. */
 export function useAgentList(): Agent[] {
   const syncing = useSyncing();
-  const { sessions, agents, tickets } = useDaemon(
-    useShallow((s) => ({ sessions: s.sessions, agents: s.agents, tickets: s.tickets })),
+  const { sessions, agents } = useDaemon(
+    useShallow((s) => ({ sessions: s.sessions, agents: s.agents })),
   );
+  const tickets = useTicketSource();
   const projects = useProjects((s) => s.projects);
   const projectId = useProjects((s) => s.currentId);
   return useMemo(
@@ -169,18 +186,20 @@ export function useAgentList(): Agent[] {
 
 /** One session as an Agent (null when it is gone). */
 export function useAgent(id: string): Agent | null {
-  const { view, agents, tickets } = useDaemon(
-    useShallow((s) => ({ view: s.sessions[id], agents: s.agents, tickets: s.tickets })),
+  const { view, agents } = useDaemon(
+    useShallow((s) => ({ view: s.sessions[id], agents: s.agents })),
   );
+  const tickets = useTicketSource();
   const projects = useProjects((s) => s.projects);
   return view ? cachedAgent(view, agents, tickets, projects) : null;
 }
 
 /** Every session of every project as an Agent, newest first (the Global Workers board). */
 export function useAllAgentList(): Agent[] {
-  const { sessions, agents, tickets } = useDaemon(
-    useShallow((s) => ({ sessions: s.sessions, agents: s.agents, tickets: s.tickets })),
+  const { sessions, agents } = useDaemon(
+    useShallow((s) => ({ sessions: s.sessions, agents: s.agents })),
   );
+  const tickets = useTicketSource();
   const projects = useProjects((s) => s.projects);
   return useMemo(
     () => Object.values(sessions).sort((a, b) => b.record.spawnedAt - a.record.spawnedAt).map((v) => cachedAgent(v, agents, tickets, projects)),
