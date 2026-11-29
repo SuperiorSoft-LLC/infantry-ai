@@ -408,7 +408,16 @@ impl AgentTools {
             })(),
             "infantry_message" => (|| {
                 use infantry_mail::mail::mailbox::MailResult;
-                let from = inv.active_session.clone().or_else(|| inv.session_id.clone()).unwrap_or_else(|| if inv.owner { "system".into() } else { String::new() });
+                // MAIL-ACTOR-1: the owner's own client (app, CLI) mails as `owner`; a hook or script with owner rights is `system`.
+                let from = inv.active_session.clone().or_else(|| inv.session_id.clone()).unwrap_or_else(|| {
+                    if inv.owner_client {
+                        infantry_mail::mail::unit::OWNER.into()
+                    } else if inv.owner {
+                        "system".into()
+                    } else {
+                        String::new()
+                    }
+                });
                 if from.is_empty() {
                     return Err("no sender: call it from a session".to_string());
                 }
@@ -459,7 +468,7 @@ impl AgentTools {
                         }
                     }
                 }
-                match self.mail.send(&req, infantry_mail::mail::message::is_automation(&from)) {
+                match self.mail.send_as(&from, &req) {
                     MailResult::Sent(m) => Ok(format!("sent {} to {} (thread {})", m.short_id(), m.to, m.thread_id)),
                     MailResult::Refused(why) => Err(why),
                 }
@@ -491,7 +500,9 @@ impl AgentTools {
                         return Err(format!("message '{id}' is not yours"));
                     }
                 }
-                let read = if me.as_deref() == Some(m.to.as_str()) || me.is_none() { mb.mark_read(&m.id).unwrap_or(m) } else { m };
+                // MAIL-ACTOR-1: read as the caller; only the recipient's (or the owner's) read clears the unread.
+                let caller = me.clone().unwrap_or_else(|| if inv.owner_client { infantry_mail::mail::unit::OWNER.into() } else { "system".into() });
+                let read = self.mail.read_as(&caller, &m.id).unwrap_or(m);
                 Ok(format!("id: {}\nfrom: {}\nto: {}\nthread: {}\nsubject: {}\n\n{}", read.id, read.from, read.to, read.thread_id, read.subject, read.body))
             })(),
             "infantry_session_remove" => (|| {

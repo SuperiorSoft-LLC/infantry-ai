@@ -93,7 +93,7 @@ impl FrameUnit for MailUnit {
                 if req.from.trim().is_empty() {
                     req.from = Self::acting(env, ctx);
                 }
-                Ok(vec![match self.router.send(&req, false) {
+                Ok(vec![match self.router.send_as(&Self::acting(env, ctx), &req) {
                     MailResult::Sent(m) => {
                         let cur = mb.message(&m.id).unwrap_or(m);
                         let mut e = reply(env, f::MAIL, json(&cur));
@@ -105,12 +105,11 @@ impl FrameUnit for MailUnit {
             }
             f::MAIL_READ => {
                 let id = env.data.trim().trim_matches('"');
-                let found = mb.find(id).map_err(|e| Refusal::new(f::MAIL_READ, e))?;
-                let owner_view = ctx.owner && env.session_id.is_none();
-                let read = found.and_then(|m| if owner_view { mb.mark_read_by_owner(&m.id) } else { mb.mark_read(&m.id) });
-                match read {
-                    Some(m) => Ok(vec![reply(env, f::MAIL, json(&m))]),
-                    None => Ok(vec![reply(env, f::ERROR, format!("unknown or unreadable message '{id}'"))]),
+                mb.find(id).map_err(|e| Refusal::new(f::MAIL_READ, e))?;
+                // MAIL-ACTOR-1: only the recipient's (or the owner's) read clears its unread.
+                match self.router.read_as(&Self::acting(env, ctx), id) {
+                    Ok(m) => Ok(vec![reply(env, f::MAIL, json(&m))]),
+                    Err(e) => Ok(vec![reply(env, f::ERROR, e)]),
                 }
             }
             f::MAIL_ARCHIVE => {

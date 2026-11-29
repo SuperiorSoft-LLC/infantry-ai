@@ -39,7 +39,7 @@ async fn send(State(r): State<Arc<MailRouter>>, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<MailSendRequest>(&body) else {
         return refused("", "", None, "malformed mail_send payload");
     };
-    match r.send(&req, false) {
+    match r.send_as(&req.from, &req) {
         MailResult::Sent(m) => Json(r.mailbox().message(&m.id).unwrap_or(m)).into_response(),
         MailResult::Refused(reason) => refused(&req.from, &req.to, req.thread_id.clone(), reason),
     }
@@ -59,8 +59,13 @@ async fn read(State(r): State<Arc<MailRouter>>, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<MailReadRequest>(&body) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "malformed mail_read payload" }))).into_response();
     };
+    // MAIL-ACTOR-1: the reader is the body's `session`; with none, the recipient (the Kotlin body had no reader).
     let found = r.mailbox().find(&req.message_id).ok().flatten();
-    match found.and_then(|m| r.mailbox().mark_read(&m.id)) {
+    let read = found.and_then(|m| {
+        let caller = req.session.clone().filter(|s| !s.trim().is_empty()).unwrap_or(m.to);
+        r.read_as(&caller, &m.id).ok()
+    });
+    match read {
         Some(m) => Json(m).into_response(),
         None => (StatusCode::NOT_FOUND, Json(json!({ "error": format!("unknown or unreadable message {}", req.message_id) }))).into_response(),
     }

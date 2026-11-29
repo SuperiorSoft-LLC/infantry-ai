@@ -237,6 +237,31 @@ impl MailRouter {
         result
     }
 
+    /// MAIL-ACTOR-1: sends as `caller`, the one identity every surface (frame, HTTP, MCP) resolves. An empty `from`
+    /// is the caller; automation (`system`, `trigger:<id>`) is decided by the sender, never by the surface.
+    pub fn send_as(&self, caller: &str, request: &MailSendRequest) -> MailResult {
+        let mut req = request.clone();
+        if req.from.trim().is_empty() {
+            req.from = caller.to_string();
+        }
+        let automation = is_automation(&req.from);
+        self.send(&req, automation)
+    }
+
+    /// MAIL-ACTOR-1: `caller` reads a message (id or unique prefix). Only the recipient's read clears its unread; the
+    /// owner's read is the Mail tab's (any message to a human becomes read). Anyone else gets the message unchanged.
+    pub fn read_as(&self, caller: &str, id: &str) -> Result<Message, String> {
+        let m = self.mailbox.find(id)?.ok_or_else(|| format!("unknown or unreadable message '{id}'"))?;
+        let read = if caller == crate::mail::unit::OWNER {
+            self.mailbox.mark_read_by_owner(&m.id)
+        } else if caller == m.to {
+            self.mailbox.mark_read(&m.id)
+        } else {
+            Some(m.clone())
+        };
+        read.ok_or_else(|| format!("unknown or unreadable message '{id}'"))
+    }
+
     pub fn fan_out(&self, request: &MailFanOutRequest, automation: bool) -> FanOutResult {
         let mut req = request.clone();
         let mut resolved = Vec::new();
@@ -478,5 +503,37 @@ mod tests {
         assert_eq!(mb.pending_count("pm"), 0);
         assert!(mb.queued_recipients().is_empty());
         assert!(mb.all().iter().all(|m| m.state != MessageState::Queued));
+    }
+
+    /// MAIL-ACTOR-1: a session reading another session's mail (the `mail_read` frame) leaves it unread for its recipient.
+    #[test]
+    fn third_party_read_keeps_the_recipients_unread() {
+        use crate::mail::unit::MailUnit;
+        use infantry_core::frames::{Envelope, FrameCtx, FrameUnit};
+        let (mb, _clock) = mailbox(MailLimits::default());
+        let dir = Arc::new(Dir::default());
+        *dir.0.lock().unwrap() = vec![s("pm", "p1", "pm", false), s("d", "p1", "dev", false), s("x", "p1", "qa", false)];
+        let cfg = RouterConfig { wake_debounce_ms: 0, ..Default::default() };
+        let r = Arc::new(MailRouter::new(mb.clone(), dir, Arc::new(Turns::default()), Arc::new(move || cfg.clone())));
+        let MailResult::Sent(m) = r.send(&MailSendRequest { from: "pm".into(), to: "d".into(), body: "go".into(), ..Default::default() }, false) else { panic!() };
+        assert_eq!(mb.message(&m.id).unwrap().state, MessageState::Delivered);
+        let unit = MailUnit::new(r.clone());
+        let ctx = FrameCtx { conn_id: 1, owner: true, bus: Default::default() };
+        let mut env = Envelope::new(infantry_protocol::frames::MAIL_READ, m.id.clone());
+        env.session_id = Some("x".into());
+        unit.handle(&env, &ctx).ok().unwrap();
+        assert_eq!(mb.message(&m.id).unwrap().state, MessageState::Delivered, "a third party's read must not clear d's unread");
+        // The recipient's own read does.
+        assert_eq!(r.read_as("d", &m.id).unwrap().state, MessageState::Read);
+        // The sender is never refused, and the owner's read is the owner's (the Mail tab).
+        let MailResult::Sent(m2) = r.send(&MailSendRequest { from: "pm".into(), to: "d".into(), body: "two".into(), ..Default::default() }, false) else { panic!() };
+        assert_eq!(r.read_as("pm", &m2.id).unwrap().state, MessageState::Delivered);
+        assert_eq!(r.read_as(crate::mail::unit::OWNER, &m2.id).unwrap().state, MessageState::Read);
+        assert!(r.read_as("d", "nope").is_err());
+        // send_as: an empty from is the caller; the owner's mail is not automation.
+        let MailResult::Sent(o) = r.send_as(crate::mail::unit::OWNER, &MailSendRequest { to: "d".into(), body: "hi".into(), ..Default::default() }) else { panic!() };
+        assert_eq!(o.from, "owner");
+        let MailResult::Sent(sy) = r.send_as("system", &MailSendRequest { to: "pm".into(), body: "n".into(), ..Default::default() }) else { panic!() };
+        assert_eq!(sy.from, "system");
     }
 }
