@@ -3,10 +3,11 @@
 // Attention tab: what needs the owner, live from the daemon. Owner questions first (answer with one click on an
 // option, or write your own in the one modal), then attention items (acknowledge), then the notification bus feed.
 import { useEffect, useState } from "react";
-import { AlertOctagon, Bell, CheckCircle2, X } from "lucide-react";
+import { Bell, CheckCircle2, X } from "lucide-react";
 import { openItems, openQuestions, type OwnerQuestion } from "@infantry/client";
-import { Button, Chip, EmptyState, SectionLabel, ago, cn } from "@infantry/ui";
+import { Button, EmptyState, RefusalBanner, SectionLabel, cn } from "@infantry/ui";
 import { QuestionHistory } from "./question-history";
+import { AttentionRow } from "./attention-row";
 import { DecisionCard, OwnAnswerDialog } from "@/components/mail/decision-card";
 import { useAttention } from "@/components/mail/use-mail";
 
@@ -28,14 +29,7 @@ export function AttentionPanel() {
   }
   return (
     <div className="space-y-4">
-      {refusal && (
-        <div role="alert" className="flex items-center justify-between rounded-lg border border-danger/60 bg-danger/10 px-3 py-2 text-xs text-danger">
-          <span>{refusal}</span>
-          <Button variant="ghost" size="xs" onClick={clearRefusal}>
-            OK
-          </Button>
-        </div>
-      )}
+      <RefusalBanner className="mb-0" text={refusal} onDismiss={clearRefusal} dismissLabel="OK" />
       {qs.length > 0 && (
         <section>
           <SectionLabel>Questions ({qs.length})</SectionLabel>
@@ -52,25 +46,7 @@ export function AttentionPanel() {
           <ul className="mt-2 space-y-2">
             {open.map((i) => (
               <li key={i.id} className={cn("rounded-lg border bg-card p-3", i.kind.includes("fail") && "border-danger/50")}>
-                <div className="flex items-start gap-2">
-                  <AlertOctagon className={cn("mt-0.5 size-4 shrink-0", i.kind.includes("fail") ? "text-danger" : "text-warn")} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <Chip mono className="h-5 text-[10px]">
-                        {i.kind}
-                      </Chip>
-                      <span className="text-[11px] text-muted-foreground">{ago(i.at)}</span>
-                    </div>
-                    <p className="mt-1 text-[13px]">{i.outcome}</p>
-                    {i.detail && <p className="truncate text-xs text-muted-foreground">{i.detail}</p>}
-                    {i.ticketId && <p className="text-xs text-muted-foreground">ticket {i.ticketId}</p>}
-                  </div>
-                </div>
-                <div className="mt-2 flex justify-end">
-                  <Button variant="outline" size="xs" onClick={() => ack(i.id)}>
-                    Acknowledge
-                  </Button>
-                </div>
+                <AttentionRow item={i} onRead={ack} icon />
               </li>
             ))}
           </ul>

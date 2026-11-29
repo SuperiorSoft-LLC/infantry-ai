@@ -10,6 +10,7 @@ import { AppDialog, Button, Chip, EmptyState, Input, Select, SelectContent, Sele
 import { TabPage } from "../tabs/tab-page";
 import { RefusalBanner, Segmented, Field, ago } from "./parts";
 import { useKnowledge, useKnowledgeProject } from "./use-knowledge";
+import { Markdown } from "@/components/session/markdown";
 
 const SCOPES: { id: MemoryScope; label: string }[] = [
   { id: "project", label: "Project" },
@@ -323,7 +324,7 @@ function KnowledgeDialog({ modal, setModal }: { modal: Modal | null; setModal: (
           {openNote?.updatedAt && <Chip>updated {ago(openNote.updatedAt)}</Chip>}
         </div>
         {m.description && <p className="text-xs text-muted-foreground">{m.description}</p>}
-        <pre className="rounded-lg border bg-raised p-3 font-mono text-xs whitespace-pre-wrap">{m.body || "Loading..."}</pre>
+        <div className="rounded-lg border bg-raised p-3 text-xs break-words">{m.body ? <Markdown text={m.body} /> : "Loading..."}</div>
       </div>
     );
   } else if (modal?.kind === "decision") {

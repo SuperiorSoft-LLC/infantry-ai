@@ -7,6 +7,7 @@ import { CheckCircle2, HelpCircle, Sparkles } from "lucide-react";
 import { decisionAnswer, type OwnerQuestion } from "@infantry/client";
 import { AppDialog, Button, Chip, Textarea, ago, cn } from "@infantry/ui";
 import { useAttention } from "./use-mail";
+import { Markdown } from "@/components/session/markdown";
 
 const RESOLVED_WORD: Record<string, string> = { answered: "answered", auto: "auto-picked", cancelled: "withdrawn", stale: "closed" };
 
@@ -19,7 +20,9 @@ export function DecisionCard({ q, onOther, as: Tag = "li" }: { q: OwnerQuestion;
       <div className="flex items-start gap-2">
         {open ? <HelpCircle className="mt-0.5 size-4 shrink-0 text-warn" /> : <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ok" />}
         <div className="min-w-0 flex-1">
-          <p className="text-[13px] font-medium break-words">{q.question}</p>
+          <div className="text-[13px] font-medium break-words">
+            <Markdown text={q.question} />
+          </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {q.agentId ?? q.role ?? q.sessionId.slice(0, 8)} · {ago(q.createdAt)}
             {open && q.defaultAfterMin ? ` · auto-picks in ${q.defaultAfterMin}m` : ""}

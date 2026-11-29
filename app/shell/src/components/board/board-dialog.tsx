@@ -5,9 +5,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useLayout } from "@/state/ui-state";
 import { DndContext, DragOverlay, KeyboardSensor, MouseSensor, TouchSensor, closestCorners, useSensor, useSensors, type DragEndEvent, type DragOverEvent, type DragStartEvent } from "@dnd-kit/core";
 import { arrayMove, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
-import { Archive, Flag, LayoutGrid, Plus, X } from "lucide-react";
+import { Archive, Flag, LayoutGrid, Plus } from "lucide-react";
 import { LANES, LANE_TITLES, hop, laneOf, matchesFilter } from "@infantry/client";
-import { AppDialog, Button, EmptyState } from "@infantry/ui";
+import { AppDialog, Button, EmptyState, RefusalBanner } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
 import { ArchiveDialog } from "./archive-dialog";
 import { CheckoutTitleInput } from "./checkout-input";
@@ -122,14 +122,7 @@ export function BoardDialog({ onClose }: { onClose: () => void }) {
             <Plus /> New ticket
           </Button>
         </div>
-      {refusal && (
-        <div role="alert" className="mb-3 flex items-start justify-between gap-2 rounded-lg border border-danger/60 bg-danger/10 p-2 text-xs text-danger">
-          <span>{refusal}</span>
-          <Button variant="ghost" size="icon" className="size-5" aria-label="Dismiss" onClick={() => boardStore().getState().clearRefusal()}>
-            <X className="size-3" />
-          </Button>
-        </div>
-      )}
+      <RefusalBanner text={refusal} onDismiss={() => boardStore().getState().clearRefusal()} />
       <EpicMoveBar />
       {!loaded ? (
         <EmptyState icon={<LayoutGrid className="size-6" />} title={link === "open" ? "Loading the board…" : "Waiting for the daemon…"} hint={link === "open" ? undefined : "The board appears when the connection opens."} />

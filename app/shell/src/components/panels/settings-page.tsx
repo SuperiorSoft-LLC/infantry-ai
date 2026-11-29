@@ -10,6 +10,7 @@ import { SlidersHorizontal } from "lucide-react";
 import { roleList, scopedBody, type ConfigField, type ScopeTarget } from "@infantry/client";
 import { Button, Chip, EmptyState, PanelCard } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
+import { sessionLabel } from "@/daemon/agents";
 import { useProjects } from "@/components/git/use-projects";
 import { TabPage } from "@/components/tabs/tab-page";
 import { Segmented } from "@/components/knowledge/parts";
@@ -99,6 +100,7 @@ function ScopedSettings({ scope }: { scope: Exclude<Scope, "app"> }) {
   useRolesLoaded();
   const projects = useProjects((s) => s.projects);
   const sessions = useDaemon((s) => s.sessions);
+  const profiles = useDaemon((s) => s.agents);
   const roles = useRoles((s) => s.roles);
   const groups = useSettings((s) => s.groups);
   const [project, setProject] = useState<string | null>(null);
@@ -123,7 +125,7 @@ function ScopedSettings({ scope }: { scope: Exclude<Scope, "app"> }) {
         {scope !== "session" && <Picker label="Project" value={p} options={projects.map((x) => ({ id: x.id, name: x.name || x.id }))} onChange={setProject} />}
         {scope === "role" && <Picker label="Role" value={role} options={roleList(roles).map((r) => ({ id: r.id, name: r.name }))} onChange={setRole} />}
         {scope === "session" && (
-          <Picker label="Session" value={session} options={Object.values(sessions).map((s) => ({ id: s.record.id, name: `${s.record.role ?? "agent"} · ${s.record.id.slice(0, 8)}` }))} onChange={setSession} />
+          <Picker label="Session" value={session} options={Object.values(sessions).map((s) => ({ id: s.record.id, name: sessionLabel(s.record, profiles) }))} onChange={setSession} />
         )}
       </div>
       <Served store={scopedStore()} frames="settings_get, settings_set">

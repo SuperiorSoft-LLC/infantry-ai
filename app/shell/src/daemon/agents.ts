@@ -65,6 +65,22 @@ function title(s: string): string {
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 }
 
+/** TEXT-MISC-1: the one display name of a session (display name, agent name, role, then "Session"). */
+export function agentName(r: SessionView["record"], profiles: Record<string, AgentProfile> = {}): string {
+  const profile = r.agentId ? profiles[r.agentId] : undefined;
+  return r.displayName?.trim() || profile?.name || (r.role ? title(r.role) : "Session");
+}
+
+/** TEXT-MISC-1: the one short session id (the sidebar's), so a session reads the same everywhere. */
+export function shortSessionId(id: string): string {
+  return id.slice(0, 8);
+}
+
+/** TEXT-MISC-1: "Name · 1a2b3c4d", the label a list or picker shows for a session (same as `useAgent(id)`). */
+export function sessionLabel(r: SessionView["record"], profiles: Record<string, AgentProfile> = {}): string {
+  return `${agentName(r, profiles)} · ${shortSessionId(r.id)}`;
+}
+
 export function toAgent(
   v: SessionView,
   profiles: Record<string, AgentProfile>,
@@ -72,7 +88,6 @@ export function toAgent(
   projects: ProjectSummary[] = [],
 ): Agent {
   const r = v.record;
-  const profile = r.agentId ? profiles[r.agentId] : undefined;
   let tin = 0, tout = 0;
   for (const u of Object.values(v.usage)) {
     tin += u.input;
@@ -81,9 +96,9 @@ export function toAgent(
   const status = statusOf(v, r.ticketId ? tickets[r.ticketId]?.status : undefined);
   return {
     id: r.id,
-    name: r.displayName?.trim() || profile?.name || (r.role ? title(r.role) : "Session"),
+    name: agentName(r, profiles),
     roleId: r.role ?? "assistant",
-    sessionId: r.id.slice(0, 8),
+    sessionId: shortSessionId(r.id),
     status,
     statusLine: statusLine(v),
     ticketId: r.ticketId ? r.ticketId.replace(/^ticket-/, "").slice(0, 8) : undefined,

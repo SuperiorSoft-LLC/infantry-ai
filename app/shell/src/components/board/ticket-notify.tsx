@@ -8,6 +8,7 @@ import { X } from "lucide-react";
 import { callTool, roleList } from "@infantry/client";
 import { Chip, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infantry/ui";
 import { daemonStore, useDaemon } from "@/daemon/daemon";
+import { sessionLabel } from "@/daemon/agents";
 import { useRoles, useRolesLoaded } from "@/components/knowledge/use-knowledge";
 import { registryStore, useQuery } from "@/components/panels/use-panels";
 
@@ -18,6 +19,7 @@ const split = (e: string): { target: string; inbox: boolean } => (e.endsWith(INB
 export function TicketNotify({ ticketId }: { ticketId: string }) {
   const state = useDaemon((s) => s.connection.state);
   const sessions = useDaemon((s) => s.sessions);
+  const profiles = useDaemon((s) => s.agents);
   const agents = useQuery(registryStore(), (s) => s.data);
   useRolesLoaded();
   const roles = useRoles((s) => s.roles);
@@ -51,7 +53,7 @@ export function TicketNotify({ ticketId }: { ticketId: string }) {
     ...agents.filter((a) => a.enabled).map((a) => ({ value: a.definition.id, label: `Agent: ${a.definition.name ?? a.definition.id}` })),
     ...Object.values(sessions)
       .filter((v) => !["EXITED", "FAILED", "ORPHANED"].includes(v.record.state))
-      .map((v) => ({ value: v.record.id, label: `Session: ${v.record.role ?? v.record.agentId ?? "session"} ${v.record.id.slice(-8)}` })),
+      .map((v) => ({ value: v.record.id, label: `Session: ${sessionLabel(v.record, profiles)}` })),
   ].filter((o) => !listed.has(o.value));
   const label = (target: string): string => options.find((o) => o.value === target)?.label ?? (target.startsWith("role:") ? `Role: ${target.slice(5)}` : target);
   return (

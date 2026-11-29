@@ -6,7 +6,7 @@
 import { useEffect, useMemo } from "react";
 import { Search, X } from "lucide-react";
 import { byTab, declLabel, searchGroups, type ConfigGroup, type SlotFill } from "@infantry/client";
-import { Button, EmptyState, Input } from "@infantry/ui";
+import { Button, EmptyState, Input, RefusalBanner } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
 import { usePlugins } from "@/plugins/use-plugins";
 import { PluginSlot, useSlotFills } from "@/plugins/web-plugins";
@@ -74,14 +74,7 @@ export function DeclaredSettings({ tab, query }: { tab: string | null; query: st
   const empty = !loaded ? (link === "open" ? "Loading settings…" : "Waiting for the daemon…") : query.trim() ? `No setting matches “${query.trim()}”.` : "No plugin declares settings here.";
   return (
     <div className="space-y-2">
-      {refusal && (
-        <div role="alert" className="flex items-start justify-between gap-2 rounded-lg border border-danger/60 bg-danger/10 p-2 text-xs text-danger">
-          <span>{refusal}</span>
-          <Button variant="ghost" size="icon" className="size-5" aria-label="Dismiss" onClick={() => settingsStore().getState().clearRefusal()}>
-            <X className="size-3" />
-          </Button>
-        </div>
-      )}
+      <RefusalBanner className="mb-0" text={refusal} onDismiss={() => settingsStore().getState().clearRefusal()} />
       {pointers.map((o) => (
         <div key={o.id} className="flex items-center justify-between gap-2 rounded-lg border bg-card p-3 text-xs">
           <span className="text-muted-foreground">

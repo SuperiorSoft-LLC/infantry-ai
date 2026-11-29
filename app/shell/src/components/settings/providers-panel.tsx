@@ -9,6 +9,7 @@ import { runnerStores } from "@/daemon/runner-stores";
 import { useLauncher } from "@/components/dialogs/new-agent-dialog";
 import { RunnerPicker } from "@/components/dialogs/executor-picker";
 import { ProviderSetup, providerIds } from "@/components/setup/provider-setup";
+import { RefusalBanner } from "@infantry/ui";
 
 function labelOf(id: string, rows: { name: string; label: string }[]): string {
   const r = rows.find((x) => x.name === `harness.${id}.token`) ?? rows.find((x) => x.name === `harness.${id}.key`);
@@ -32,11 +33,7 @@ export function ProvidersPanel() {
       <div className="rounded-lg border bg-card p-3 text-xs text-muted-foreground">
         The agent tools on {runner === "local" ? "this computer" : `runner ${runner}`} and how each one connects. The same setup as the guided setup; keys go in the vault and reach the agent when it starts.
       </div>
-      {sec.refusal && (
-        <div role="alert" className="cursor-pointer rounded-lg border border-danger/60 bg-danger/10 p-3 text-xs text-danger" onClick={sec.clearRefusal}>
-          {sec.refusal}
-        </div>
-      )}
+      <RefusalBanner className="mb-0" text={sec.refusal} onDismiss={sec.clearRefusal} />
       {!sec.loaded && !sec.refusal && <p className="text-xs text-muted-foreground">Loading...</p>}
       {sec.loaded && ids.length === 0 && <p className="rounded-lg border bg-card p-3 text-xs text-muted-foreground">No agent tool declares a sign-in or key here yet. The guided setup installs the tools.</p>}
       {ids.map((id) => (

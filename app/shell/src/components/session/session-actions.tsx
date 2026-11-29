@@ -8,8 +8,9 @@ import { useEffect, useState } from "react";
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { chatKey, createSessionActions, dropChatDraft, formatContextLimit, isMidTurnRefusal, parseContextLimit, type SessionActions } from "@infantry/client";
-import { AppDialog, Button, Input, ConfirmDialog } from "@infantry/ui";
+import { AppDialog, Button, Input, ConfirmDialog, RefusalBanner } from "@infantry/ui";
 import { daemonStore, useDaemon } from "@/daemon/daemon";
+import { useAgent } from "@/daemon/agents";
 import { useLauncher } from "@/components/dialogs/new-agent-dialog";
 import { ContextLimitField } from "@/components/dialogs/context-limit-field";
 import { ExecutorPicker, type ExecutorValue } from "@/components/dialogs/executor-picker";
@@ -40,16 +41,12 @@ export function SessionDialogs() {
 }
 
 function Refusal({ text }: { text: string | null }) {
-  return text ? (
-    <p role="alert" className="rounded-md border border-danger/60 bg-danger/10 px-3 py-2 text-xs text-danger">
-      {text}
-    </p>
-  ) : null;
+  return <RefusalBanner className="mb-0" text={text} />;
 }
 
 /** Remove a session (`session_delete`): "This can't be undone", Cancel first. */
 function DeleteDialog({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
-  const name = useDaemon((s) => s.sessions[sessionId]?.record.role ?? null);
+  const name = useAgent(sessionId)?.name ?? null;
   const remove = (): void => {
     daemonStore().getState().sendFrame({ type: "session_delete", data: sessionId, sessionId });
     dropChatDraft(chatKey(sessionId)); // CHAT-DRAFT-1: a chat removed for good takes its unsent text with it

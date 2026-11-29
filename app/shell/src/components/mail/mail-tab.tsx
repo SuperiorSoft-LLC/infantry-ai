@@ -7,10 +7,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Archive, CheckCheck, Inbox, Mail, PenSquare, RefreshCw, Reply, Search, Send } from "lucide-react";
 import { OWNER, archivableIds, inboxDecisions, openQuestions, threadsOf, unreadCount, type MailFolder, type MailMessage, type MailThread, type OwnerQuestion } from "@infantry/client";
-import { AppDialog, Button, Chip, EmptyState, Input, Label, SectionLabel, Textarea, ago, cn } from "@infantry/ui";
+import { AppDialog, Button, Chip, EmptyState, Input, Label, RefusalBanner, SectionLabel, Textarea, ago, cn } from "@infantry/ui";
 import { TabPage } from "../tabs/tab-page";
 import { DecisionCard, OwnAnswerDialog } from "./decision-card";
 import { useAttention, useMail } from "./use-mail";
+import { Markdown } from "@/components/session/markdown";
 
 const FOLDERS: { id: MailFolder; label: string }[] = [
   { id: "inbox", label: "Inbox" },
@@ -86,14 +87,7 @@ ${d.role ?? ""}`.toLowerCase().includes(q)) : []),
         </div>
       }
     >
-      {refusal && (
-        <div role="alert" className="mb-3 flex items-center justify-between rounded-lg border border-danger/60 bg-danger/10 px-3 py-2 text-xs text-danger">
-          <span>{refusal}</span>
-          <Button variant="ghost" size="xs" onClick={clearRefusal}>
-            Dismiss
-          </Button>
-        </div>
-      )}
+      <RefusalBanner text={refusal} onDismiss={clearRefusal} />
       <div className="grid min-h-0 gap-3 md:grid-cols-[320px_1fr]">
         <section className="flex min-h-0 flex-col gap-2">
           <div className="flex gap-1 rounded-lg border bg-card p-1" role="tablist" aria-label="Mail folders">
@@ -199,7 +193,9 @@ ${d.role ?? ""}`.toLowerCase().includes(q)) : []),
                             <Chip className="h-5 text-[10px]">sent ×{m.folded}, shown once</Chip>
                           )}
                         </div>
-                        <p className="text-[13px] whitespace-pre-wrap">{m.body}</p>
+                        <div className="text-[13px] break-words">
+                          <Markdown text={m.body} />
+                        </div>
                         {m.failureReason && <p className="mt-1 text-xs text-danger">{m.failureReason}</p>}
                       </article>
                     </li>
