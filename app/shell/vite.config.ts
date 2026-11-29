@@ -22,6 +22,9 @@ export default defineConfig(({ command }) => {
   }
   return {
   plugins: [react(), tailwindcss()],
+  // BOARD-CHECKOUT-2: the session tests import heavy modules cold (dynamic import); under the parallel run the first
+  // import alone can pass 5s, so the shell suite gets a wider per-test budget.
+  test: { testTimeout: 30_000 },
   resolve: {
     // The workspace packages resolve by path, so the build needs no node_modules links (Windows installs are
     // link-free: nodeLinker hoisted, symlink false). Same as the tsconfig paths.

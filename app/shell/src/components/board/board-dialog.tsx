@@ -10,6 +10,7 @@ import { LANES, LANE_TITLES, hop, laneOf, matchesFilter } from "@infantry/client
 import { AppDialog, Button, EmptyState } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
 import { ArchiveDialog } from "./archive-dialog";
+import { CheckoutTitleInput } from "./checkout-input";
 import { FilterBar } from "./filter-bar";
 import { Lane } from "./lane";
 import { TicketCardView } from "./ticket-card";
@@ -40,6 +41,7 @@ export function BoardDialog({ onClose }: { onClose: () => void }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [checkingOut, setCheckingOut] = useState(false);
   const [dragId, setDragId] = useState<string | null>(null);
   const [overLane, setOverLane] = useState<string | null>(null);
   // The paired runners the runner badges check against (`runner_admin list`); the selection ends with the board.
@@ -90,7 +92,7 @@ export function BoardDialog({ onClose }: { onClose: () => void }) {
     <AppDialog
       open
       // A ticket's detail stacks above the board: Esc closes that first, never the board under it.
-      onOpenChange={(o) => !o && !openId && !creating && !archiveOpen && onClose()}
+      onOpenChange={(o) => !o && !openId && !creating && !archiveOpen && !checkingOut && onClose()}
       title="Board"
       description="ticket → dev → staging → main"
       wide="screen"
@@ -103,17 +105,19 @@ export function BoardDialog({ onClose }: { onClose: () => void }) {
           <Button size="sm" variant="outline" onClick={() => setArchiveOpen(true)} title="Archived tickets: search and restore">
             <Archive /> Archive
           </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            title="Checkout: a title-only milestone; reaching it or starting it rings and notifies"
-            onClick={() => {
-              const title = window.prompt("Checkout title")?.trim();
-              if (title) boardStore().getState().save({ title, ticketType: "checkout" });
-            }}
-          >
-            <Flag /> Checkout
-          </Button>
+          {checkingOut ? (
+            <CheckoutTitleInput
+              onCancel={() => setCheckingOut(false)}
+              onCreate={(title) => {
+                boardStore().getState().save({ title, ticketType: "checkout" });
+                setCheckingOut(false);
+              }}
+            />
+          ) : (
+            <Button size="sm" variant="outline" title="Checkout: a title-only milestone; reaching it or starting it rings and notifies" onClick={() => setCheckingOut(true)}>
+              <Flag /> Checkout
+            </Button>
+          )}
           <Button size="sm" onClick={() => setCreating(true)}>
             <Plus /> New ticket
           </Button>
