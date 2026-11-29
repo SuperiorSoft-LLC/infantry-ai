@@ -1,7 +1,4 @@
-Infantry AI 0.8.17 as a BattalionOS app.
+Infantry AI 0.8.18 as a BattalionOS app.
 
 What changed for you:
-- Avatars are consistent across chat, pop-out and board.
-- "Checkout" is renamed to "checkpoint".
-- Pop-out has parity with the main window.
-- Board and daemon fixes: close deadlock, faster CLI, worker cap, settings guard.
+- Under BattalionOS it opens full screen with its own minimize, close and pop-out.
