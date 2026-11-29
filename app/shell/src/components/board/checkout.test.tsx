@@ -21,6 +21,13 @@ describe("checkout card", () => {
     expect(html).toContain("lucide-flag");
   });
 
+  it("wraps a long title to two lines instead of cutting it to one, the full title on hover (BOARD-VISUAL-1)", () => {
+    const html = renderToString(createElement(TicketCardView, { t: checkout({ title: "Release candidate 0.9 ready" }) }));
+    expect(html).toContain("line-clamp-2");
+    expect(html).not.toMatch(/truncate[^"]*">Release/);
+    expect(html).toContain('title="Release candidate 0.9 ready"');
+  });
+
   it("reads reached once done", () => {
     expect(renderToString(createElement(TicketCardView, { t: checkout({ status: "done" }) }))).toContain(">reached<");
   });

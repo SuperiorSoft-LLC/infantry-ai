@@ -74,7 +74,8 @@ export function TicketCardView({ t, dragging, overlay, ...rest }: { t: BoardTick
         className={cn("board-card flex items-center gap-2 rounded-md border border-dashed border-warn/60 bg-warn/10 px-3 py-1.5 text-left", overlay && "board-overlay", rest.className)}
       >
         <Flag className="size-3.5 shrink-0 text-warn" aria-hidden />
-        <span className="min-w-0 flex-1 truncate text-xs font-medium">{t.title}</span>
+        {/* BOARD-VISUAL-1: wraps to two lines (a one-line truncate cut "Release candidate 0.9 ready" in a normal lane); the full title on hover. */}
+        <span title={t.title} className="line-clamp-2 min-w-0 flex-1 break-words text-xs font-medium">{t.title}</span>
         <span className="font-mono text-[10px] text-muted-foreground">{t.status === "done" ? "reached" : "checkout"}</span>
         {!overlay && t.status === "todo" && <CardActions t={t} />}
       </article>
