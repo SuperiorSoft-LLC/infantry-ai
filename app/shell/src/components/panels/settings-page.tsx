@@ -10,6 +10,7 @@ import { SlidersHorizontal } from "lucide-react";
 import { roleList, scopedBody, type ConfigField, type ScopeTarget } from "@infantry/client";
 import { Button, Chip, EmptyState, Input, PanelCard, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
+import { useProjects } from "@/components/git/use-projects";
 import { TabPage } from "@/components/tabs/tab-page";
 import { Segmented } from "@/components/knowledge/parts";
 import { useRoles, useRolesLoaded } from "@/components/knowledge/use-knowledge";
@@ -85,7 +86,7 @@ function ScopedRow({ field, scope, target }: { field: ConfigField; scope: Exclud
 
 function ScopedSettings({ scope }: { scope: Exclude<Scope, "app"> }) {
   useRolesLoaded();
-  const projects = useDaemon((s) => s.projects);
+  const projects = useProjects((s) => s.projects);
   const sessions = useDaemon((s) => s.sessions);
   const roles = useRoles((s) => s.roles);
   const groups = useSettings((s) => s.groups);

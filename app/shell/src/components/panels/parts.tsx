@@ -7,6 +7,7 @@ import { CircleSlash, RefreshCw } from "lucide-react";
 import { isUnserved, type QueryStore } from "@infantry/client";
 import { Button, EmptyState, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
+import { useProjects } from "@/components/git/use-projects";
 import { RefusalBanner } from "@/components/knowledge/parts";
 import { useQuery } from "./use-panels";
 
@@ -39,7 +40,7 @@ export function Picker({ label, value, options, onChange }: { label: string; val
 
 /** The projects the daemon knows, as a picker; the first one is the default. */
 export function ProjectPicker({ value, onChange }: { value: string | null; onChange: (id: string) => void }) {
-  const projects = useDaemon((s) => s.projects);
+  const projects = useProjects((s) => s.projects);
   if (projects.length === 0) return null;
   return (
     <Select value={value ?? undefined} onValueChange={onChange}>

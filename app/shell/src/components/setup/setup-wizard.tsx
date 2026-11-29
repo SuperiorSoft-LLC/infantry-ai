@@ -44,6 +44,7 @@ import {
 import { AppDialog, Button, cn, ProgressLine } from "@infantry/ui";
 import { runnerRequest } from "@infantry/client";
 import { daemonStore, isMobile, useDaemon } from "@/daemon/daemon";
+import { useProjects } from "@/components/git/use-projects";
 import { runnerStores, type RunnerStores } from "@/daemon/runner-stores";
 import { useUi } from "@/state/ui-state";
 import { host } from "@/host";
@@ -222,7 +223,7 @@ function SignInStep({ id, label, rows, recheck, st }: { id: string; label: strin
 
 /** The project the first agent runs in: the first there is, else a starter the daemon makes (zero typing). */
 function FirstAgentStep({ id, secrets, providers, catalog, runner }: { id: string; secrets: SecretRow[]; providers: HarnessInfo[]; catalog: CatalogGroup[]; runner: string }) {
-  const projects = useDaemon((s) => s.projects);
+  const projects = useProjects((s) => s.projects);
   const sessions = useDaemon((s) => s.sessions);
   const before = useRef(new Set(Object.keys(daemonStore().getState().sessions)));
   const asked = useRef<"none" | "project" | "agent">("none");

@@ -34,6 +34,35 @@ describe("projects store", () => {
   });
 });
 
+describe("one project list (POPOUT-PROJECTS-1)", () => {
+  it("is loaded only when the list arrives", () => {
+    const l = link();
+    const s = createProjectsStore(l);
+    expect(s.getState().loaded).toBe(false);
+    l.play("projects", []);
+    expect(s.getState().loaded).toBe(true);
+  });
+  it("a single project frame (the project_save answer) alone adds the project, so the setup wizard and every picker see it", () => {
+    const l = link();
+    const s = createProjectsStore(l);
+    l.play("projects", []);
+    l.play("project", { id: "p9", name: "Starter", directory: "/s" });
+    expect(s.getState().projects.map((p) => p.id)).toEqual(["p9"]);
+    expect(s.getState().currentId).toBe("p9");
+    l.play("project", { id: "p9", name: "Renamed", directory: "/s" });
+    expect(s.getState().projects).toEqual([{ id: "p9", name: "Renamed", directory: "/s" }]);
+  });
+  it("ensureLoaded asks the list until it has arrived", () => {
+    const l = link();
+    const s = createProjectsStore(l);
+    s.getState().ensureLoaded();
+    expect(l.sent.map((e) => e.type)).toEqual(["project_list"]);
+    l.play("projects", []);
+    s.getState().ensureLoaded();
+    expect(l.sent.filter((e) => e.type === "project_list")).toHaveLength(1);
+  });
+});
+
 describe("diff model", () => {
   it("numbers lines and pairs deletions with additions", () => {
     const lines = parseUnifiedDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n keep\n-old\n+new\n tail\n");

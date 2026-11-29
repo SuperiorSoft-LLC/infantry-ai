@@ -290,16 +290,14 @@ describe("first sync (FIRST-SYNC-1)", () => {
     return { d, s: store };
   }
 
-  it("asks projects before agents, and marks projects loaded only when they arrive", async () => {
-    const { d, s } = fresh();
+  // POPOUT-PROJECTS-1: the daemon store keeps no project list; "loaded only when they arrive" is the projects store's
+  // own test now (projects.test.ts).
+  it("asks projects before agents", async () => {
+    const { d } = fresh();
     d.push({ type: "ready", data: "instance=i1 since=0" });
     await tick();
     const types = d.sent.map((e) => e.type);
     expect(types.indexOf("project_list")).toBeLessThan(types.indexOf("agent_list"));
-    expect(s.getState().projectsLoaded).toBe(false);
-    d.push({ type: "projects", data: JSON.stringify([{ id: "p1", name: "One", directory: "d" }]) });
-    await tick();
-    expect(s.getState().projectsLoaded).toBe(true);
   });
 
   it("asks no history at connect: the session list is the snapshot", async () => {

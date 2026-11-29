@@ -15,7 +15,7 @@ import { applyFrames, type TranscriptItem } from "./transcript";
 import { timedHop } from "./hops";
 import {
   CLIENT_SEND_PREFIX, Frame, RUN_IN_FLIGHT, SESSION_GONE, STREAM_FRAMES, isRunning, json, parseReady,
-  type AgentProfile, type Envelope, type FileWrite, type ProjectSummary, type ReadyInfo, type ReplayGap, type RunUsage, type SessionRecord,
+  type AgentProfile, type Envelope, type FileWrite, type ReadyInfo, type ReplayGap, type RunUsage, type SessionRecord,
   type StatusPayload, type TodoItem, type TicketSummary,
 } from "./wire";
 
@@ -110,9 +110,6 @@ export interface DaemonState {
   sessions: Record<string, SessionView>;
   agents: Record<string, AgentProfile>;
   tickets: Record<string, TicketSummary>;
-  projects: ProjectSummary[];
-  /** FIRST-SYNC-1: the project list has arrived since the last READY; until then sessions are not grouped and lists show "Syncing". */
-  projectsLoaded: boolean;
   pending: Record<string, PendingSend>;
   /** CHAT-GONE-1: sessions known to be gone, by id. */
   gone: Record<string, GoneSession>;
@@ -249,7 +246,7 @@ export function createDaemonStore(opts: { url: string; transport: TransportFacto
       const streams = new Map<string, Envelope[]>();
       /** Each session's cursor within this batch (frames collected but not yet applied count). */
       const cursors = new Map<string, number>();
-      let agents = s.agents, tickets = s.tickets, projects = s.projects, projectsLoaded = s.projectsLoaded, pending = s.pending, connection = s.connection, gone = s.gone;
+      let agents = s.agents, tickets = s.tickets, pending = s.pending, connection = s.connection, gone = s.gone;
       const writeSessions = () => {
         if (!touched) { sessions = { ...sessions }; touched = true; }
       };
@@ -389,7 +386,7 @@ export function createDaemonStore(opts: { url: string; transport: TransportFacto
               writeSessions();
               for (const id of Object.keys(sessions)) sessions[id] = newView(sessions[id].record, false);
             }
-            // FIRST-SYNC-1: projects first, so sessions land under their own project, never a default one.
+            // FIRST-SYNC-1: projects first (the projects store reads the answer), so sessions land under their own project.
             out({ type: Frame.PROJECT_LIST, data: "" });
             out({ type: Frame.AGENT_LIST, data: "" });
             out({ type: Frame.TICKET_LIST, data: JSON.stringify({ compact: true }) }); // summaries only
@@ -465,12 +462,6 @@ export function createDaemonStore(opts: { url: string; transport: TransportFacto
             if (t?.id) tickets = { ...tickets, [t.id]: { id: t.id, title: t.title, status: t.status } };
             break;
           }
-          case Frame.PROJECTS: {
-            const list = json<ProjectSummary[]>(env.data) ?? [];
-            projects = list.map((p) => ({ id: p.id, name: p.name, directory: p.directory }));
-            projectsLoaded = true;
-            break;
-          }
           case Frame.ERROR: {
             // 1.96.0: a send that met a turn already running (another client's, or a queued message) is refused typed;
             // it goes to the daemon's queue instead (CHAT-QUEUE-1), as the Kotlin client does.
@@ -513,7 +504,7 @@ export function createDaemonStore(opts: { url: string; transport: TransportFacto
         }
         if (changed) pending = nextPending;
       }
-      return { sessions, agents, tickets, projects, projectsLoaded, pending, connection, gone };
+      return { sessions, agents, tickets, pending, connection, gone };
     };
 
     /** In-order delivery for one session: frames at or below the cursor are dropped, frames ahead are held. */
@@ -564,8 +555,6 @@ export function createDaemonStore(opts: { url: string; transport: TransportFacto
       sessions: {},
       agents: {},
       tickets: {},
-      projects: [],
-      projectsLoaded: false,
       pending: {},
       gone: {},
       stats: { lastBatch: 0, flushes: 0, frames: 0 },

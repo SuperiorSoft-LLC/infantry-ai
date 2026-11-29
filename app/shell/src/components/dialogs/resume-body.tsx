@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { FolderOpen, History } from "lucide-react";
 import { Button, EmptyState, ListRow, cn } from "@infantry/ui";
 import type { ResumableSession } from "@infantry/client";
-import { useDaemon } from "@/daemon/daemon";
+import { useProjects } from "@/components/git/use-projects";
 import { host } from "@/host";
 import { ago } from "@/daemon/agents";
 
@@ -15,7 +15,7 @@ import { ago } from "@/daemon/agents";
 export function ResumeBody({ folder, onFolder, picked, onPick }: { folder: string | null; onFolder: (f: string) => void; picked: string | null; onPick: (id: string | null) => void }) {
   const [list, setList] = useState<ResumableSession[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const current = useDaemon((s) => s.projects[0]?.directory ?? null);
+  const current = useProjects((s) => s.projects[0]?.directory ?? null);
   const dir = folder ?? current;
   const runner = host.embedded;
 

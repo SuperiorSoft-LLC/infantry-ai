@@ -8,6 +8,7 @@ import { BellOff, CheckCheck } from "lucide-react";
 import { heldKind, heldNotices, noticeBody, roleList, turnsSaved, type NoticeKind, type ScopeTarget } from "@infantry/client";
 import { Button, Chip, EmptyState, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, ToggleGroup, ToggleGroupItem } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
+import { useProjects } from "@/components/git/use-projects";
 import { useAttention } from "@/components/mail/use-mail";
 import { useRoles, useRolesLoaded } from "@/components/knowledge/use-knowledge";
 import { Segmented } from "@/components/knowledge/parts";
@@ -45,7 +46,7 @@ function WakeRow({ k, write }: { k: NoticeKind; write: ((kind: string, wake: boo
 export function NotificationsCard() {
   useRolesLoaded();
   const store = noticeKindsStore();
-  const projects = useDaemon((s) => s.projects);
+  const projects = useProjects((s) => s.projects);
   const roles = useRoles((s) => s.roles);
   const link = useDaemon((s) => s.connection.state);
   const data = useQuery(store, (s) => s.data);

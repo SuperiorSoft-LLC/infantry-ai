@@ -132,10 +132,8 @@ function cachedAgent(
 /** FIRST-SYNC-1: true until the project list has arrived and a project is selected. Lists of sessions stay empty
  *  ("Syncing") meanwhile, so no session shows under a wrong or default project and nothing jumps when projects load. */
 export function useSyncing(): boolean {
-  const loaded = useDaemon((s) => s.projectsLoaded);
-  // Both stores: the daemon store's list and the projects store's own (which selects the current project).
-  const pending = useProjects((s) => !s.loaded || (s.projects.length > 0 && !s.currentId));
-  return !loaded || pending;
+  // POPOUT-PROJECTS-1: the projects store is the one list (it loads itself on link open in every window).
+  return useProjects((s) => !s.loaded || (s.projects.length > 0 && !s.currentId));
 }
 
 /** The daemon's host as the user typed it (for "Syncing with <host>…"). */
@@ -147,9 +145,10 @@ export function useDaemonHost(): string {
 /** Every session of the selected project as an Agent, newest first. The Assistant is not one of them: it lives in its own box. */
 export function useAgentList(): Agent[] {
   const syncing = useSyncing();
-  const { sessions, agents, tickets, projects } = useDaemon(
-    useShallow((s) => ({ sessions: s.sessions, agents: s.agents, tickets: s.tickets, projects: s.projects })),
+  const { sessions, agents, tickets } = useDaemon(
+    useShallow((s) => ({ sessions: s.sessions, agents: s.agents, tickets: s.tickets })),
   );
+  const projects = useProjects((s) => s.projects);
   const projectId = useProjects((s) => s.currentId);
   return useMemo(
     () =>
@@ -162,17 +161,19 @@ export function useAgentList(): Agent[] {
 
 /** One session as an Agent (null when it is gone). */
 export function useAgent(id: string): Agent | null {
-  const { view, agents, tickets, projects } = useDaemon(
-    useShallow((s) => ({ view: s.sessions[id], agents: s.agents, tickets: s.tickets, projects: s.projects })),
+  const { view, agents, tickets } = useDaemon(
+    useShallow((s) => ({ view: s.sessions[id], agents: s.agents, tickets: s.tickets })),
   );
+  const projects = useProjects((s) => s.projects);
   return view ? cachedAgent(view, agents, tickets, projects) : null;
 }
 
 /** Every session of every project as an Agent, newest first (the Global Workers board). */
 export function useAllAgentList(): Agent[] {
-  const { sessions, agents, tickets, projects } = useDaemon(
-    useShallow((s) => ({ sessions: s.sessions, agents: s.agents, tickets: s.tickets, projects: s.projects })),
+  const { sessions, agents, tickets } = useDaemon(
+    useShallow((s) => ({ sessions: s.sessions, agents: s.agents, tickets: s.tickets })),
   );
+  const projects = useProjects((s) => s.projects);
   return useMemo(
     () => Object.values(sessions).sort((a, b) => b.record.spawnedAt - a.record.spawnedAt).map((v) => cachedAgent(v, agents, tickets, projects)),
     [sessions, agents, tickets, projects],
