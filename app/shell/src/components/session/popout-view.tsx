@@ -17,7 +17,8 @@ export function PopoutView({ sessionId }: { sessionId: string }) {
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground" data-popout="session">
       <ChatPanel sessionId={sessionId} variant="full" windowId={`native-${sessionId}`} sessionRequired empty={{ title: "Session not found", hint: "It may have been removed, or the daemon is still connecting." }} />
-      <ToastHost />
+      {/* POPOUT-NOTICE-1: code toasts only; the main window plays and acks device notices. */}
+      <ToastHost devicePush={false} />
       {/* POPOUT-DIALOGS-1: the same dialog hosts as the main window, so the composer's Switch agent, Max context, Remove,
           Restart and New agent open here too. */}
       <SessionDialogs />
