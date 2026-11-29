@@ -2,7 +2,7 @@
 // Copyright (c) SuperiorSoft LLC
 // One agent in the sidebar. Selected = amber border + plaid background, drifting while it works; unselected cards have no background pattern.
 import { memo, useState } from "react";
-import { cn } from "@infantry/ui";
+import { cn, statusPillClass } from "@infantry/ui";
 import type { Agent } from "@/mock/types";
 import { AgentAvatar } from "./agent-avatar";
 import { AgentMenu } from "./agent-menu";
@@ -37,16 +37,6 @@ function BackgroundTag({ tasks }: { tasks: NonNullable<Agent["backgroundTasks"]>
     </Tooltip>
   );
 }
-
-const chipTone: Record<Agent["status"], string> = {
-  working: "border-info/50 text-info",
-  waiting: "border-border text-muted-foreground",
-  "needs-input": "border-warn/60 text-warn",
-  error: "border-danger/60 text-danger",
-  done: "border-ok/50 text-ok",
-  review: "border-warn/40 text-warn",
-  idle: "border-border text-muted-foreground",
-};
 
 /** PULSE-BORDER-1: the border pulses while a turn runs (not idle, not "idle · N background");
  *  a stale turn (CARD-STALE-1) adds its red ring on top, so both show as a red ring around a pulsing border. */
@@ -111,7 +101,7 @@ export const AgentCard = memo(function AgentCard({ agent, selected, onSelect }: 
 
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 overflow-hidden text-xs">
             <span className={cn("shrink-0 font-medium", agent.roleId === "pm" ? "text-warn" : "text-info")}>{agent.roleId}</span>
-            <span className={cn("shrink-0 rounded-full border px-1.5 text-[10px] leading-4", chipTone[agent.status])}>{agent.status}</span>
+            <span className={cn("shrink-0 rounded-full border px-1.5 text-[10px] leading-4", statusPillClass(agent.status))}>{agent.status}</span>
             {agent.backgroundTasks && <BackgroundTag tasks={agent.backgroundTasks} />}
             <span className="min-w-0 max-w-full truncate font-mono text-[10px] text-muted-foreground">{agent.sessionId}</span>
             {agent.projectName && <span className="min-w-0 max-w-full truncate text-foreground/80">{agent.projectName}</span>}

@@ -173,6 +173,14 @@ export function useAllAgentList(): Agent[] {
   );
 }
 
+/** STATUS-ONE-1: the one "working" rule for every count (header counter, sidebar, Global Workers, board). */
+export function isWorking(a: Pick<Agent, "status">): boolean {
+  return a.status === "working";
+}
+export function workingCount(agents: Pick<Agent, "status">[]): number {
+  return agents.reduce((n, a) => n + (isWorking(a) ? 1 : 0), 0);
+}
+
 /** CARD-STALE-1: the setting key (minutes) and its default; 0 turns the red timer off. */
 export const STALE_RUNNING_KEY = "limits.ui.staleRunningMinutes";
 export const STALE_RUNNING_DEFAULT = 30;

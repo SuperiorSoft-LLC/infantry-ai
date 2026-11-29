@@ -15,7 +15,7 @@ import { Copy, Maximize2, Minimize2, Minus, Unplug } from "lucide-react";
 import { EmptyState, cn } from "@infantry/ui";
 import { useAgent } from "@/daemon/agents";
 import { useDaemon } from "@/daemon/daemon";
-import { toggleExpanded, toggleMinimized } from "@infantry/client";
+import { isRunning, toggleExpanded, toggleMinimized } from "@infantry/client";
 import { useChatView } from "./use-chat-view";
 import { Transcript } from "./transcript";
 import { Composer } from "./composer";
@@ -65,7 +65,9 @@ export function ChatPanel({ sessionId, variant = "full", windowId = "main", empt
   const agent = useAgent(sessionId ?? "");
   const link = useDaemon((s) => s.connection.state);
   const requestHistory = useDaemon((s) => s.requestHistory);
-  const busy = agent?.status === "working";
+  // STATUS-ONE-1: busy is isRunning (a turn, or a question card open), not the display status, so "Stop turn" and
+  // queueing work during a needs-input or waiting turn too.
+  const busy = useDaemon((s) => { const r = sessionId ? s.sessions[sessionId]?.record : undefined; return !!r && isRunning(r); });
   const { minimized, expanded } = useChatView(windowId);
   // CHAT-GONE-1: an open chat whose session the daemon no longer has says so, and its composer must not spawn a new agent.
   const gone = useDaemon((s) => (sessionId ? s.gone[sessionId] : undefined));

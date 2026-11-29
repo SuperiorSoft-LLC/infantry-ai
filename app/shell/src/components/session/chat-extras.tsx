@@ -5,7 +5,7 @@
 // existing `session_restart` and resume `new` frames), and the generic `chat.message.actions` plugin slot under a message.
 import { memo, useState } from "react";
 import { CheckCircle2, ChevronDown, ChevronRight, Circle, CircleDot, ListTodo, Play, RotateCcw } from "lucide-react";
-import type { SessionRecord, TodoItem, TranscriptItem } from "@infantry/client";
+import { isRunning, type SessionRecord, type TodoItem, type TranscriptItem } from "@infantry/client";
 import { Button, Chip, cn } from "@infantry/ui";
 import { PluginSlot, useSlotFills } from "@/plugins/web-plugins";
 
@@ -107,7 +107,7 @@ export type PaneAction = "start" | "resume" | null;
  * runner); Start when it has none; nothing while a turn runs.
  */
 export function paneActionOf(record: Pick<SessionRecord, "providerSessionId" | "turnActive" | "state"> | undefined, canResume: boolean): PaneAction {
-  if (!record || record.turnActive || record.state === "BUSY" || record.state === "STARTING") return null;
+  if (!record || isRunning(record)) return null;
   if (record.providerSessionId) return canResume ? "resume" : null;
   return "start";
 }

@@ -7,7 +7,7 @@ import { useMemo, useState } from "react";
 import { AppDialog, Button } from "@infantry/ui";
 import { workerLanes, type WorkerLane } from "@infantry/client";
 import type { Agent } from "@/mock/types";
-import { useAllAgentList, useAgent } from "@/daemon/agents";
+import { isWorking, useAllAgentList, useAgent } from "@/daemon/agents";
 import { useProjects } from "@/components/git/use-projects";
 import { useUi } from "@/state/ui-state";
 import { ChatPanel } from "@/components/session/chat-panel";
@@ -21,7 +21,7 @@ export function useWorkerLanes(): { lanes: WorkerLane<Agent>[]; count: number } 
   const projects = useProjects((s) => s.projects);
   const active = useProjects((s) => s.currentId);
   return useMemo(() => {
-    const working = all.filter((a) => a.status === "working");
+    const working = all.filter(isWorking);
     return { lanes: workerLanes(working, projects, active), count: working.length };
   }, [all, projects, active]);
 }

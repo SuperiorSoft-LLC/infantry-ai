@@ -6,7 +6,7 @@
 // lists wakes by reason) comes from the daemon's `timeline_item` stats.
 import type { Agent } from "@/mock/types";
 import { AgentAvatar } from "@/components/agents/agent-avatar";
-import { Chip } from "@infantry/ui";
+import { Chip, STATUS_TONE } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
 import { useAutomationStats } from "@/daemon/use-timeline";
 import { AppWindow, ExternalLink } from "lucide-react";
@@ -32,7 +32,7 @@ export function SessionHeader({ agent }: { agent: Agent }) {
           <h1 className="text-lg font-bold">{agent.name}</h1>
           <span className="font-mono text-xs text-muted-foreground">{agent.sessionId}</span>
           <Chip tone="red">{agent.roleId}</Chip>
-          <Chip tone={agent.status === "working" ? "blue" : "neutral"}>{agent.status}</Chip>
+          <Chip tone={STATUS_TONE[agent.status]}>{agent.status}</Chip>
           <ReportChip report={rec?.report} />
         </div>
         <div className="truncate font-mono text-xs text-muted-foreground">{agent.statusLine}</div>
