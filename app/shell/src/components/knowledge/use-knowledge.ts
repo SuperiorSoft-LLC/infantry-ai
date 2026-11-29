@@ -72,6 +72,19 @@ export function useRolesLoaded(): void {
   }, [open]);
 }
 
+let rolesAsked: unknown = null;
+/** useRolesLoaded for components drawn many times (avatars): asks once per daemon link, not once per mount. */
+export function useRolesLoadedOnce(): void {
+  const open = useLinkOpen();
+  useEffect(() => {
+    if (!open) return;
+    const store = rolesStore();
+    if (rolesAsked === store || store.getState().loaded) return;
+    rolesAsked = store;
+    store.getState().ensureLoaded();
+  }, [open]);
+}
+
 export function useLibraryLoaded(): void {
   const open = useLinkOpen();
   useEffect(() => {

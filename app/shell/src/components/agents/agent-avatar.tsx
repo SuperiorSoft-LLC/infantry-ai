@@ -4,7 +4,7 @@
 // pixel bot in the role colour, with live motion per state and an optional status dot.
 import { cn, StatusDot } from "@infantry/ui";
 import { daemonStore } from "@/daemon/daemon";
-import { useRoles } from "@/components/knowledge/use-knowledge";
+import { useRoles, useRolesLoadedOnce } from "@/components/knowledge/use-knowledge";
 import type { Agent, AgentStatus } from "@/mock/types";
 import { PixelBot } from "./pixel-bot";
 
@@ -28,11 +28,21 @@ function avatarSrc(url: string, version?: string | null): string {
   return `${base}${url}${version ? `?v=${encodeURIComponent(version)}` : ""}`;
 }
 
+/** The fallback colour when the role (or its colour) is not known. */
+export const DEFAULT_ROLE_COLOR = "#6b7cff";
+
+/** AVATAR-CONSISTENT-1: the one colour choice for a role's face, so every window draws the same one. */
+export function roleFaceColor(role: { color?: string | null; avatar?: { color?: string | null } | null } | undefined): string {
+  return role?.avatar?.color ?? role?.color ?? DEFAULT_ROLE_COLOR;
+}
+
 /** The picture for a role: its image, else the generated pixel bot. Square, fills its box. */
 export function RoleFace({ roleId, status = "idle", live = true, className }: { roleId: string; status?: AgentStatus; live?: boolean; className?: string }) {
+  // A window that shows only avatars (a pop-out chat) must load the roles too, or it draws the fallback colour.
+  useRolesLoadedOnce();
   const role = useRoles((s) => s.roles[roleId]);
   const av = role?.avatar;
-  const color = av?.color ?? role?.color ?? "#6b7cff";
+  const color = roleFaceColor(role);
   if (av?.url) {
     return <img src={avatarSrc(av.url, av.version)} alt="" draggable={false} className={cn("size-full object-cover [image-rendering:pixelated]", className)} />;
   }
