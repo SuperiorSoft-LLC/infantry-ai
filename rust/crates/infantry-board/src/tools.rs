@@ -106,7 +106,8 @@ fn role_of(t: &Ticket) -> Option<String> {
     t.agent_id.as_deref().map(|a| a.strip_prefix("role:").unwrap_or(a).to_string())
 }
 
-fn err(e: OrchError) -> String {
+/// CLI-SHARE-1: the one `OrchError` -> tool text mapper (`refused: ...`, `failed: ...`); daemon tools use it too.
+pub fn err(e: OrchError) -> String {
     match e {
         OrchError::Refused(m) => format!("refused: {m}"),
         OrchError::Failed(m) => format!("failed: {m}"),

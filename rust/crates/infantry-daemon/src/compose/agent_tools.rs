@@ -348,11 +348,11 @@ impl AgentTools {
                         return Err("task is refused with ticketId: the ticket's description is the brief".to_string());
                     }
                     let board = self.work.board();
-                    let tk = board.find(&t).map_err(|e| format!("{e:?}"))?;
+                    let tk = board.find(&t).map_err(infantry_board::tools::err)?;
                     let started = self
                         .work
                         .start(&tk.id, StartOrigin::Move, Some(inv.session_id.as_deref().unwrap_or("owner")))
-                        .map_err(|e| format!("{e:?}"))?
+                        .map_err(infantry_board::tools::err)?
                         .ticket;
                     return Ok(format!("started {}: worker session {}", started.id, started.session_id.as_deref().unwrap_or("(queued)")));
                 }
