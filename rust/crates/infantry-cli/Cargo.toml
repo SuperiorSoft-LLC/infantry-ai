@@ -36,6 +36,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 infantry-vault = { path = "../infantry-vault" }
 # RUST-CLI-1 ops: the usage DTOs and the one usage text renderer the daemon uses; timestamps as Kotlin prints them.
 infantry-protocol = { path = "../infantry-protocol" }
+# PATHS-ONE-1: the one default state dir.
+infantry-core = { path = "../infantry-core" }
 infantry-usage = { path = "../infantry-usage" }
 # CLI-SHARE-1: the ticket field validators the board enforces (pure functions, no board state).
 infantry-orchestrator-api = { path = "../infantry-orchestrator-api" }

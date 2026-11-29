@@ -1240,6 +1240,7 @@ version = "0.8.16"
 dependencies = [
  "base64",
  "chrono",
+ "infantry-core",
  "infantry-orchestrator-api",
  "infantry-proc",
  "infantry-protocol",

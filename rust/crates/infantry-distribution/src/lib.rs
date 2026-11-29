@@ -40,12 +40,9 @@ fn harness_registry() -> harness::HarnessRegistry {
     ])
 }
 
+/// PATHS-ONE-1: the one default state dir (`infantry_core::paths`).
 fn default_state_dir() -> PathBuf {
-    if let Some(l) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        return STATE_SUBDIR.iter().fold(PathBuf::from(l), |p, s| p.join(s));
-    }
-    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".infantry-rust")
+    infantry_core::paths::default_state_dir_here()
 }
 
 fn fail(msg: String) -> ! {

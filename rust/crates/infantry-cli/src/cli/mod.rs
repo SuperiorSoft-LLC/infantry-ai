@@ -205,11 +205,9 @@ pub fn home() -> PathBuf {
 }
 
 /// The Rust app's default state dir: `%LOCALAPPDATA%\SuperiorSoft\InfantryAI-Rust`, else `~/.infantry-rust`.
+/// PATHS-ONE-1: `infantry_core::paths::default_state_dir`; `LOCALAPPDATA` from `getenv`, the home from the process.
 pub fn rust_default_state_dir(getenv: Getenv) -> PathBuf {
-    if let Some(l) = getenv("LOCALAPPDATA").filter(|v| !v.trim().is_empty()) {
-        return RUST_STATE_SUBDIR.iter().fold(PathBuf::from(l), |p, s| p.join(s));
-    }
-    home().join(".infantry-rust")
+    infantry_core::paths::default_state_dir(&|k| if k == "LOCALAPPDATA" { getenv(k) } else { crate::env::raw(k) })
 }
 
 /// The state dir this CLI reads: `INFANTRY_STATE_DIR` (or `AGENTHQ_STATE_DIR`), else the Rust app's.

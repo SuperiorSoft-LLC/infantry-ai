@@ -136,8 +136,9 @@ pub fn standalone_settings_dir() -> Option<PathBuf> {
 }
 
 /// The standalone app's default daemon state dir (`%LOCALAPPDATA%\SuperiorSoft\InfantryAI-Rust`).
+/// PATHS-ONE-1: the one default state dir, and None (as before) where there is no `LOCALAPPDATA`.
 pub fn standalone_default_state() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join("SuperiorSoft").join("InfantryAI-Rust"))
+    std::env::var("LOCALAPPDATA").ok().filter(|v| !v.trim().is_empty()).map(|_| infantry_core::paths::default_state_dir_here())
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

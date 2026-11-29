@@ -280,13 +280,9 @@ pub fn default_poll_on(state_dir: &std::path::Path, env: &crate::credentials::En
         return false;
     }
     let norm = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase();
-    let want = |root: String| norm(&std::path::PathBuf::from(root).join("SuperiorSoft").join("InfantryAI-Rust"));
-    let me = norm(state_dir);
-    if let Some(l) = env("LOCALAPPDATA").filter(|v| !v.trim().is_empty()) {
-        return me == want(l);
-    }
-    let home = crate::credentials::user_home();
-    me == norm(&home.join(".infantry-rust"))
+    // PATHS-ONE-1: the one default state dir; `LOCALAPPDATA` from `env`, the home from the process.
+    let default = infantry_core::paths::default_state_dir(&|k| if k == "LOCALAPPDATA" { env(k) } else { std::env::var(k).ok() });
+    norm(state_dir) == norm(&default)
 }
 
 #[cfg(test)]
