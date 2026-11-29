@@ -433,6 +433,9 @@ impl Daemon {
                 }
             }
         }
+        // SWAP-ALLOW-1: the new model / role pass the same allow check as a start; a refusal changes nothing.
+        let to_role = if role_changes { role.as_deref().filter(|r| !r.is_empty()) } else { e.rec.role.as_deref() };
+        self.validate_executor(clean(&req.model).as_deref(), to_role, "switch")?;
         if let Some(name) = renamed {
             e.rec.display_name = name;
         }

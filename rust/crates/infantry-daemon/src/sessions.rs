@@ -1109,6 +1109,14 @@ impl Daemon {
         self.sent.lock().unwrap().retain(|k| k != key);
     }
 
+    /// PARITY-AUDIT-1 #28 / SWAP-ALLOW-1: the one executor check for a start (local and runner starts) and a swap;
+    /// empty allow lists return at once.
+    pub(crate) fn validate_executor(&self, model: Option<&str>, role: Option<&str>, verb: &str) -> Result<(), String> {
+        let Some(f) = self.start_allow.get() else { return Ok(()) };
+        let (models, roles) = f();
+        crate::start_allow::check(&models, &roles, model, role, verb)
+    }
+
     /// A new session's record (not yet listed).
     fn new_record(&self, opts: &NewOpts, state: &str, verb: &str) -> Result<SessionRecord, String> {
         let id = uuid::Uuid::new_v4().to_string();
@@ -1141,11 +1149,7 @@ impl Daemon {
         rec.ticket_id = some(&opts.ticket_id);
         rec.project_id = some(&opts.project_id);
         rec.agent_id = some(&opts.agent_id);
-        // PARITY-AUDIT-1 #28: the one start check (local and runner starts both come here); empty lists return at once.
-        if let Some(f) = self.start_allow.get() {
-            let (models, roles) = f();
-            crate::start_allow::check(&models, &roles, rec.model.as_deref(), rec.role.as_deref(), verb)?;
-        }
+        self.validate_executor(rec.model.as_deref(), rec.role.as_deref(), verb)?;
         // Order: the spawn's pin (a ticket's, or the New agent field) > the settings (session > role > project > app > default).
         if let Some(n) = opts.context_limit {
             check_context_limit(n as i64)?;
