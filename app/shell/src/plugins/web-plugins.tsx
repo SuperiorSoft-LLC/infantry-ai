@@ -32,7 +32,7 @@ import {
 import { HOST_GLOBAL, OPEN_RUNNER_SETUP_EVENT, SCOPE_ATTRIBUTE, UI_API_VERSION, type UiHost } from "@infantry/ui-plugin-api/contract";
 import { host } from "@/host";
 import { daemonLink, daemonStore, useDaemon } from "@/daemon/daemon";
-import { pluginsStore, usePlugins } from "./use-plugins";
+import { pluginsStore, refreshPluginsOnLinkOpen, usePlugins } from "./use-plugins";
 import { usePreference } from "./preferences";
 import { shellUpdater } from "./shell-updater";
 import { HostAgentAvatar, useAgentActivity } from "./agent-activity";
@@ -87,6 +87,7 @@ export function uiPluginsStore(): UiPluginsStore {
   plugins.subscribe((now, before) => {
     if (now.plugins !== before.plugins) s.getState().sync(now.plugins);
   });
+  refreshPluginsOnLinkOpen();
   // A plugin that unloads takes its portal root (and whatever it left open in it) along. Each load's time is a User
   // Timing measure, "ui-plugin <id>" (from the first read to the end of activate), shown in DevTools' Performance panel.
   const measured = new Set<string>();

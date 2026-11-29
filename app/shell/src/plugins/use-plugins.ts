@@ -36,6 +36,22 @@ export function usePluginsLoaded(): void {
   }, [link]);
 }
 
+/**
+ * POPOUT-PLUGINS-1: re-reads the plugin list each time the link opens, in EVERY window (a pop-out mounts no shell, so
+ * `usePluginsLoaded` alone left it without plugin cards, actions or CSS). Started once per window by `uiPluginsStore`.
+ */
+export function refreshPluginsOnLinkOpen(): () => void {
+  const link = daemonStore();
+  let last = link.getState().connection.state;
+  if (last === "open") pluginsStore().getState().refresh();
+  return link.subscribe((s) => {
+    const now = s.connection.state;
+    if (now === last) return;
+    last = now;
+    if (now === "open") pluginsStore().getState().refresh();
+  });
+}
+
 /** The registry, or null until the daemon's list has arrived (the shell then shows its built-in tabs). */
 export function useRegistry(): SlotRegistry | null {
   const list = usePlugins((s) => s.plugins);
