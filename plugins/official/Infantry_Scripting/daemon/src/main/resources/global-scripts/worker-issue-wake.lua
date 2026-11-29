@@ -2,7 +2,7 @@
 -- Scenario: Wake the PM at once when a worker stops with an open issue comment.
 -- Args:
 --   wake (string, required): session id of the PM to wake
---   authorPrefix (string, agent-): comment authors that count as workers
+--   authorPrefix (string, optional): comment authors that count as workers (a prefix of the author label); default: every author but owner and daemon
 --   event payload: ticketId
 -- Hook: on="ticket.commented"  args {"wake":"<pm session id>"}
 -- Gotchas: Does nothing unless wake is given.
@@ -19,8 +19,11 @@ if input.phase == 1 then
 end
 
 local txt = tostring((rs[1] and rs[1].text) or "")
-local prefix = a.authorPrefix or "agent-"
-if txt:find("issue/open by " .. prefix, 1, true) then
+-- The board labels an agent author "<agentId> (<session tail>)", e.g. "agent (ab12cd34)".
+local author = txt:match("issue/open by ([^%s]+)")
+local worker = author and author ~= "owner" and author ~= "daemon"
+if author and a.authorPrefix then worker = author:sub(1, #a.authorPrefix) == a.authorPrefix end
+if worker then
   ih.infantry_chat_note{sessionId = a.wake, level = "fail", wake = true,
     text = "WORKER ISSUE on " .. tid:sub(1, 8) .. " (worker stopped; answer it or kick it): " .. txt:sub(1, 600)}
   ih.log("woke PM for worker issue on " .. tid:sub(1, 8))

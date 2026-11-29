@@ -64,7 +64,11 @@ fn scenarios() -> Vec<(&'static str, Vec<Sc>)> {
                 sc(json!({"ticketId": t}), &[("infantry_ticket_comments", "abc12345 x by agent-1: needs the owner")], &["infantry_notify"], None, 2),
             ],
         ),
-        ("worker-issue-wake", vec![sc(json!({"ticketId": t, "wake": pm}), &[("infantry_ticket_comments", "c1 issue/open by agent-77 question")], &["infantry_chat_note"], None, 2)]),
+        ("worker-issue-wake", vec![
+            sc(json!({"ticketId": t, "wake": pm}), &[("infantry_ticket_comments", "c1 issue/open by agent-77 question")], &["infantry_chat_note"], None, 2),
+            // TEST-ISOLATE-1: the board's real author label, "<agentId> (<session tail>)".
+            sc(json!({"ticketId": t, "wake": pm}), &[("infantry_ticket_comments", "c1abcdef issue/open by agent (ab12cd34) 11-29 10:00: blocked")], &["infantry_chat_note"], Some("woke PM"), 2),
+        ]),
         (
             "wake-on-log",
             vec![sc(json!({"path": "x.log", "pattern": "ready"}), &[("infantry_exec", r#"{"exitCode":0,"stdoutTail":"found: ready"}"#)], &["infantry_exec", "infantry_chat_note"], None, 2)],
