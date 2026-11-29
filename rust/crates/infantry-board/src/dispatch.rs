@@ -205,6 +205,7 @@ impl Dispatcher {
         bus: EventBus,
     ) -> Arc<Dispatcher> {
         let env = board.env().clone();
+        board.attach_bus(&bus);
         Arc::new_cyclic(|me| Dispatcher { board, env, workspaces, sessions, bus, flight: Mutex::new(Flight::default()), me: me.clone() })
     }
 
@@ -1192,7 +1193,7 @@ impl Dispatcher {
             wake_kind: wake.as_ref().map(|w| w.0.clone()),
             wake_key: wake.map(|w| w.1),
         })?;
-        crate::local::emit_commented(&self.bus, &c);
+        // COMMENT-EVENT-1: Board::comment_add emitted `ticket.commented`.
         Ok(c)
     }
 

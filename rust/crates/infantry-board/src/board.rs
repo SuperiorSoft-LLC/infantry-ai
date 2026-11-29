@@ -67,6 +67,8 @@ pub struct Board {
     comments: Option<Comments>,
     /// PIPE-1: the project pipelines; None when its tables could not be created (the pipeline frames then refuse).
     pipeline: Option<crate::pipeline::Pipeline>,
+    /// COMMENT-EVENT-1: the bus `ticket.commented` goes out on; set once by whoever composes the board.
+    bus: std::sync::OnceLock<infantry_core::bus::EventBus>,
 }
 
 impl Board {
@@ -74,7 +76,12 @@ impl Board {
         let epics = Epics::new(db.clone(), env.clone());
         let comments = Comments::new(db.clone(), env.clone()).ok();
         let pipeline = crate::pipeline::Pipeline::new(db.clone(), env.clone()).ok();
-        Board { db, env, lock: Mutex::new(()), epics, comments, pipeline }
+        Board { db, env, lock: Mutex::new(()), epics, comments, pipeline, bus: std::sync::OnceLock::new() }
+    }
+
+    /// COMMENT-EVENT-1: the bus every comment emits `ticket.commented` on. The first attach wins (one board, one bus).
+    pub fn attach_bus(&self, bus: &infantry_core::bus::EventBus) {
+        let _ = self.bus.set(bus.clone());
     }
 
     /// PIPE-1: the project pipelines.
@@ -902,7 +909,12 @@ impl Board {
         let state =
             req.state.as_deref().map(|k| k.trim().to_lowercase()).filter(|k| !k.is_empty()).unwrap_or_else(|| crate::comments::OPEN.into());
         let wake = req.wake_kind.clone().filter(|k| !k.trim().is_empty()).map(|k| (k, req.wake_key.clone().unwrap_or_default()));
-        store.add(&t.id, t.project_id.as_deref(), &t.title, &req.author, &kind, &state, &req.body, wake)
+        let c = store.add(&t.id, t.project_id.as_deref(), &t.title, &req.author, &kind, &state, &req.body, wake)?;
+        // COMMENT-EVENT-1: the one place `ticket.commented` is emitted, so every surface (frame, MCP, CLI, Lua, sweep) emits once.
+        if let Some(bus) = self.bus.get() {
+            crate::local::emit_commented(bus, &c);
+        }
+        Ok(c)
     }
 
     pub fn comment_resolve(&self, id: &str, by: &CommentAuthor) -> Result<Comment, OrchError> {

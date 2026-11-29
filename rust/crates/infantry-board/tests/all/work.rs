@@ -919,3 +919,54 @@ fn the_queue_reaching_a_checkout_fires_it() {
     assert_eq!(ev[0]["doneSince"], 2);
     assert_eq!(launcher.briefs.lock().unwrap().len(), 2, "only the two real tickets got workers");
 }
+
+/// BOARD-ONE-PATH-1 (refactor plan #7-9): one comment event on every surface; delete and self-close guards in core.
+mod one_path {
+    use super::*;
+    use infantry_board::tools::{call, Caller, Ctx};
+    use infantry_orchestrator_api::dto::{CommentAdd, CommentAuthor};
+    use serde_json::{json, Map, Value};
+
+    fn tool(d: &Dispatcher, name: &str, a: Value, who: &Caller) -> Result<String, String> {
+        let publish = |_e: infantry_protocol::Envelope| {};
+        let state = |_s: &str| -> Option<String> { None };
+        let ctx = Ctx { work: d, publish: &publish, session_state: &state };
+        let m: Map<String, Value> = a.as_object().cloned().unwrap();
+        call(&ctx, name, &m, who).expect("a board tool")
+    }
+
+    fn worker() -> Caller {
+        Caller { session_id: Some("s1".into()), project_id: Some("p1".into()), ..Default::default() }
+    }
+
+    fn commented(rx: &mut tokio::sync::broadcast::Receiver<infantry_core::bus::NamedEvent>) -> usize {
+        let mut n = 0;
+        while let Ok(e) = rx.try_recv() {
+            if e.name == "ticket.commented" {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// #7: the MCP/CLI/Lua tool, the orchestrator and the dispatcher's own comments each emit exactly one event.
+    #[test]
+    fn every_comment_path_emits_ticket_commented_once() {
+        let (f, _l, d, o) = setup("one-path-comment", StaticEnv { lane_cap: 10, ..kotlin_daemon_env() }, Duration::ZERO);
+        let ids = tickets(&f, 2);
+        start(&o, &ids[0]);
+        let mut rx = f.bus.subscribe_events();
+        tool(&d, "infantry_ticket_comment", json!({"ticketId": ids[0], "body": "ISSUE: blocked", "kind": "issue"}), &worker()).unwrap();
+        assert_eq!(commented(&mut rx), 1, "the tool comment (MCP, CLI, Lua) emits once");
+        f.board.comment_add(CommentAdd { ticket_id: ids[1].clone(), body: "direct".into(), kind: None, state: None, author: CommentAuthor::daemon(), wake_kind: None, wake_key: None }).unwrap();
+        assert_eq!(commented(&mut rx), 1, "a direct board comment (the worktree sweep) emits once");
+        block_on(o.comment_add(CommentAdd { ticket_id: ids[1].clone(), body: "via orch".into(), kind: None, state: None, author: CommentAuthor::owner(), wake_kind: None, wake_key: None })).unwrap();
+        assert_eq!(commented(&mut rx), 1, "the orchestrator comment emits once, not twice");
+        let before = notes(&f).len();
+        tool(&d, "infantry_ticket_comment", json!({"ticketId": ids[0], "body": "commit abc: finished", "kind": "done", "complete": true}), &worker()).unwrap();
+        assert_eq!(commented(&mut rx), 1, "the done comment emits once");
+        assert_eq!(block_on(o.get(ids[0].clone())).unwrap().status, "done", "complete:true still finishes the ticket");
+        let mails = notes(&f)[before..].to_vec();
+        assert!(mails.len() <= 1, "at most one notify mail per finish: {mails:?}");
+    }
+}
