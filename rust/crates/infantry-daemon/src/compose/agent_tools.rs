@@ -720,60 +720,19 @@ impl AgentTools {
                 }
                 Ok(out.to_string())
             })(),
+            // NOTIFY-ONE-1 (plan 7): infantry_notify delegates to infantry_notification_post's builder. It keeps its own
+            // defaults: any level word is read (an unknown one is info, never refused), no session or "script" source is
+            // filled in (the hub names the caller), and its answer is `{id}` (plus `ok`).
             "infantry_notify" => (|| {
-                use infantry_mail::notify::hub::{Notification, NotificationLevel};
-                let title = s(a, "title").ok_or("needs a title")?;
-                let n = Notification {
-                    title,
-                    body: s(a, "body").unwrap_or_default(),
-                    level: NotificationLevel::of(&s(a, "level").unwrap_or_default()),
-                    sticky: flag(a, "sticky"),
-                    dedupe_key: s(a, "dedupeKey"),
-                    ticket_id: s(a, "ticketId"),
-                    session_id: s(a, "sessionId"),
-                    project_id: s(a, "projectId").or_else(|| inv.project_id.clone()),
-                    ..Default::default()
-                };
+                let mut n = notification_of(a, inv, false)?;
+                n.source = String::new();
+                n.session_id = s(a, "sessionId");
                 let id = self.hub.post(n, &inv.label);
-                Ok(json!({ "id": id }).to_string())
+                Ok(json!({ "ok": true, "id": id }).to_string())
             })(),
             // PARITY-AUDIT-1 #15: the full notification post (id, actions, channels, timeout); a bad level is refused.
             "infantry_notification_post" => (|| {
-                use infantry_mail::notify::hub::{Notification, NotificationAction, NotificationLevel};
-                let title = s(a, "title").ok_or("needs a title")?;
-                let level = match s(a, "level") {
-                    None => NotificationLevel::Info,
-                    Some(t) => match t.to_ascii_lowercase().as_str() {
-                        "info" | "success" | "warning" | "error" | "urgent" => NotificationLevel::of(&t),
-                        _ => return Err(format!("level must be info, success, warning, error or urgent (got '{t}')")),
-                    },
-                };
-                let arr = |k: &str| a.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
-                let actions = arr("actions")
-                    .iter()
-                    .filter_map(|o| {
-                        let id = o["id"].as_str().map(str::trim).filter(|x| !x.is_empty())?.to_string();
-                        let label = o["label"].as_str().map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).unwrap_or_else(|| id.clone());
-                        Some(NotificationAction { id, label })
-                    })
-                    .collect();
-                let channels = arr("channels").iter().filter_map(|c| c.as_str().map(str::trim).filter(|x| !x.is_empty()).map(str::to_string)).collect();
-                let n = Notification {
-                    title,
-                    body: s(a, "body").unwrap_or_default(),
-                    level,
-                    id: s(a, "id").unwrap_or_default(),
-                    source: "script".into(),
-                    actions,
-                    sticky: flag(a, "sticky"),
-                    timeout_ms: a.get("timeoutMs").and_then(Value::as_i64).unwrap_or(0).max(0),
-                    dedupe_key: s(a, "dedupeKey"),
-                    channels,
-                    ticket_id: s(a, "ticketId"),
-                    session_id: s(a, "sessionId").or_else(|| inv.session_id.clone()),
-                    project_id: s(a, "projectId").or_else(|| inv.project_id.clone()),
-                    ..Default::default()
-                };
+                let n = notification_of(a, inv, true)?;
                 let id = self.hub.post(n, &inv.label);
                 Ok(json!({ "ok": true, "id": id }).to_string())
             })(),
@@ -823,6 +782,48 @@ impl AgentTools {
             Err(e) => ToolResult::err(format!("{name} refused: {e}")),
         })
     }
+}
+
+/// NOTIFY-ONE-1: the ONE notice builder of `infantry_notification_post` and `infantry_notify`. `strict` refuses a
+/// level word that is not info, success, warning, error or urgent (notification_post); otherwise it reads as `of` does.
+fn notification_of(a: &Map<String, Value>, inv: &ToolInvoker, strict: bool) -> Result<infantry_mail::notify::hub::Notification, String> {
+    use infantry_mail::notify::hub::{Notification, NotificationAction, NotificationLevel};
+    let title = s(a, "title").ok_or("needs a title")?;
+    let level = match s(a, "level") {
+        None => NotificationLevel::Info,
+        Some(t) => match t.to_ascii_lowercase().as_str() {
+            "info" | "success" | "warning" | "error" | "urgent" => NotificationLevel::of(&t),
+            _ if !strict => NotificationLevel::of(&t),
+            _ => return Err(format!("level must be info, success, warning, error or urgent (got '{t}')")),
+        },
+    };
+    let arr = |k: &str| a.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
+    let actions = arr("actions")
+        .iter()
+        .filter_map(|o| {
+            let id = o["id"].as_str().map(str::trim).filter(|x| !x.is_empty())?.to_string();
+            let label = o["label"].as_str().map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).unwrap_or_else(|| id.clone());
+            Some(NotificationAction { id, label })
+        })
+        .collect();
+    let channels = arr("channels").iter().filter_map(|c| c.as_str().map(str::trim).filter(|x| !x.is_empty()).map(str::to_string)).collect();
+    let n = Notification {
+        title,
+        body: s(a, "body").unwrap_or_default(),
+        level,
+        id: s(a, "id").unwrap_or_default(),
+        source: "script".into(),
+        actions,
+        sticky: flag(a, "sticky"),
+        timeout_ms: a.get("timeoutMs").and_then(Value::as_i64).unwrap_or(0).max(0),
+        dedupe_key: s(a, "dedupeKey"),
+        channels,
+        ticket_id: s(a, "ticketId"),
+        session_id: s(a, "sessionId").or_else(|| inv.session_id.clone()),
+        project_id: s(a, "projectId").or_else(|| inv.project_id.clone()),
+        ..Default::default()
+    };
+    Ok(n)
 }
 
 #[cfg(test)]
@@ -930,6 +931,28 @@ mod wake_route_tests {
         assert_eq!(n.project_id.as_deref(), Some("p1"));
         assert!(c.tools.invoke("infantry_notification_post", json!({"title": "x", "level": "loud"}).as_object().unwrap(), &inv).text.contains("level must be"));
         assert!(c.tools.invoke("infantry_notification_post", json!({"body": "x"}).as_object().unwrap(), &inv).is_error);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// NOTIFY-ONE-1: an agent notice obeys the owner's `notify.quietHours` (no OS channel inside them) and
+    /// `notify.enabled=false` (not pushed).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn quiet_hours_and_the_off_switch_hold_an_agent_notice() {
+        let (dir, _daemon, c, _pm) = setup();
+        let set = |k: &str, v: Value| c.request(&infantry_protocol::Envelope::new("settings_set", json!({"key": k, "value": v}).to_string()), true).unwrap();
+        let m = crate::compose::adapters::minute_of_day();
+        let hm = |m: u32| format!("{:02}:{:02}", (m / 60) % 24, m % 60);
+        set("notify.quietHours", json!(format!("{}-{}", hm((m + 1440 - 5) % 1440), hm((m + 10) % 1440))));
+        let mut rx = c.bus.subscribe();
+        let inv = ToolInvoker::agent("w1", "backend", None, "agent");
+        let post = |title: &str| c.tools.invoke("infantry_notification_post", json!({"title": title, "level": "info", "channels": ["inApp", "os"]}).as_object().unwrap(), &inv);
+        assert!(!post("quiet one").is_error);
+        let pushed: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| e.r#type == "notification_push").map(|e| serde_json::from_str(&e.data).unwrap()).collect();
+        let n = pushed.iter().find(|n| n["title"] == "quiet one").expect("pushed in-app");
+        assert_eq!(n["channels"], json!(["inApp"]), "quiet hours drop the OS channel: {n}");
+        set("notify.enabled", json!(false));
+        assert!(!post("off one").is_error);
+        assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|e| e.r#type == "notification_push" && e.data.contains("off one")), "notify.enabled=false must not push");
         let _ = std::fs::remove_dir_all(dir);
     }
 

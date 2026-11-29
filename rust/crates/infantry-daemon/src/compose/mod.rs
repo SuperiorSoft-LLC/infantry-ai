@@ -404,7 +404,13 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             b.publish(Envelope::new(infantry_mail::notify::push::NOTIFY_PUSH, serde_json::to_string(m).unwrap_or_default()));
         });
     }
-    let hub = Arc::new(NotificationHub::new(Arc::new(NotificationSettings::default)));
+    // NOTIFY-ONE-1: the hub reads its settings on every post (the `notifications.*` keys, `notify.quietHours`,
+    // `notify.enabled`) and the same clock and minute of the day as the owner-notice service, so quiet hours hold.
+    let hub_settings = {
+        let s = settings::SettingsUnit { db: db.clone() };
+        move || NotificationSettings::of(|k| s.app(k).filter(|v| !v.is_null()).map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())))
+    };
+    let hub = Arc::new(NotificationHub::with(Arc::new(hub_settings), clock(), Arc::new(|| Some(adapters::minute_of_day()))));
     {
         let b = bus.clone();
         hub.set_broadcast(move |ty, data| {
