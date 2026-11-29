@@ -188,3 +188,40 @@ async fn the_owners_settings_write_through_a_plugin_is_the_owners() {
     assert!(write(Some(agent)).unwrap_err().contains("owner credential"), "an agent caller must stay refused");
     assert!(write(None).unwrap_err().contains("owner credential"), "the plugin on its own must stay refused");
 }
+
+/// GUARD-SCOPE-2 (b): the plugin-frame path reads `limits.concurrency.maxDepth` from the app setting (the one the MCP and
+/// `/ws` paths read), not the plugin host's own settings file. With the app setting at 0, an agent's spawn is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_frame_spawn_reads_the_app_max_depth() {
+    use infantry_plugin_host::{CallContext, Frame};
+    let s = scratch();
+    let sid = s.c.daemon.launch(infantry_daemon::sessions::NewOpts { role: Some("dev".into()), ..Default::default() }).unwrap();
+    let services = s.c.plugins.as_ref().expect("the plugin host is up").services().clone();
+    let spawn = || {
+        let ctx = CallContext { client_session_id: Some(sid.clone()), ..Default::default() };
+        let f = Frame { r#type: "new".into(), data: json!({ "name": "child" }).to_string(), session_id: None, request_id: None };
+        services.frame_request("Infantry_Board", f, Some(&ctx), false, 5000)
+    };
+    s.owner(&Envelope::new("settings_set", json!({ "key": "limits.concurrency.maxDepth", "value": 0 }).to_string())).unwrap();
+    let why = spawn().expect_err("maxDepth 0 in the app setting must refuse the spawn");
+    assert!(why.contains("depth limit"), "{why}");
+}
+
+/// GUARD-SCOPE-2 (a): through the settings plugin (the path of `infantry_settings_set`), an agent caller may not raise the
+/// limits that guard it; the owner's own MCP client still may.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_cannot_raise_guard_limits_through_the_settings_plugin() {
+    use infantry_plugin_host::{CallContext, Caller, Frame};
+    let s = scratch();
+    let services = s.c.plugins.as_ref().expect("the plugin host is up").services().clone();
+    for key in ["limits.concurrency.maxDepth", "limits.pacing.maxWorkersCeiling", "limits.pacing.unknownWorkers"] {
+        let write = |caller: CallContext| {
+            let f = Frame { r#type: "settings_set".into(), data: json!({ "key": key, "value": "9" }).to_string(), session_id: None, request_id: None };
+            services.frame_request("Infantry_Settings", f, Some(&caller), false, 5000)
+        };
+        let agent = CallContext { caller: Caller { owner: true, agent: true, ..Default::default() }, ..Default::default() };
+        assert!(write(agent).unwrap_err().contains("owner credential"), "{key}: an agent caller must be refused");
+        let owner = CallContext { caller: Caller { owner: true, ..Default::default() }, ..Default::default() };
+        assert!(write(owner).is_ok(), "{key}: the owner's MCP write must be allowed");
+    }
+}

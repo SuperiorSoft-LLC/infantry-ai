@@ -40,6 +40,9 @@ pub const OWNER_ONLY_SETTING_KEYS: &[&str] = &[
     "limits.plugins.",
     // Which binary each harness CLI runs from (cli_location_set): an agent must not point it at its own program.
     "cli.executable.",
+    // GUARD-SCOPE-2: the limits that guard agents (spawn depth, the worker ceiling): an agent must not raise its own.
+    "limits.concurrency.",
+    "limits.pacing.",
 ];
 
 pub fn is_owner_only_setting(key: &str) -> bool {

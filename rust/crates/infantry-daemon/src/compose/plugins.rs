@@ -665,7 +665,8 @@ impl HostServices for DaemonServices {
     }
     fn frame_request(&self, module: &str, frame: Frame, caller: Option<&CallContext>, as_owner: bool, _timeout_ms: u32) -> Result<Frame, String> {
         let c = self.composed.get().and_then(Weak::upgrade).ok_or("the daemon is still starting")?;
-        let max_depth = self.setting_get(super::scope::MAX_DEPTH_KEY).and_then(|v| v.trim().parse().ok()).unwrap_or(super::scope::MAX_DEPTH);
+        // GUARD-SCOPE-2 (b): the app setting, the one source the MCP and /ws paths read (not the plugin host's settings file).
+        let max_depth = super::scope::max_depth(self.app_setting(super::scope::MAX_DEPTH_KEY).map(serde_json::Value::String).as_ref(), None);
         if let Some(why) = super::scope::refusal(&frame.r#type, &frame.data, frame.session_id.as_deref(), caller, &c.daemon.records(), max_depth) {
             return Err(why);
         }

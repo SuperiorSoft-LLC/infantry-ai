@@ -157,3 +157,21 @@ async fn a_session_header_alone_drops_owner() {
         }
     }
 }
+
+/// GUARD-SCOPE-2: the limits that guard agents (spawn depth, the worker ceiling) are owner-only. An agent may not raise
+/// its own `limits.concurrency.maxDepth` over raw `/ws` (the MCP tool path: plugin_frame_scope); the owner still may.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_cannot_raise_its_own_guard_limits() {
+    let f = start(None);
+    let (_sid, agent_tok) = f.agent_session();
+    let mut owner = f.client(None);
+    let mut agent = f.client(Some(&agent_tok));
+    for (i, key) in ["limits.concurrency.maxDepth", "limits.pacing.maxWorkersCeiling", "limits.pacing.unknownWorkers"].iter().enumerate() {
+        let r = request(&mut agent, "settings_set", json!({"key": key, "value": "99"}), None, &format!("a{i}"));
+        assert!(r.data.contains("needs the owner credential"), "{key}: the agent must be refused over /ws: {r:?}");
+        let r = request(&mut owner, "settings_set", json!({"key": key, "value": "3"}), None, &format!("o{i}"));
+        assert!(r.r#type != "error" && !r.data.contains("needs the owner credential"), "{key}: the owner is allowed: {r:?}");
+    }
+    owner.close();
+    agent.close();
+}
