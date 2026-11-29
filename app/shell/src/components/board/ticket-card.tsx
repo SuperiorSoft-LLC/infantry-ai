@@ -4,6 +4,7 @@
 // To review; Pending: Done / Back; Done: Reopen; Backlog: To do). The lane makes it draggable; the action buttons
 // stop the pointer so a press is not a drag.
 import type { BoardTicket } from "@infantry/client";
+import { Flag } from "lucide-react";
 import { assigneeOf } from "@infantry/client";
 import { Chip, cn, type Tone } from "@infantry/ui";
 import { daemonStore } from "@/daemon/daemon";
@@ -64,6 +65,21 @@ export function TicketCardView({ t, dragging, overlay, ...rest }: { t: BoardTick
   // Web UI plugins' badges (the `card.badge` slot, WEBUI-1), after the card's own chips.
   const badges = useSlotFills("card.badge");
   const selected = useSelection((s) => s.ids.includes(t.id));
+  // BOARD-CHECKOUT-1: a checkout is a slim flag strip; it drags and orders like any card.
+  if (t.ticketType === "checkout") {
+    return (
+      <article
+        {...rest}
+        data-dragging={dragging || undefined}
+        className={cn("board-card flex items-center gap-2 rounded-md border border-dashed border-warn/60 bg-warn/10 px-3 py-1.5 text-left", overlay && "board-overlay", rest.className)}
+      >
+        <Flag className="size-3.5 shrink-0 text-warn" aria-hidden />
+        <span className="min-w-0 flex-1 truncate text-xs font-medium">{t.title}</span>
+        <span className="font-mono text-[10px] text-muted-foreground">{t.status === "done" ? "reached" : "checkout"}</span>
+        {!overlay && t.status === "todo" && <CardActions t={t} />}
+      </article>
+    );
+  }
   return (
     <article
       {...rest}

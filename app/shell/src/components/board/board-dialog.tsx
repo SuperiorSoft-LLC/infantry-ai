@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useLayout } from "@/state/ui-state";
 import { DndContext, DragOverlay, KeyboardSensor, MouseSensor, TouchSensor, closestCorners, useSensor, useSensors, type DragEndEvent, type DragOverEvent, type DragStartEvent } from "@dnd-kit/core";
 import { arrayMove, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
-import { Archive, LayoutGrid, Plus, X } from "lucide-react";
+import { Archive, Flag, LayoutGrid, Plus, X } from "lucide-react";
 import { LANES, LANE_TITLES, hop, laneOf, matchesFilter } from "@infantry/client";
 import { AppDialog, Button, EmptyState } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
@@ -102,6 +102,17 @@ export function BoardDialog({ onClose }: { onClose: () => void }) {
           </div>
           <Button size="sm" variant="outline" onClick={() => setArchiveOpen(true)} title="Archived tickets: search and restore">
             <Archive /> Archive
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            title="Checkout: a title-only milestone; reaching it or starting it rings and notifies"
+            onClick={() => {
+              const title = window.prompt("Checkout title")?.trim();
+              if (title) boardStore().getState().save({ title, ticketType: "checkout" });
+            }}
+          >
+            <Flag /> Checkout
           </Button>
           <Button size="sm" onClick={() => setCreating(true)}>
             <Plus /> New ticket

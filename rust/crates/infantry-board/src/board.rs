@@ -415,6 +415,17 @@ impl Board {
                 (!m.require.is_empty()).then(|| m.to_stored())
             }
         };
+        // BOARD-CHECKOUT-1: a checkout is a title only; it never gets a worker, so it carries no description or executor.
+        let effective_type = ttype.clone().or_else(|| if clear_type { None } else { ex.and_then(|e| e.ticket_type.clone()) });
+        if effective_type.as_deref() == Some(infantry_orchestrator_api::dto::ticket_type::CHECKOUT) {
+            let desc = description.clone().or_else(|| ex.map(|e| e.description.clone())).unwrap_or_default();
+            if !desc.trim().is_empty() {
+                return Err(refuse("a checkout is a title only: it takes no description".into()));
+            }
+            if agent_id.is_some() || provider.is_some() || model.is_some() {
+                return Err(refuse("a checkout never gets a worker: it takes no role, provider or model".into()));
+            }
+        }
         self.validate_executor_pins(agent_id.as_deref(), provider.as_deref(), model.as_deref()).map_err(refuse)?;
 
         let mut primary = editing.clone().unwrap_or_default();

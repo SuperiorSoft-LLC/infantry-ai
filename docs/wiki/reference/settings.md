@@ -32,6 +32,7 @@ Declared by the official plugins (`module.json` `daemon.config`); the Settings t
 | `notify.levelSound.warning` | select | `none` | device | Infantry_Settings / Notification sounds | Warning notice sound. Played on this device when a warning notice arrives. |
 | `notify.levelSound.error` | select | `none` | device | Infantry_Settings / Notification sounds | Error notice sound. Played on this device when a error notice arrives. |
 | `notify.levelSound.urgent` | select | `none` | device | Infantry_Settings / Notification sounds | Urgent notice sound. Played on this device when a urgent notice arrives. |
+| `notify.checkoutSound` | select | `bell` | device | Infantry_Settings / Notification sounds | Checkout sound. Played on this device when a board checkout is reached, even when other notice sounds are off. |
 | `notify.background` | checkbox | `false` | device | Infantry_Settings / OS notifications | Only while the app is in the background. On: no OS notification while the app window has focus (the in-app toast still shows). Off: always. |
 | `limits.models.allowed` | text | `` | daemon | Infantry_Settings / Allowed models and roles | Allowed models. Comma-separated model ids; * matches any run of characters (e.g. *-free). Empty = every model. A start on another model is refused. |
 | `limits.roles.allowed` | text | `` | daemon | Infantry_Settings / Allowed models and roles | Allowed roles. Comma-separated role ids; * matches any run of characters. Empty = every role. A start of another role is refused. |

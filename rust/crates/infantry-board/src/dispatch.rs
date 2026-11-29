@@ -56,6 +56,16 @@ pub mod reason {
     pub const HELD: &str = "held";
     pub const REFUSED: &str = "start_refused";
     pub const ALREADY_IN_PROGRESS: &str = "already_in_progress";
+    /// BOARD-CHECKOUT-1: the ticket was a checkout: it fired (or had fired) and went to done; no worker.
+    pub const CHECKOUT: &str = "checkout";
+}
+
+/// BOARD-CHECKOUT-1: the bus event a checkout fires (payload: ticketId, projectId, title, doneSince, trigger).
+pub const CHECKOUT_EVENT: &str = "board.checkout";
+const CHECKOUT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS board_checkouts (ticket_id TEXT NOT NULL PRIMARY KEY, project_id TEXT, fired_at INTEGER NOT NULL)";
+
+pub fn is_checkout(row: &TicketRow) -> bool {
+    row.ticket_type.as_deref() == Some(infantry_orchestrator_api::dto::ticket_type::CHECKOUT)
 }
 
 /// The run outcome of a clean exit (`FinishedPayload.Outcome.SUCCEEDED`).
@@ -404,6 +414,11 @@ impl Dispatcher {
         if let Some(why) = brief::status_refusal(&row) {
             return self.refused(&id, project.as_deref(), why);
         }
+        if is_checkout(&row) {
+            // BOARD-CHECKOUT-1: a checkout never gets a worker; starting it (a start, a drag to In Progress) fires it.
+            let trigger = if origin == StartOrigin::Move { "started" } else { "reached" };
+            return self.fire_checkout(&row, &rows, started_by, trigger);
+        }
         if row.status == status::IN_PROGRESS {
             // GAP-006b: a start of an in_progress ticket restarts it only when its worker is gone.
             let gone = row.session_id.as_deref().is_none_or(|s| self.sessions.state(s) == WorkerState::Ended || self.flight().ended.contains(s));
@@ -690,6 +705,74 @@ impl Dispatcher {
     }
 
     /// `ticket_start_next`: the highest ready todo ticket (not in an agent's queue), optionally of a project / agent.
+    /// BOARD-CHECKOUT-1: fires a checkout ONCE (the `board_checkouts` claim): the `board.checkout` bus event, a mail to
+    /// its starter, then the move to done. A second fire only finishes the move.
+    fn fire_checkout(&self, row: &TicketRow, rows: &HashMap<String, TicketRow>, started_by: Option<&str>, trigger: &str) -> Result<TicketAnswer, OrchError> {
+        let now = self.env.now_ms();
+        let project = row.project_id.clone();
+        let (first, previous) = self
+            .board
+            .db()
+            .write(|c| {
+                c.execute_batch(CHECKOUT_SCHEMA)?;
+                let previous: Option<i64> = c.query_row(
+                    "SELECT MAX(fired_at) FROM board_checkouts WHERE project_id IS ?1",
+                    rusqlite::params![project],
+                    |r| r.get(0),
+                )?;
+                let n = c.execute(
+                    "INSERT OR IGNORE INTO board_checkouts(ticket_id, project_id, fired_at) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![row.id, project, now],
+                )?;
+                Ok((n == 1, previous))
+            })
+            .map_err(|e| OrchError::Refused(format!("checkout: {e}")))?;
+        let done_since = rows
+            .values()
+            .filter(|r| r.project_id == project && r.status == status::DONE && !is_checkout(r))
+            .filter(|r| previous.is_none_or(|p| r.updated_at > p))
+            .count();
+        if first {
+            let starter = started_by.map(str::to_string).or_else(|| row.started_by.clone());
+            self.hook(
+                CHECKOUT_EVENT,
+                &row.id,
+                project.as_deref(),
+                json!({ "title": row.title, "doneSince": done_since, "trigger": trigger, "startedBy": starter }),
+            );
+            if let Some(s) = starter.as_deref() {
+                let line = format!("Checkout reached: {} ({done_since} tickets done since the previous checkout)", take(&row.title, 80));
+                self.env.notify_notice(s, CHECKOUT_EVENT, &row.id, "[AUTOMATIC] checkout reached", &line);
+            }
+        }
+        if row.status != status::DONE {
+            self.board.move_lane(TicketMove { id: row.id.clone(), status: Some(status::DONE.into()), position: None, wont_fix: None }, &self.publish())?;
+        }
+        let detail = format!("{} tickets done since the previous checkout{}", done_since, if first { "" } else { " (already fired)" });
+        let t = self.board.view_with_start(&row.id, TicketStart { ok: true, reason: reason::CHECKOUT.into(), detail: Some(detail) })?;
+        Ok(TicketAnswer { ticket: t, pushed: false })
+    }
+
+    /// BOARD-CHECKOUT-1: the queue reached a checkout: it heads its project's todo lane (every ticket above it has left
+    /// todo and none is in progress) and is not held. Fires each such checkout; answers how many fired. Called when a ticket enters done.
+    pub fn checkouts_reached(&self, project_id: Option<&str>) -> Result<usize, OrchError> {
+        let mut fired = 0;
+        loop {
+            let (rows, links, _) = self.board.rows()?;
+            let head = board_order(rows.values())
+                .into_iter()
+                .find(|r| r.status == status::TODO && r.project_id.as_deref() == project_id)
+                .cloned();
+            // Every ticket above it is done: none of the project's work is still in progress.
+            let running = rows.values().any(|r| r.status == status::IN_PROGRESS && r.project_id.as_deref() == project_id && !is_checkout(r));
+            let Some(head) = head.filter(is_checkout).filter(|_| !running).filter(|r| holders(&prerequisites(&r.id, &links), &rows).is_empty()) else {
+                return Ok(fired);
+            };
+            self.fire_checkout(&head, &rows, None, "reached")?;
+            fired += 1;
+        }
+    }
+
     pub fn start_next(&self, req: &StartNextRequest) -> Result<TicketAnswer, OrchError> {
         let (rows, links, _) = self.board.rows()?;
         let wanted_agent = req.agent_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -702,12 +785,21 @@ impl Dispatcher {
             .map(|r| r.id.clone())
             .collect();
         let mut missed = Vec::new();
+        let mut fired = None;
         for id in candidates {
             let a = self.start(&id, StartOrigin::StartNext, req.started_by.as_deref())?;
+            if a.ticket.start.as_ref().is_some_and(|s| s.reason == reason::CHECKOUT) {
+                // BOARD-CHECKOUT-1: the queue reached a checkout: it fired; the next ticket starts as usual.
+                fired = Some(a);
+                continue;
+            }
             match a.ticket.start.as_ref().map(|s| s.reason.as_str()) {
                 Some(reason::STARTED) | Some(reason::DEFERRED) => return Ok(a),
                 _ => missed.push(a.ticket),
             }
+        }
+        if let Some(a) = fired {
+            return Ok(a);
         }
         if missed.is_empty() {
             return Err(OrchError::Refused("nothing startable".into()));

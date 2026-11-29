@@ -186,6 +186,10 @@ pub fn usage_error(p: &Parsed) -> Option<String> {
             }
             role_usage_error(p.val("role"))
         }
+        Some("checkout") => {
+            let title = p.args.get(1).map(String::as_str).or(p.val("title")).unwrap_or("");
+            title.trim().is_empty().then(|| "ticket checkout requires a title: infantry ticket checkout \"<title>\" [--project <id>]".into())
+        }
         Some("create") => {
             if !p.vals("remove-image").is_empty() {
                 Some("ticket create has no image to remove: --remove-image is for ticket update".into())
@@ -254,6 +258,7 @@ pub fn usage_error(p: &Parsed) -> Option<String> {
 pub fn run(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     match p.arg(0) {
         Some("create") => create(ctx, p),
+        Some("checkout") => checkout(ctx, p),
         Some("update") => update(ctx, p),
         Some("move") => move_ticket(ctx, p),
         Some("unassign") => unassign(ctx, p),
@@ -333,6 +338,7 @@ struct Save {
     runner: Option<String>,
     mcp: Value,
     status: Option<String>,
+    ticket_type: Option<String>,
 }
 
 impl Save {
@@ -341,7 +347,7 @@ impl Save {
         m.insert("id".into(), opt(self.id));
         m.insert("title".into(), opt(self.title));
         m.insert("description".into(), opt(self.description));
-        m.insert("ticketType".into(), Value::Null);
+        m.insert("ticketType".into(), opt(self.ticket_type));
         m.insert("projectId".into(), opt(self.project_id));
         m.insert("epicId".into(), opt(self.epic_id));
         m.insert("agentId".into(), opt(self.agent_id));
@@ -540,6 +546,22 @@ fn create(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     for l in related_note(&linked) {
         ctx.out(l);
     }
+    Ok(0)
+}
+
+/// BOARD-CHECKOUT-1: `ticket checkout "<title>"`: a title-only milestone marker at the end of the todo lane.
+fn checkout(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
+    check_contract(ctx)?;
+    let title = p.args.get(1).map(String::as_str).or(p.val("title")).unwrap_or("").trim().to_string();
+    let project = Some(board_project(p, ctx.getenv)).filter(|x| !x.trim().is_empty());
+    if let Some(pid) = project.as_deref() {
+        if !project_known(ctx, pid)? {
+            ctx.err(format!("error: unknown project '{}': `infantry project list` shows the project ids", pid.chars().take(80).collect::<String>()));
+            return Ok(2);
+        }
+    }
+    let ticket = save(ctx, Save { title: Some(title), project_id: project, ticket_type: Some("checkout".into()), ..Default::default() }, false)?;
+    ctx.out(format!("created checkout {}", short_id(&s(&ticket, "id").unwrap_or_default())));
     Ok(0)
 }
 

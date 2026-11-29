@@ -427,6 +427,27 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         });
     }
 
+    // BOARD-CHECKOUT-1: a ticket entering done may let the queue reach a checkout; a fired checkout is an owner notice
+    // (source `checkout`: the app plays `notify.checkoutSound` for it).
+    {
+        let (d, h, mut rx) = (dispatcher.clone(), hub.clone(), bus.subscribe_events());
+        handle.spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(e) if e.name == infantry_board::dispatch::CHECKOUT_EVENT => {
+                        h.post(checkout_notice(&e.payload), "checkout");
+                    }
+                    Ok(e) if e.name == "ticket.done" || (e.name == "ticket.moved" && e.payload["to"] == "done") => {
+                        let (d, p) = (d.clone(), e.payload["projectId"].as_str().map(str::to_string));
+                        let _ = tokio::task::spawn_blocking(move || d.checkouts_reached(p.as_deref())).await;
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+
     // ---- knowledge (roles, traits, skills, prompts, avatars) and the secrets vault ------------------------
     // PM-ROLE-1: role texts come from the plugins that ship a catalog (module.json `roleCatalog`); core holds none.
     let role_bundle = {
@@ -1136,6 +1157,21 @@ pub(crate) fn milestone_notice(ticket_id: &str, project_id: Option<&str>) -> inf
         dedupe_key: Some(format!("milestone:{ticket_id}")),
         ticket_id: Some(ticket_id.into()),
         project_id: project_id.map(str::to_string),
+        ..Default::default()
+    }
+}
+
+/// BOARD-CHECKOUT-1: the owner notice of a fired checkout (`board.checkout` payload).
+pub(crate) fn checkout_notice(p: &serde_json::Value) -> infantry_mail::notify::hub::Notification {
+    let id = p["ticketId"].as_str().unwrap_or_default();
+    let done = p["doneSince"].as_u64().unwrap_or(0);
+    infantry_mail::notify::hub::Notification {
+        title: format!("Checkout reached: {}", p["title"].as_str().unwrap_or(id)),
+        body: format!("{done} ticket{} done since the previous checkout", if done == 1 { "" } else { "s" }),
+        level: infantry_mail::notify::hub::NotificationLevel::Success,
+        dedupe_key: Some(format!("checkout:{id}")),
+        ticket_id: Some(id.into()),
+        project_id: p["projectId"].as_str().map(str::to_string),
         ..Default::default()
     }
 }

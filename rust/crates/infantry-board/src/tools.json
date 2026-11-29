@@ -14,6 +14,10 @@
      "type": "string",
      "description": "Full brief, Markdown, any number of lines; stored exactly as given."
     },
+    "type": {
+     "type": "string",
+     "description": "Ticket type, e.g. defect or enhancement. checkout = a title-only milestone marker: no description, never a worker; when the queue reaches it or it is started it notifies the owner, plays a sound and goes to done."
+    },
     "projectId": {
      "type": "string",
      "description": "Project the ticket belongs to (default: this session's project)."

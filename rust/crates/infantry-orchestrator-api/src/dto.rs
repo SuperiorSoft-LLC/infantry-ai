@@ -17,8 +17,10 @@ pub mod status {
 
 /// A ticket's type; [`ticket_type::normalize`] maps a retired spelling to its replacement.
 pub mod ticket_type {
-    pub const ALL: [&str; 9] =
-        ["enhancement", "defect", "restructure", "upkeep", "documentation", "cosmetic", "performance", "testing", "hardening"];
+    /// BOARD-CHECKOUT-1: a bare milestone marker (title only). It never gets a worker: reaching it fires a notice.
+    pub const CHECKOUT: &str = "checkout";
+    pub const ALL: [&str; 10] =
+        ["enhancement", "defect", "restructure", "upkeep", "documentation", "cosmetic", "performance", "testing", "hardening", CHECKOUT];
     const RETIRED: [(&str, &str); 9] = [
         ("feature", "enhancement"),
         ("bug", "defect"),

@@ -11,6 +11,9 @@ export const NOTIFY_NODE = "infantry.notify";
 export const COMMS_SOUND_KEY = "notify.commsSound";
 export const LEVEL_SOUND_PREFIX = "notify.levelSound.";
 export const BACKGROUND_KEY = "notify.background";
+/** BOARD-CHECKOUT-1: the sound of a fired checkout (a notice with source `checkout`). Default bell; "off" silences it. */
+export const CHECKOUT_SOUND_KEY = "notify.checkoutSound";
+export const CHECKOUT_SOUND_DEFAULT = "bell";
 export const NOTICE_LEVELS = ["info", "success", "warning", "error", "urgent"] as const;
 
 /** One note: frequency (Hz), start offset and length (seconds). */
@@ -50,7 +53,12 @@ export function noticeSoundOf(env: Envelope, read: NotifySettingRead): string | 
   if (env.type === "mail") return soundOf(read(COMMS_SOUND_KEY));
   if (env.type === "notification_push") {
     try {
-      const level = (JSON.parse(env.data) as { level?: string }).level ?? "info";
+      const n = JSON.parse(env.data) as { level?: string; source?: string };
+      if (n.source === "checkout") {
+        const v = read(CHECKOUT_SOUND_KEY);
+        return v === undefined || v === null || v === "" ? CHECKOUT_SOUND_DEFAULT : soundOf(v);
+      }
+      const level = n.level ?? "info";
       return soundOf(read(LEVEL_SOUND_PREFIX + level));
     } catch {
       return null;

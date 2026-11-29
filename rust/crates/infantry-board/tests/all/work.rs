@@ -821,3 +821,89 @@ mod parity_tools {
         assert!(block_on(o.get(ids[0].clone())).is_err());
     }
 }
+
+// ---- BOARD-CHECKOUT-1 ----------------------------------------------------------------------------------
+
+fn checkout_events(rx: &mut tokio::sync::broadcast::Receiver<infantry_core::bus::NamedEvent>) -> Vec<serde_json::Value> {
+    let mut v = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        if e.name == infantry_board::dispatch::CHECKOUT_EVENT {
+            v.push(e.payload);
+        }
+    }
+    v
+}
+
+#[test]
+fn checkout_is_a_title_only_ticket() {
+    let (f, _l, _d, _o) = setup("checkout-create", kotlin_daemon_env(), Duration::ZERO);
+    f.env.push_ids(&["ticket-0000c001"]);
+    let a = save(&f.orch, r#"{"title":"Halfway","projectId":"p1","ticketType":"checkout"}"#);
+    assert_eq!(a.ticket.ticket_type.as_deref(), Some("checkout"));
+    assert_eq!(a.ticket.description, "");
+    let bad = |json: &str| {
+        let req: infantry_orchestrator_api::dto::TicketSave = serde_json::from_str(json).unwrap();
+        block_on(f.orch.save(req)).unwrap_err().to_string()
+    };
+    assert!(bad(r#"{"title":"X","ticketType":"checkout","description":"no"}"#).contains("no description"));
+    assert!(bad(r#"{"title":"X","ticketType":"checkout","agentId":"role:backend"}"#).contains("never gets a worker"));
+}
+
+#[test]
+fn moving_a_checkout_to_in_progress_fires_once_and_lands_in_done_without_a_worker() {
+    let (f, launcher, _d, o) = setup("checkout-move", kotlin_daemon_env(), Duration::ZERO);
+    let mut rx = f.bus.subscribe_events();
+    f.env.push_ids(&["ticket-0000c001"]);
+    save(&f.orch, r#"{"title":"Milestone A","projectId":"p1","ticketType":"checkout"}"#);
+    let mv = infantry_orchestrator_api::dto::TicketMove { id: "ticket-0000c001".into(), status: Some("in_progress".into()), position: None, wont_fix: None };
+    let a = block_on(o.move_lane(mv)).unwrap();
+    assert_eq!(a.ticket.start.as_ref().map(|s| s.reason.as_str()), Some(reason::CHECKOUT));
+    assert_eq!(block_on(o.get("ticket-0000c001".into())).unwrap().status, "done");
+    let ev = checkout_events(&mut rx);
+    assert_eq!(ev.len(), 1, "one board.checkout event");
+    assert_eq!(ev[0]["title"], "Milestone A");
+    assert_eq!(ev[0]["trigger"], "started");
+    assert!(launcher.briefs.lock().unwrap().is_empty(), "no worker spawned");
+}
+
+#[test]
+fn start_on_a_checkout_never_spawns_and_firing_is_idempotent() {
+    let (f, launcher, d, o) = setup("checkout-start", kotlin_daemon_env(), Duration::ZERO);
+    let mut rx = f.bus.subscribe_events();
+    f.env.push_ids(&["ticket-0000c001"]);
+    save(&f.orch, r#"{"title":"Gate","projectId":"p1","ticketType":"checkout"}"#);
+    let a = d.start("ticket-0000c001", StartOrigin::Move, Some("pm-session")).unwrap();
+    assert_eq!(a.ticket.start.as_ref().map(|s| s.reason.as_str()), Some(reason::CHECKOUT));
+    assert!(launcher.briefs.lock().unwrap().is_empty(), "no worker spawned");
+    assert!(f.env.notices.lock().unwrap().iter().any(|n| n.starts_with("pm-session board.checkout ticket-0000c001")), "the starter is mailed");
+    // Back to todo and started again: no second fire, it just goes to done.
+    let back = infantry_orchestrator_api::dto::TicketMove { id: "ticket-0000c001".into(), status: Some("todo".into()), position: None, wont_fix: None };
+    block_on(o.move_lane(back)).unwrap();
+    start(&o, "ticket-0000c001");
+    assert_eq!(block_on(o.get("ticket-0000c001".into())).unwrap().status, "done");
+    assert_eq!(checkout_events(&mut rx).len(), 1, "fires once");
+    assert_eq!(f.env.notices.lock().unwrap().iter().filter(|n| n.contains("board.checkout")).count(), 1);
+}
+
+#[test]
+fn the_queue_reaching_a_checkout_fires_it() {
+    let (f, launcher, d, o) = setup("checkout-queue", StaticEnv { lane_cap: 10, ..kotlin_daemon_env() }, Duration::ZERO);
+    let mut rx = f.bus.subscribe_events();
+    let ids = tickets(&f, 2);
+    f.env.push_ids(&["ticket-0000c001", "ticket-00000009"]);
+    save(&f.orch, r#"{"title":"After two","projectId":"p1","ticketType":"checkout"}"#);
+    save(&f.orch, r#"{"title":"Later work","projectId":"p1","agentId":"role:backend"}"#);
+    assert_eq!(d.checkouts_reached(Some("p1")).unwrap(), 0, "tickets above it are still in todo");
+    for id in &ids {
+        start(&o, id);
+        let mv = infantry_orchestrator_api::dto::TicketMove { id: id.clone(), status: Some("done".into()), position: None, wont_fix: None };
+        block_on(o.move_lane(mv)).ok();
+    }
+    d.checkouts_reached(Some("p1")).unwrap();
+    assert_eq!(block_on(o.get("ticket-0000c001".into())).unwrap().status, "done");
+    let ev = checkout_events(&mut rx);
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0]["trigger"], "reached");
+    assert_eq!(ev[0]["doneSince"], 2);
+    assert_eq!(launcher.briefs.lock().unwrap().len(), 2, "only the two real tickets got workers");
+}
