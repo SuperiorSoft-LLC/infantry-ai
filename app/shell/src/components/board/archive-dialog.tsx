@@ -5,7 +5,7 @@
 // Plus the two Archive actions the board offers: one ticket (TicketArchiveButton) and one epic (EpicArchiveButton).
 import { useEffect, useState } from "react";
 import { Archive, ArchiveRestore } from "lucide-react";
-import { LANE_TITLES, scopedBody, type Lane } from "@infantry/client";
+import { LANE_TITLES, scopedBody, scopedId, type Lane } from "@infantry/client";
 import { AppDialog, Button, EmptyState, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
 import { useProjects } from "@/components/git/use-projects";
@@ -33,7 +33,7 @@ export function AutoArchiveSetting({ projectId }: { projectId?: string | null })
   const [target, setTarget] = useState<"project" | "all">(projectId ? "project" : "all");
   const scope = projectId && target === "project" ? "project" : "all";
   const key = autoArchiveKey(scope === "project" ? projectId : null);
-  const v = useQuery(store, (s) => s.data[key]);
+  const v = useQuery(store, (s) => s.data[scopedId(key)]);
   useEffect(() => {
     if (link === "open") store.getState().send("settings_get", scopedBody(key, {}));
   }, [link, store, key]);

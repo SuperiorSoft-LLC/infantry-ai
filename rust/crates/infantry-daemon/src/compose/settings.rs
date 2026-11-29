@@ -5,7 +5,9 @@
 //! Resolution: session > role > project > app > default. Answers `settings` with `{key, value, scope, layers}`.
 //!
 //! A declared key's range is checked by `config::CheckedSettingsUnit` (the registered door), the same check as `config_set`.
-//! Not ported yet: the per-key allowed-scope table (every key accepts every scope).
+//! Per-key scope (SETTINGS-SCOPED-1): a key whose reader reads the app row only ([APP_ONLY_SETTING_PREFIXES], or a
+//! manifest field declared `app`/`daemon`/`device`) refuses a project, role or session value instead of storing one that
+//! nothing reads. Every other key accepts every scope.
 use infantry_core::db::Db;
 use infantry_core::frames::{Envelope, FrameCtx, FrameUnit, Refusal};
 use serde_json::{json, Value};
@@ -51,6 +53,27 @@ pub fn is_owner_only_setting(key: &str) -> bool {
 /// Why a write of `key` is refused on a non-owner connection; None when it may go ahead.
 pub fn owner_refusal(key: &str, owner: bool) -> Option<String> {
     (!owner && is_owner_only_setting(key)).then(|| format!("{} needs the owner credential; agents do not hold it", key.trim()))
+}
+
+/// SETTINGS-SCOPED-1 (plan 5e): keys whose reader reads the app row only. `usage.*`: `UsageSettingsStore::get` (the
+/// pacing, caps and overrides) reads app scope, so a project-scoped `usage.pacing` was stored, shown and ignored.
+pub const APP_ONLY_SETTING_PREFIXES: &[&str] = &["usage."];
+
+/// The scopes a manifest field may declare that mean "one value for the whole app or device".
+const APP_ONLY_DECLARED: &[&str] = &["app", "daemon", "device"];
+
+/// Why `key` may not be written at `scope` ("app", "project", ...); `declared` is the manifest field's `scope`, if any.
+pub fn scope_refusal(key: &str, scope: &str, declared: Option<&str>) -> Option<String> {
+    if scope.eq_ignore_ascii_case("app") {
+        return None;
+    }
+    let k = key.trim().to_lowercase();
+    let why = if APP_ONLY_SETTING_PREFIXES.iter().any(|p| k.starts_with(p)) {
+        Some("it is read for the whole app only".to_string())
+    } else {
+        declared.filter(|d| APP_ONLY_DECLARED.iter().any(|a| a.eq_ignore_ascii_case(d))).map(|d| format!("its declared scope is {d}"))
+    };
+    why.map(|w| format!("{} takes no {scope} value: {w}; set it at app scope", key.trim()))
 }
 
 /// `settings_set` keeps its rule that the app scope is set, never cleared (`config_set` clears it to the default).
@@ -107,7 +130,7 @@ fn text(d: &Value, k: &str) -> Option<String> {
 }
 
 impl SettingsUnit {
-    fn stored(&self, row: &str) -> Option<Value> {
+    pub(super) fn stored(&self, row: &str) -> Option<Value> {
         let raw: Option<String> = self
             .db
             .read(|c| {
@@ -154,7 +177,9 @@ impl SettingsUnit {
             layers.push(json!({"scope": "app", "target": "", "value": v}));
         }
         let (value, scope) = layers.first().map(|l| (l["value"].clone(), l["scope"].clone())).unwrap_or((Value::Null, json!("default")));
-        json!({"key": key, "value": value, "scope": scope, "layers": layers})
+        // SETTINGS-SCOPED-1: the target the value was resolved for, so a client keys its copy by (key, target).
+        let target: serde_json::Map<String, Value> = ["project", "role", "session"].iter().filter_map(|t| text(d, t).map(|v| (t.to_string(), json!(v)))).collect();
+        json!({"key": key, "value": value, "scope": scope, "layers": layers, "target": target})
     }
 
     /// SETTINGS-EVENT-1: the ONE settings write every door (`settings_set`, `config_set`) goes through. It checks the
@@ -168,6 +193,9 @@ impl SettingsUnit {
             return Err(why);
         }
         let scope = text(d, "scope").unwrap_or_else(|| "app".into()).to_lowercase();
+        if let Some(why) = scope_refusal(key, &scope, None) {
+            return Err(why);
+        }
         let stored = value.cloned().unwrap_or(Value::Null);
         if scope == "app" && stored.is_null() {
             self.clear_app(key)?;

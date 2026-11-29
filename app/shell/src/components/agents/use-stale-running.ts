@@ -2,7 +2,7 @@
 // Copyright (c) SuperiorSoft LLC
 // CARD-STALE-1: the stale-Running threshold (minutes) from the `limits.ui.staleRunningMinutes` setting; its default until loaded.
 import { useEffect } from "react";
-import { scopedBody } from "@infantry/client";
+import { scopedBody, scopedId } from "@infantry/client";
 import { useDaemon } from "@/daemon/daemon";
 import { scopedStore, useQuery } from "@/components/panels/use-panels";
 import { STALE_RUNNING_DEFAULT, STALE_RUNNING_KEY } from "@/daemon/agents";
@@ -16,7 +16,7 @@ export function staleMinutesOf(raw: unknown): number {
 export function useStaleRunningMinutes(): number {
   const store = scopedStore();
   const link = useDaemon((s) => s.connection.state);
-  const v = useQuery(store, (s) => s.data[STALE_RUNNING_KEY]);
+  const v = useQuery(store, (s) => s.data[scopedId(STALE_RUNNING_KEY)]);
   useEffect(() => {
     if (link === "open") store.getState().send("settings_get", scopedBody(STALE_RUNNING_KEY, {}));
   }, [link, store]);

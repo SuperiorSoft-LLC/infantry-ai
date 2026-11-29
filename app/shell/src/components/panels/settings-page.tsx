@@ -7,7 +7,7 @@
 //            (session > role > project > app > default); a value is set or cleared at the picked scope by `settings_set`.
 import { useEffect, useMemo, useState } from "react";
 import { SlidersHorizontal } from "lucide-react";
-import { roleList, scopedBody, type ConfigField, type ScopeTarget } from "@infantry/client";
+import { roleList, scopedBody, scopedId, type ConfigField, type ScopeTarget } from "@infantry/client";
 import { Button, Chip, EmptyState, PanelCard } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
 import { sessionLabel } from "@/daemon/agents";
@@ -54,7 +54,7 @@ export function scopedWriteValue(f: ConfigField, raw: unknown): { value?: unknow
 /** One field at the picked scope: its resolved value, where it comes from, and the ONE field editor for this scope's layer. */
 function ScopedRow({ field, scope, target }: { field: ConfigField; scope: Exclude<Scope, "app">; target: ScopeTarget }) {
   const store = scopedStore();
-  const v = useQuery(store, (s) => s.data[field.key]);
+  const v = useQuery(store, (s) => s.data[scopedId(field.key, target)]);
   const here = v?.layers.find((l) => l.scope === scope);
   const f = editorField(field);
   const [draft, setDraft] = useState<unknown>(undefined);

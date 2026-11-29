@@ -87,6 +87,15 @@ fn node_of(cards: &[Value], key: &str) -> Option<String> {
         .and_then(|c| c.get("node").and_then(Value::as_str).map(str::to_string))
 }
 
+/// The `scope` the first field declaring `key` names, if any.
+fn declared_scope(cards: &[Value], key: &str) -> Option<String> {
+    cards
+        .iter()
+        .flat_map(|c| c.get("fields").and_then(Value::as_array).into_iter().flatten())
+        .find(|fl| fl.get("key").and_then(Value::as_str) == Some(key))
+        .and_then(|fl| fl.get("scope").and_then(Value::as_str).map(str::to_string))
+}
+
 /// `settings_get` / `settings_set` with the declared range applied to every write (any scope).
 pub struct CheckedSettingsUnit {
     pub settings: SettingsUnit,
@@ -112,6 +121,10 @@ impl FrameUnit for CheckedSettingsUnit {
                         return Err(Refusal::new(ty, why));
                     }
                     let cards = declarations(&self.plugins_dir);
+                    let scope = d.get("scope").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("app").to_string();
+                    if let Some(why) = super::settings::scope_refusal(&key, &scope, declared_scope(&cards, &key).as_deref()) {
+                        return Err(Refusal::new(ty, why));
+                    }
                     let v = declared_value(&self.plugins_dir, &key, &v).map_err(|e| Refusal::new(ty, e))?;
                     d["value"] = v;
                     // The card that declares the key, so an open Settings dialog updates its row (SETTINGS-EVENT-1).
@@ -227,7 +240,7 @@ mod tests {
         let (fr, ev) = drain(&mut frames, &mut events);
         assert_eq!((fr.len(), ev.len()), (1, 1), "settings_set: one frame, one event");
         assert_eq!((fr[0]["node"].clone(), fr[0]["value"].clone(), fr[0]["scope"].clone()), (json!("Demo_Plug.tab"), json!(50), json!("app")));
-        s.handle(&Envelope::new(super::super::settings::SETTINGS_SET, json!({"key": "demo.refreshSeconds", "value": 9, "scope": "project", "project": "p1"}).to_string()), &ctx).unwrap();
+        s.handle(&Envelope::new(super::super::settings::SETTINGS_SET, json!({"key": "demo.free", "value": 9, "scope": "project", "project": "p1"}).to_string()), &ctx).unwrap();
         let (fr, _) = drain(&mut frames, &mut events);
         assert_eq!((fr[0]["scope"].clone(), fr[0]["project"].clone()), (json!("project"), json!("p1")), "a scoped write names its target");
         // settings_set keeps refusing an app-scope clear; config_set clears to the default and still announces it.
@@ -235,6 +248,25 @@ mod tests {
         u.handle(&Envelope::new(f::CONFIG_SET, json!({"node": "Demo_Plug.tab", "key": "demo.refreshSeconds", "value": null}).to_string()), &ctx).unwrap();
         let (fr, ev) = drain(&mut frames, &mut events);
         assert_eq!((fr.len(), ev.len(), u.settings.app("demo.refreshSeconds")), (1, 1, None));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// SETTINGS-SCOPED-1 (plan 5e): a key read for the whole app refuses a project value instead of storing one nothing
+    /// reads (`usage.pacing`, and a field declared app/daemon/device); a free key takes it; the answer names its target.
+    #[test]
+    fn app_only_keys_refuse_a_scoped_value_and_answers_name_their_target() {
+        let (u, root) = world();
+        let s = CheckedSettingsUnit { settings: SettingsUnit { db: u.settings.db.clone() }, plugins_dir: Some(root.clone()) };
+        let ctx = FrameCtx { conn_id: 1, owner: true, bus: Default::default() };
+        let set = |d: Value| s.handle(&Envelope::new(super::super::settings::SETTINGS_SET, d.to_string()), &ctx);
+        let e = set(json!({"key": "usage.pacing", "value": {"maxWorkers": 3}, "scope": "project", "project": "p1"})).err().unwrap().0;
+        assert!(e.contains("usage.pacing takes no project value"), "{e}");
+        assert_eq!(u.settings.stored("@scope/project/p1/usage.pacing"), None, "nothing stored");
+        assert!(set(json!({"key": "usage.pacing", "value": {"maxWorkers": 3}})).is_ok(), "app scope still takes it");
+        assert!(set(json!({"key": "demo.refreshSeconds", "value": 5, "scope": "project", "project": "p1"})).err().unwrap().0.contains("declared scope is app"));
+        let out = set(json!({"key": "demo.free", "value": 5, "scope": "project", "project": "p1"})).unwrap();
+        let a: Value = serde_json::from_str(&out[0].data).unwrap();
+        assert_eq!((a["value"].clone(), a["target"].clone()), (json!(5), json!({"project": "p1"})));
         let _ = std::fs::remove_dir_all(root);
     }
 
