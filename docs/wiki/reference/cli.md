@@ -479,6 +479,7 @@ with `-`), `any` (any next word), `multi` / `multi-any` (repeatable), `switch` (
 | `--endpoints` | value | --endpoints expects a file path |
 | `--token-file` | value | --token-file expects a file path |
 | `--force` | switch |  |
+| `--keep-worktree` | switch |  |
 | `--answer` | multi-any | --answer expects an option label (repeat it for a multi-select question) |
 | `--text` | any | --text expects the answer text |
 | `--escalate` | switch |  |

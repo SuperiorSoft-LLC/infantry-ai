@@ -36,6 +36,7 @@ const FLAGS: &[(&str, Kind, &str)] = &[
     ("--endpoints", Kind::Value, "--endpoints expects a file path"),
     ("--token-file", Kind::Value, "--token-file expects a file path"),
     ("--force", Kind::Bool, ""),
+    ("--keep-worktree", Kind::Bool, ""),
     ("--answer", Kind::MultiAny, "--answer expects an option label (repeat it for a multi-select question)"),
     ("--text", Kind::Any, "--text expects the answer text"),
     ("--escalate", Kind::Bool, ""),
@@ -408,6 +409,14 @@ mod tests {
         assert_eq!(p.val("project"), Some("p1"));
         assert_eq!(p.vals("image"), ["a.png", "b.png"]);
         assert!(p.flag("force"));
+    }
+
+    #[test]
+    fn keep_worktree_is_a_flag() {
+        // TEST-ISOLATE-1: `ticket close --keep-worktree` (in its usage text) was refused as unknown.
+        let p = parse(&v(&["ticket", "close", "abc", "--keep-worktree"])).unwrap();
+        assert_eq!(p.args, ["close", "abc"]);
+        assert!(p.flag("keep-worktree"));
     }
 
     #[test]
