@@ -20,6 +20,7 @@ import {
 } from "@infantry/client";
 import { daemonStore, useDaemon } from "@/daemon/daemon";
 import { useProjects, useProjectsLoaded } from "@/components/git/use-projects";
+import { roleFaceColor, writeRoleColors } from "@/components/agents/role-color-cache";
 
 let knowledge: KnowledgeStore | null = null;
 let roles: RolesStore | null = null;
@@ -72,16 +73,53 @@ export function useRolesLoaded(): void {
   }, [open]);
 }
 
+/** AVATAR-CONSISTENT-2: waits between role_list retries while the roles stay unloaded (bounded: one try per entry). */
+export const ROLES_RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 30_000];
+
+/** Asks for the roles, then asks again after each delay while they are still not loaded; returns a cancel. */
+export function loadRolesWithRetry(
+  store: RolesStore,
+  delays: readonly number[] = ROLES_RETRY_DELAYS_MS,
+  timer: { set: (fn: () => void, ms: number) => unknown; clear: (h: unknown) => void } = {
+    set: (fn, ms) => globalThis.setTimeout(fn, ms),
+    clear: (h) => globalThis.clearTimeout(h as ReturnType<typeof setTimeout>),
+  },
+): () => void {
+  let handle: unknown = null;
+  const attempt = (i: number): void => {
+    if (store.getState().loaded) return;
+    store.getState().ensureLoaded();
+    if (i < delays.length) handle = timer.set(() => attempt(i + 1), delays[i]);
+  };
+  attempt(0);
+  return () => {
+    if (handle !== null) timer.clear(handle);
+  };
+}
+
+/** Keeps the role colour cache in step with the store, so the next window paints the right colour at once. */
+export function cacheRoleColors(store: RolesStore): () => void {
+  const write = (s: RolesState): void => {
+    if (!s.loaded) return;
+    writeRoleColors(Object.fromEntries(Object.values(s.roles).map((r) => [r.id, roleFaceColor(r)])));
+  };
+  write(store.getState());
+  return store.subscribe((s, prev) => {
+    if (s.roles !== prev.roles || s.loaded !== prev.loaded) write(s);
+  });
+}
+
 let rolesAsked: unknown = null;
-/** useRolesLoaded for components drawn many times (avatars): asks once per daemon link, not once per mount. */
+/** useRolesLoaded for components drawn many times (avatars): asks once per daemon link, not once per mount, and retries. */
 export function useRolesLoadedOnce(): void {
   const open = useLinkOpen();
   useEffect(() => {
     if (!open) return;
     const store = rolesStore();
-    if (rolesAsked === store || store.getState().loaded) return;
+    if (rolesAsked === store) return;
     rolesAsked = store;
-    store.getState().ensureLoaded();
+    cacheRoleColors(store);
+    if (!store.getState().loaded) loadRolesWithRetry(store);
   }, [open]);
 }
 
