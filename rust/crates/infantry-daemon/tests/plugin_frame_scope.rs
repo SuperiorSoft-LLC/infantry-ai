@@ -170,3 +170,21 @@ async fn a_plugin_writes_reads_and_clears_only_its_own_secret() {
     let own = s.owner(&Envelope::new("plugin_secret_get", json!({ "module": "Evil_Mod", "field": "TOKEN" }).to_string())).unwrap();
     assert!(own[0].data.contains("fake-own-token-0123456789"), "the stored key must still be found");
 }
+
+/// SETTINGS-EVENT-1 (plan 5c): the owner's own MCP client asking the settings plugin for an owner-only key is the
+/// owner, as the same write from the UI is. An agent caller, or the plugin on its own (no caller), stays refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owners_settings_write_through_a_plugin_is_the_owners() {
+    use infantry_plugin_host::{CallContext, Caller, Frame};
+    let s = scratch();
+    let services = s.c.plugins.as_ref().expect("the plugin host is up").services().clone();
+    let write = |caller: Option<CallContext>| {
+        let f = Frame { r#type: "settings_set".into(), data: json!({ "key": "notify.wake.kinds", "value": "x" }).to_string(), session_id: None, request_id: None };
+        services.frame_request("Infantry_Settings", f, caller.as_ref(), false, 5000)
+    };
+    let owner = CallContext { caller: Caller { owner: true, ..Default::default() }, ..Default::default() };
+    assert!(write(Some(owner)).is_ok(), "the owner's MCP write of an owner-only key is refused");
+    let agent = CallContext { caller: Caller { owner: true, agent: true, ..Default::default() }, ..Default::default() };
+    assert!(write(Some(agent)).unwrap_err().contains("owner credential"), "an agent caller must stay refused");
+    assert!(write(None).unwrap_err().contains("owner credential"), "the plugin on its own must stay refused");
+}

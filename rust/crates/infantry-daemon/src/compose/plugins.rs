@@ -684,7 +684,12 @@ impl HostServices for DaemonServices {
         // send with the vault's owner authority are the read, write and clear of ITS OWN secret, pinned to the calling module.
         let own_secret = [infantry_protocol::frames::PLUGIN_SECRET_GET, infantry_protocol::frames::PLUGIN_SECRET_SET, infantry_protocol::frames::PLUGIN_SECRET_CLEAR].contains(&frame.r#type.as_str());
         let data = if own_secret { super::scope::own_secret_request(&frame.r#type, module, &frame.data)? } else { frame.data };
-        let owner = as_owner || own_secret;
+        // SETTINGS-EVENT-1 (plan 5c): a settings write the OWNER's own client asked for (the owner's MCP
+        // `infantry_settings_set`) carries the owner's authority, as the same write from the UI does. An agent caller,
+        // or a plugin acting on its own, stays a non-owner, so owner-only keys stay refused to them.
+        let owner_settings_write = [super::settings::SETTINGS_SET, infantry_protocol::frames::CONFIG_SET].contains(&frame.r#type.as_str())
+            && caller.is_some_and(|c| c.caller.owner && !c.caller.agent);
+        let owner = as_owner || own_secret || owner_settings_write;
         let _rt = self.handle.enter();
         let mut env = Envelope::new(frame.r#type.clone(), data);
         env.session_id = frame.session_id;

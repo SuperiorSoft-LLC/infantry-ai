@@ -99,12 +99,17 @@ impl HookOn {
                 } else if p.ends_with('.') {
                     event.starts_with(p.as_str())
                 } else {
-                    p == event
+                    p == event || (p == SETTING_CHANGED_ALIAS && event == SETTINGS_CHANGED)
                 }
             }
         }
     }
 }
+
+/// SETTINGS-EVENT-1: the canonical bus event of every settings write (`{key, scope, value}`).
+pub const SETTINGS_CHANGED: &str = "settings.changed";
+/// The older singular name hooks were written against (worker-cap.lua); a hook on it fires on `settings.changed`.
+pub const SETTING_CHANGED_ALIAS: &str = "setting.changed";
 
 pub fn valid_hook_id(id: &str) -> bool {
     re(&ID_RE, r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$").is_match(id)
@@ -911,7 +916,7 @@ impl ScriptHooks {
     }
 
     fn setting_key<'a>(name: &str, o: &'a Map<String, Value>) -> Option<&'a str> {
-        if name == "setting.changed" {
+        if name == SETTINGS_CHANGED || name == SETTING_CHANGED_ALIAS {
             str_of(o, "key")
         } else {
             None

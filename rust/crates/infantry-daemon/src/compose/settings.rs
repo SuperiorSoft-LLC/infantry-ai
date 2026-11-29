@@ -53,6 +53,12 @@ pub fn owner_refusal(key: &str, owner: bool) -> Option<String> {
     (!owner && is_owner_only_setting(key)).then(|| format!("{} needs the owner credential; agents do not hold it", key.trim()))
 }
 
+/// `settings_set` keeps its rule that the app scope is set, never cleared (`config_set` clears it to the default).
+pub fn settings_set_refusal(d: &Value) -> Option<String> {
+    let app = text(d, "scope").map(|s| s.eq_ignore_ascii_case("app")).unwrap_or(true);
+    (app && d.get("value").map(Value::is_null).unwrap_or(true)).then(|| "the app scope cannot be cleared, set a value".into())
+}
+
 fn row_key(scope: &str, target: &str, key: &str) -> String {
     format!("@scope/{scope}/{target}/{key}")
 }
@@ -151,6 +157,34 @@ impl SettingsUnit {
         json!({"key": key, "value": value, "scope": scope, "layers": layers})
     }
 
+    /// SETTINGS-EVENT-1: the ONE settings write every door (`settings_set`, `config_set`) goes through. It checks the
+    /// owner-only keys, stores the row (an app-scope null clears it back to the default), then tells everyone: the bus
+    /// event `settings.changed` `{key, scope, value}` (PACE-UNIFY-1's reader, script hooks; `setting.changed` is its hook
+    /// alias) and the `config_changed` frame `{node, key, value, rev, scope, <target>}` for open clients. `node` is the
+    /// card that declares the key ("" when none or unknown). The value is stored as given: a declared range is checked
+    /// by the caller (`config::declared_value`). Returns the `config_changed` payload.
+    pub fn write(&self, key: &str, value: Option<&Value>, d: &Value, ctx: &FrameCtx, node: &str) -> Result<Value, String> {
+        if let Some(why) = owner_refusal(key, ctx.owner) {
+            return Err(why);
+        }
+        let scope = text(d, "scope").unwrap_or_else(|| "app".into()).to_lowercase();
+        let stored = value.cloned().unwrap_or(Value::Null);
+        if scope == "app" && stored.is_null() {
+            self.clear_app(key)?;
+        } else {
+            self.set(key, Some(&stored), d)?;
+        }
+        ctx.bus.emit(SETTINGS_CHANGED_EVENT, json!({"key": key, "scope": scope, "value": stored}));
+        let mut changed = json!({"node": node, "key": key, "value": stored, "rev": 0, "scope": scope});
+        for t in ["project", "role", "session"] {
+            if let Some(v) = text(d, t) {
+                changed[t] = json!(v);
+            }
+        }
+        ctx.bus.publish(Envelope::new(infantry_protocol::frames::CONFIG_CHANGED, changed.to_string()));
+        Ok(changed)
+    }
+
     pub fn set(&self, key: &str, value: Option<&Value>, d: &Value) -> Result<(), String> {
         let scope = text(d, "scope").unwrap_or_else(|| "app".into()).to_lowercase();
         let row = if scope == "app" {
@@ -193,12 +227,8 @@ impl FrameUnit for SettingsUnit {
         let d: Value = serde_json::from_str(if env.data.trim().is_empty() { "{}" } else { &env.data }).map_err(|e| Refusal::new(ty, format!("bad payload ({e})")))?;
         let key = text(&d, "key").ok_or_else(|| Refusal::new(ty, "a key is required"))?;
         if ty == SETTINGS_SET {
-            if let Some(why) = owner_refusal(&key, ctx.owner) {
-                return Err(Refusal::new(ty, why));
-            }
-            self.set(&key, d.get("value"), &d).map_err(|e| Refusal::new(ty, e))?;
-            // PACE-UNIFY-1: a named event, so a unit that reads this key (e.g. usage pacing) can answer the change live.
-            ctx.bus.emit(SETTINGS_CHANGED_EVENT, json!({"key": key}));
+            settings_set_refusal(&d).map_or(Ok(()), Err).map_err(|e| Refusal::new(ty, e))?;
+            self.write(&key, d.get("value"), &d, ctx, "").map_err(|e| Refusal::new(ty, e))?;
         }
         let mut out = self.resolve(&key, &d);
         if text(&d, "explain").as_deref() == Some("true") {

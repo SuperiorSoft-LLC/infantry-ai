@@ -79,6 +79,14 @@ pub fn declared_value(plugins_dir: &Option<PathBuf>, key: &str, raw: &Value) -> 
     }
 }
 
+/// The node of the first card that declares `key`.
+fn node_of(cards: &[Value], key: &str) -> Option<String> {
+    cards
+        .iter()
+        .find(|c| c.get("fields").and_then(Value::as_array).into_iter().flatten().any(|fl| fl.get("key").and_then(Value::as_str) == Some(key)))
+        .and_then(|c| c.get("node").and_then(Value::as_str).map(str::to_string))
+}
+
 /// `settings_get` / `settings_set` with the declared range applied to every write (any scope).
 pub struct CheckedSettingsUnit {
     pub settings: SettingsUnit,
@@ -96,10 +104,22 @@ impl FrameUnit for CheckedSettingsUnit {
         if env.r#type == super::settings::SETTINGS_SET {
             if let Ok(mut d) = serde_json::from_str::<Value>(&env.data) {
                 if let (Some(key), Some(v)) = (d.get("key").and_then(Value::as_str).map(|k| k.trim().to_string()), d.get("value").cloned()) {
-                    let v = declared_value(&self.plugins_dir, &key, &v).map_err(|e| Refusal::new(super::settings::SETTINGS_SET, e))?;
+                    let ty = super::settings::SETTINGS_SET;
+                    if let Some(why) = super::settings::owner_refusal(&key, ctx.owner) {
+                        return Err(Refusal::new(ty, why));
+                    }
+                    if let Some(why) = super::settings::settings_set_refusal(&d) {
+                        return Err(Refusal::new(ty, why));
+                    }
+                    let cards = declarations(&self.plugins_dir);
+                    let v = declared_value(&self.plugins_dir, &key, &v).map_err(|e| Refusal::new(ty, e))?;
                     d["value"] = v;
+                    // The card that declares the key, so an open Settings dialog updates its row (SETTINGS-EVENT-1).
+                    let node = node_of(&cards, &key).unwrap_or_default();
+                    self.settings.write(&key, d.get("value"), &d, ctx, &node).map_err(|e| Refusal::new(ty, e))?;
+                    // The answer is the resolved value (and its explain text), exactly as a get of the key answers.
                     let mut e = env.clone();
-                    e.data = d.to_string();
+                    e.r#type = super::settings::SETTINGS_GET.into();
                     return self.settings.handle(&e, ctx);
                 }
             }
@@ -148,17 +168,10 @@ impl FrameUnit for ConfigUnit {
         }
         let fl = field(&cards, node, key).ok_or_else(|| Refusal::new(f::CONFIG_SET, format!("no plugin declares setting {key} on {node}")))?;
         let value = d.get("value").cloned().unwrap_or(Value::Null);
-        let stored = if value.is_null() {
-            self.settings.clear_app(key).map_err(|e| Refusal::new(f::CONFIG_SET, e))?;
-            Value::Null
-        } else {
-            let v = checked(fl, &value).map_err(|e| Refusal::new(f::CONFIG_SET, e))?;
-            self.settings.set(key, Some(&v), &json!({})).map_err(|e| Refusal::new(f::CONFIG_SET, e))?;
-            v
-        };
-        let changed = json!({"node": node, "key": key, "value": stored, "rev": 0});
-        // Every client sees the write; the sender gets it as its own answer (and settles its in-flight edit).
-        ctx.bus.publish(Envelope::new(f::CONFIG_CHANGED, changed.to_string()));
+        let value = if value.is_null() { value } else { checked(fl, &value).map_err(|e| Refusal::new(f::CONFIG_SET, e))? };
+        // SETTINGS-EVENT-1: the one write; every client sees `config_changed`, the bus sees `settings.changed`, and the
+        // sender gets the change as its own answer (and settles its in-flight edit).
+        let changed = self.settings.write(key, Some(&value), &json!({}), ctx, node).map_err(|e| Refusal::new(f::CONFIG_SET, e))?;
         Ok(vec![reply(f::CONFIG_CHANGED, changed)])
     }
 }
@@ -190,6 +203,39 @@ mod tests {
         assert_eq!(out[0].r#type, f::CONFIG_SCHEMA);
         assert_eq!(serde_json::from_str::<Value>(&out[0].data).unwrap()["declarations"][0]["node"], "Demo_Plug.tab");
         serde_json::from_str::<Value>(&out[1].data).unwrap()["rows"].clone()
+    }
+
+    /// SETTINGS-EVENT-1 (plan 5b): both doors announce a write the same two ways, `config_changed` to clients and
+    /// `settings.changed` on the bus (the usage report and script hooks listen to it).
+    #[test]
+    fn both_doors_emit_config_changed_and_settings_changed() {
+        let (u, root) = world();
+        let s = CheckedSettingsUnit { settings: SettingsUnit { db: u.settings.db.clone() }, plugins_dir: Some(root.clone()) };
+        let bus = infantry_core::bus::EventBus::new(16);
+        let ctx = FrameCtx { conn_id: 1, owner: true, bus: bus.clone() };
+        let (mut frames, mut events) = (bus.subscribe(), bus.subscribe_events());
+        let drain = |frames: &mut tokio::sync::broadcast::Receiver<Envelope>, events: &mut tokio::sync::broadcast::Receiver<infantry_core::bus::NamedEvent>| {
+            let f: Vec<Value> = std::iter::from_fn(|| frames.try_recv().ok()).filter(|e| e.r#type == f::CONFIG_CHANGED).map(|e| serde_json::from_str(&e.data).unwrap()).collect();
+            let e: Vec<Value> = std::iter::from_fn(|| events.try_recv().ok()).filter(|e| e.name == "settings.changed").map(|e| e.payload).collect();
+            (f, e)
+        };
+        u.handle(&Envelope::new(f::CONFIG_SET, json!({"node": "Demo_Plug.tab", "key": "demo.refreshSeconds", "value": 45}).to_string()), &ctx).unwrap();
+        let (fr, ev) = drain(&mut frames, &mut events);
+        assert_eq!((fr.len(), ev.len()), (1, 1), "config_set: one frame, one event");
+        assert_eq!(ev[0]["key"], "demo.refreshSeconds");
+        s.handle(&Envelope::new(super::super::settings::SETTINGS_SET, json!({"key": "demo.refreshSeconds", "value": 50}).to_string()), &ctx).unwrap();
+        let (fr, ev) = drain(&mut frames, &mut events);
+        assert_eq!((fr.len(), ev.len()), (1, 1), "settings_set: one frame, one event");
+        assert_eq!((fr[0]["node"].clone(), fr[0]["value"].clone(), fr[0]["scope"].clone()), (json!("Demo_Plug.tab"), json!(50), json!("app")));
+        s.handle(&Envelope::new(super::super::settings::SETTINGS_SET, json!({"key": "demo.refreshSeconds", "value": 9, "scope": "project", "project": "p1"}).to_string()), &ctx).unwrap();
+        let (fr, _) = drain(&mut frames, &mut events);
+        assert_eq!((fr[0]["scope"].clone(), fr[0]["project"].clone()), (json!("project"), json!("p1")), "a scoped write names its target");
+        // settings_set keeps refusing an app-scope clear; config_set clears to the default and still announces it.
+        assert!(s.handle(&Envelope::new(super::super::settings::SETTINGS_SET, json!({"key": "demo.refreshSeconds", "value": null}).to_string()), &ctx).is_err());
+        u.handle(&Envelope::new(f::CONFIG_SET, json!({"node": "Demo_Plug.tab", "key": "demo.refreshSeconds", "value": null}).to_string()), &ctx).unwrap();
+        let (fr, ev) = drain(&mut frames, &mut events);
+        assert_eq!((fr.len(), ev.len(), u.settings.app("demo.refreshSeconds")), (1, 1, None));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

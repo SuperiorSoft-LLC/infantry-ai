@@ -47,3 +47,17 @@ fn lane_hook_runs_its_script() {
     assert_eq!(comments.len(), 1, "{:?}", probe.calls());
     assert_eq!(comments[0]["body"], json!("to done"));
 }
+
+/// SETTINGS-EVENT-1: a hook on the old singular `setting.changed` (worker-cap.lua) fires on the canonical
+/// `settings.changed` every settings write emits; a hook on the canonical name still matches only it.
+#[test]
+fn setting_changed_hook_fires_on_settings_changed() {
+    let p = serde_json::Map::new();
+    let alias = HookOn::parse("setting.changed").unwrap();
+    assert!(alias.matches("settings.changed", &p));
+    assert!(alias.matches("setting.changed", &p));
+    let canon = HookOn::parse("settings.changed").unwrap();
+    assert!(canon.matches("settings.changed", &p));
+    assert!(!canon.matches("setting.changed", &p));
+    assert!(!alias.matches("settings.changedx", &p));
+}
