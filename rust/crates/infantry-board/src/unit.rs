@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use infantry_core::frames::{FrameCtx, FrameUnit, Refusal};
 use infantry_orchestrator_api::dto::{
-    decode_strict, AgentSwitch, Epic, EpicBaseRequest, EpicSave, TicketLinkRequest, TicketListQuery, TicketMove, TicketReorder, TicketSave,
+    decode_strict, AgentSwitch, CommentAuthor, Epic, EpicBaseRequest, EpicSave, TicketLinkRequest, TicketListQuery, TicketMove, TicketReorder, TicketSave,
 };
 use infantry_orchestrator_api::{
     AgentQueueRequest, OrchError, StartNextRequest, StartOrigin, TicketAssign, TicketClose, TicketDone, TicketRestart, TicketStartRequest, TicketUnassign,
@@ -145,7 +145,18 @@ impl FrameUnit for BoardUnit {
             }
             "ticket_save" => {
                 let req: TicketSave = decode_strict(&env.data, "ticket_save payload").map_err(|m| r(OrchError::Refused(m)))?;
-                let a = self.board.save(req, &publish).map_err(r)?;
+                let creating = req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_none();
+                let a = if creating {
+                    // CREATE-ONE-1: a frame create records its creator too: the sending session, else the owner.
+                    let by = match env.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(sid) => CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some(sid.to_string()), agent_id: None },
+                        None => CommentAuthor::owner(),
+                    };
+                    self.board.create(req, &by, None, &publish)
+                } else {
+                    self.board.save(req, &publish)
+                }
+                .map_err(r)?;
                 Ok(answer(a.pushed, ticket_envelope(&a.ticket)))
             }
             "ticket_move" => {

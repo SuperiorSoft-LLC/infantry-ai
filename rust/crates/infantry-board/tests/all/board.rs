@@ -4,6 +4,7 @@
 use crate::common;
 
 use common::*;
+use infantry_board::env::StaticEnv;
 use infantry_board::BoardUnit;
 use infantry_core::frames::{FrameCtx, FrameUnit};
 use infantry_orchestrator_api::{OrchError, Orchestrator, TicketListQuery, TicketMove};
@@ -126,4 +127,22 @@ fn the_unit_pushes_and_answers_like_kotlin() {
     assert!(d.is_none());
     let pushed = rx.try_recv().unwrap();
     assert_eq!(pushed.r#type, "tickets");
+}
+
+/// CREATE-ONE-1: a UI-created ticket (the `ticket_save` frame) records its creator, and an unknown project is refused
+/// by the one create path (the MCP tool, the CLI and Lua go through Board::create too).
+#[test]
+fn frame_create_records_the_creator_and_unknown_projects_are_refused() {
+    let f = fixture("create-one", StaticEnv { projects: Some(vec!["p-1".into()]), ..kotlin_daemon_env() });
+    let unit = BoardUnit::new(f.board.clone());
+    let a = unit_call(&unit, &f.bus, "ticket_save", r#"{"title":"Mine","projectId":"p-1"}"#, Some("r1")).unwrap().unwrap();
+    let t: serde_json::Value = serde_json::from_str(&a.data).unwrap();
+    let meta = f.board.comment_store().unwrap().meta(t["id"].as_str().unwrap()).unwrap().expect("creator recorded");
+    assert_eq!(meta.created_by, "owner");
+    let e = unit_call(&unit, &f.bus, "ticket_save", r#"{"title":"Typo","projectId":"p-2"}"#, Some("r2")).unwrap_err();
+    assert!(e.contains("unknown project 'p-2'"), "{e}");
+    let by = infantry_orchestrator_api::dto::CommentAuthor::owner();
+    let e = f.board.create(serde_json::from_str(r#"{"title":"Typo","projectId":"nope"}"#).unwrap(), &by, None, &|_| {}).unwrap_err();
+    assert!(matches!(e, OrchError::Refused(_)), "{e:?}");
+    assert_eq!(f.board.list(None, None).unwrap().len(), 1, "a refused create writes nothing");
 }

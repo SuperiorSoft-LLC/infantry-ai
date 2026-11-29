@@ -293,6 +293,20 @@ impl Board {
         BoardAnswer { tickets: o.board, pushed: true }
     }
 
+    /// CREATE-ONE-1: the one ticket create every surface uses (UI frame, MCP, CLI, Lua): refuses an unknown project,
+    /// saves, then records `creator` (and the notify list) on the new ticket.
+    pub fn create(&self, req: TicketSave, creator: &CommentAuthor, notify: Option<Vec<String>>, publish: &dyn Fn(Envelope)) -> Result<TicketAnswer, OrchError> {
+        if let Some(pid) = req.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            if self.env.project_known(pid) == Some(false) {
+                return Err(OrchError::Refused(format!("unknown project '{}': infantry_projects lists the project ids", take(pid, 80))));
+            }
+        }
+        let a = self.save(req, publish)?;
+        // Best effort, as MCP create always was: a missing comment table never fails the create itself.
+        let _ = self.record_creator(&a.ticket.id, creator, notify);
+        Ok(a)
+    }
+
     /// `ticket_save`: create (no id) or edit.
     pub fn save(&self, req: TicketSave, publish: &dyn Fn(Envelope)) -> Result<TicketAnswer, OrchError> {
         let _g = self.guard();

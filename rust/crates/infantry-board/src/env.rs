@@ -101,6 +101,10 @@ pub trait BoardEnv: Send + Sync {
     fn project_json(&self, _project_id: &str) -> Option<String> {
         None
     }
+    /// CREATE-ONE-1: whether a project with this id exists (None = no project registry here; nothing is checked).
+    fn project_known(&self, _project_id: &str) -> Option<bool> {
+        None
+    }
     fn new_ticket_id(&self) -> String {
         format!("ticket-{}", &uuid::Uuid::new_v4().to_string()[..8])
     }
@@ -348,6 +352,8 @@ pub struct StaticEnv {
     /// Ids handed out in order before falling back to random ones.
     pub ids: Mutex<Vec<String>>,
     pub agents: Vec<BoardAgent>,
+    /// CREATE-ONE-1: the known project ids; None = no registry (nothing is checked).
+    pub projects: Option<Vec<String>>,
     pub sessions_on: bool,
     pub default_provider: Option<String>,
     pub providers: Vec<ProviderFacts>,
@@ -398,6 +404,9 @@ impl StaticEnv {
 }
 
 impl BoardEnv for StaticEnv {
+    fn project_known(&self, project_id: &str) -> Option<bool> {
+        self.projects.as_ref().map(|ps| ps.iter().any(|p| p == project_id))
+    }
     fn now_ms(&self) -> i64 {
         match self.fixed_now.load(Ordering::SeqCst) {
             0 => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0),

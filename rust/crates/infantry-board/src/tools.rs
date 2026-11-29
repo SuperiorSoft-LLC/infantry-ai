@@ -229,8 +229,7 @@ pub fn call(ctx: &Ctx, name: &str, a: &Map<String, Value>, who: &Caller) -> Opti
             if let Some(e) = s(a, "epic").or_else(|| s(a, "epicId")) {
                 req.epic_id = epic_id(ctx.work, req.project_id.as_deref(), &e)?;
             }
-            let t = board.save(req, ctx.publish).map_err(err)?.ticket;
-            let _ = board.record_creator(&t.id, &who.author(), list(a, "notify"));
+            let t = board.create(req, &who.author(), list(a, "notify"), ctx.publish).map_err(err)?.ticket;
             Ok(saved("created", &t, b(a, "verbose")))
         })(),
         "infantry_agent_switch" => (|| {
