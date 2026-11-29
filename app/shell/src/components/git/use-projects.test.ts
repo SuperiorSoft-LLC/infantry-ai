@@ -31,3 +31,36 @@ describe("loadProjectsOnLinkOpen", () => {
     expect(ensureLoaded).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("current project across windows (PROJECTS-CURRENT-1)", () => {
+  it("a pick saved by another window becomes this window's current project", async () => {
+    const { followCurrentProject, CURRENT_PROJECT_KEY } = await import("./use-projects");
+    const select = vi.fn();
+    const projects = createStore(() => ({ projects: [{ id: "p1" }, { id: "p2" }], select })) as never;
+    const win = new EventTarget();
+    vi.stubGlobal("window", win);
+    const fire = (key: string, newValue: string) => win.dispatchEvent(Object.assign(new Event("storage"), { key, newValue }));
+    const stop = followCurrentProject(projects);
+    fire(CURRENT_PROJECT_KEY, "p2");
+    fire(CURRENT_PROJECT_KEY, "gone");
+    fire("other", "p1");
+    expect(select.mock.calls).toEqual([["p2"]]);
+    stop();
+    fire(CURRENT_PROJECT_KEY, "p1");
+    expect(select).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+
+  it("the device memory survives storage that throws", async () => {
+    const { deviceCurrentProject } = await import("./use-projects");
+    const off = () => { throw new Error("off"); };
+    vi.stubGlobal("localStorage", { getItem: off, setItem: off, removeItem: off });
+    expect(deviceCurrentProject.load()).toBeNull();
+    expect(() => deviceCurrentProject.save("p1")).not.toThrow();
+    const kept = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v), removeItem: (k: string) => kept.delete(k) });
+    deviceCurrentProject.save("p2");
+    expect(deviceCurrentProject.load()).toBe("p2");
+    vi.unstubAllGlobals();
+  });
+});

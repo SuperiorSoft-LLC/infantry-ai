@@ -385,7 +385,13 @@ export function splitRows(lines: PatchLine[]): SplitRow[] {
 
 // ---- the store ----------------------------------------------------------------------------------
 
-export function createProjectsStore(link: ProjectsLink): ProjectsStore {
+/** PROJECTS-CURRENT-1: where this device keeps its current project id (the shell passes localStorage). */
+export interface CurrentProjectMemory {
+  load(): string | null;
+  save(id: string | null): void;
+}
+
+export function createProjectsStore(link: ProjectsLink, memory?: CurrentProjectMemory): ProjectsStore {
   return createStore<ProjectsState & ProjectsActions>()((set, get) => {
     const send = (type: string, body: unknown): void => {
       link.sendFrame({ type, data: typeof body === "string" ? body : JSON.stringify(body) });
@@ -433,7 +439,10 @@ export function createProjectsStore(link: ProjectsLink): ProjectsStore {
           const list = json<ProjectInfo[]>(env.data) ?? [];
           const keep = list.some((p) => p.id === get().currentId);
           set({ projects: list, loaded: true });
-          if (!keep && list[0]) get().select(list[0].id);
+          // PROJECTS-CURRENT-1: the device's saved project first, else the first one.
+          const saved = keep ? null : memory?.load();
+          const pick = saved && list.some((p) => p.id === saved) ? saved : list[0]?.id;
+          if (!keep && pick) get().select(pick);
           if (!list.length) set({ currentId: null });
           return;
         }
@@ -532,6 +541,7 @@ export function createProjectsStore(link: ProjectsLink): ProjectsStore {
       },
       select(projectId) {
         if (projectId === get().currentId) return;
+        memory?.save(projectId);
         historyLimit = HISTORY_PAGE;
         set({
           currentId: projectId,

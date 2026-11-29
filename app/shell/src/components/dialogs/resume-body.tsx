@@ -15,7 +15,7 @@ import { ago } from "@/daemon/agents";
 export function ResumeBody({ folder, onFolder, picked, onPick }: { folder: string | null; onFolder: (f: string) => void; picked: string | null; onPick: (id: string | null) => void }) {
   const [list, setList] = useState<ResumableSession[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const current = useProjects((s) => s.projects[0]?.directory ?? null);
+  const current = useProjects((s) => s.projects.find((p) => p.id === s.currentId)?.directory ?? null);
   const dir = folder ?? current;
   const runner = host.embedded;
 

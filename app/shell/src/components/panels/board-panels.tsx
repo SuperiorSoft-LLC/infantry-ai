@@ -10,18 +10,16 @@ import { Box, IdCard, Layers, Plus } from "lucide-react";
 import { byContributor, reviewQueue, type AgentProfile } from "@infantry/client";
 import { Button, Chip, EmptyState, Input, PanelCard, Switch } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
-import { useProjects } from "@/components/git/use-projects";
+import { projectsStore, useProjects } from "@/components/git/use-projects";
 import { TabPage } from "@/components/tabs/tab-page";
 import { ProjectPicker, RefreshButton, Served } from "./parts";
 import { EpicArchiveButton } from "@/components/board/archive-dialog";
 import { epicsStore, podsStore, registryStore, useQuery, useQueryOnOpen } from "./use-panels";
 
-/** The picked project, defaulting to the daemon's first. */
+/** PROJECTS-CURRENT-1: the app's current project (title bar, sidebar, composer); picking here changes it everywhere. */
 function useProjectChoice(): [string | null, (id: string) => void] {
-  const projects = useProjects((s) => s.projects);
-  const [picked, setPicked] = useState<string | null>(null);
-  const id = picked && projects.some((p) => p.id === picked) ? picked : (projects[0]?.id ?? null);
-  return [id, setPicked];
+  const id = useProjects((s) => s.currentId);
+  return [id, (next) => projectsStore().getState().select(next)];
 }
 
 export function EpicsTab() {

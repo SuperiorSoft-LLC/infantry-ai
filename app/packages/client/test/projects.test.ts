@@ -63,6 +63,36 @@ describe("one project list (POPOUT-PROJECTS-1)", () => {
   });
 });
 
+describe("current project per device (PROJECTS-CURRENT-1)", () => {
+  const mem = (start: string | null) => {
+    let v = start;
+    return { load: () => v, save: (id: string | null) => { v = id; }, get: () => v };
+  };
+  it("selects the device's saved project when the list has it, else the first", () => {
+    const m = mem("p2");
+    const s = createProjectsStore(link(), m);
+    s.getState().ensureLoaded();
+    const l = link();
+    const t = createProjectsStore(l, m);
+    l.play("projects", [{ id: "p1", name: "One" }, { id: "p2", name: "Two" }]);
+    expect(t.getState().currentId).toBe("p2");
+    const gone = link();
+    const u = createProjectsStore(gone, mem("px"));
+    gone.play("projects", [{ id: "p1", name: "One" }]);
+    expect(u.getState().currentId).toBe("p1");
+    expect(s.getState().currentId).toBeNull();
+  });
+  it("saves each pick, so the next window starts there", () => {
+    const m = mem(null);
+    const l = link();
+    const s = createProjectsStore(l, m);
+    l.play("projects", [{ id: "p1", name: "One" }, { id: "p2", name: "Two" }]);
+    expect(m.get()).toBe("p1");
+    s.getState().select("p2");
+    expect(m.get()).toBe("p2");
+  });
+});
+
 describe("diff model", () => {
   it("numbers lines and pairs deletions with additions", () => {
     const lines = parseUnifiedDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n keep\n-old\n+new\n tail\n");
