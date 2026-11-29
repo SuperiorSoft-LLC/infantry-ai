@@ -19,10 +19,11 @@ import { EpicMoveBar } from "./epic-move-bar";
 import { selectionStore } from "./selection";
 import { useLauncher } from "@/components/dialogs/new-agent-dialog";
 import { daemonStore } from "@/daemon/daemon";
+import { useProjects } from "@/components/git/use-projects";
 import "./board.css";
 
 /** The lane a dnd-kit `over` id names: a lane drop zone, or the lane of the ticket under the pointer. */
-function laneOfOver(id: string | number | undefined): string | null {
+export function laneOfOver(id: string | number | undefined): string | null {
   if (id === undefined) return null;
   const s = String(id);
   if (s.startsWith("lane:")) return s.slice(5);
@@ -35,6 +36,7 @@ export function BoardDialog({ onClose }: { onClose: () => void }) {
   const filter = useBoard((s) => s.filter);
   const refusal = useBoard((s) => s.refusal);
   const link = useDaemon((s) => s.connection.state);
+  const currentProject = useProjects((s) => s.currentId);
   const [openId, setOpenId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -118,9 +120,9 @@ export function BoardDialog({ onClose }: { onClose: () => void }) {
         <EmptyState icon={<LayoutGrid className="size-6" />} title={link === "open" ? "Loading the board…" : "Waiting for the daemon…"} hint={link === "open" ? undefined : "The board appears when the connection opens."} />
       ) : (
         <DndContext sensors={sensors} collisionDetection={closestCorners} onDragStart={onStart} onDragOver={onOver} onDragEnd={onEnd} onDragCancel={() => (setDragId(null), setOverLane(null))}>
-          <div className={layout.laneSnap ? "grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] snap-x snap-mandatory auto-cols-[100%] grid-flow-col gap-3 overflow-x-auto overscroll-x-contain pb-2 [&>*]:snap-start" : "grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] auto-cols-[minmax(240px,1fr)] grid-flow-col gap-3 overflow-x-auto pb-2"}>
+          <div className={layout.laneSnap ? "flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain pb-2" : "flex min-h-0 flex-1 gap-3 overflow-x-auto pb-2"}>
             {lanes.map((l) => (
-              <Lane key={l.status} status={l.status} title={LANE_TITLES[l.status]} tickets={l.shown} total={l.all.length} over={overLane === l.status && !!dragId} onOpen={setOpenId} />
+              <Lane key={l.status} status={l.status} title={LANE_TITLES[l.status]} tickets={l.shown} total={l.all.length} over={overLane === l.status && !!dragId} onOpen={setOpenId} project={currentProject} snap={!!layout.laneSnap} />
             ))}
           </div>
           <DragOverlay dropAnimation={{ duration: 180 }}>{dragged ? <TicketCardView t={dragged} overlay /> : null}</DragOverlay>
