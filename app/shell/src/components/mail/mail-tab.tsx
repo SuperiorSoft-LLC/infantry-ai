@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Archive, CheckCheck, Inbox, Mail, PenSquare, RefreshCw, Reply, Search, Send } from "lucide-react";
 import { OWNER, archivableIds, inboxDecisions, openQuestions, threadsOf, unreadCount, type MailFolder, type MailMessage, type MailThread, type OwnerQuestion } from "@infantry/client";
-import { AppDialog, Button, Chip, EmptyState, Input, Label, SectionLabel, Textarea, cn } from "@infantry/ui";
+import { AppDialog, Button, Chip, EmptyState, Input, Label, SectionLabel, Textarea, ago, cn } from "@infantry/ui";
 import { TabPage } from "../tabs/tab-page";
 import { DecisionCard, OwnAnswerDialog } from "./decision-card";
 import { useAttention, useMail } from "./use-mail";
@@ -17,14 +17,6 @@ const FOLDERS: { id: MailFolder; label: string }[] = [
   { id: "sent", label: "Sent" },
   { id: "all", label: "All mail" },
 ];
-
-function ago(at: number): string {
-  const s = Math.max(0, Math.round((Date.now() - at) / 1000));
-  if (s < 60) return "now";
-  if (s < 3600) return `${Math.round(s / 60)}m`;
-  if (s < 86_400) return `${Math.round(s / 3600)}h`;
-  return `${Math.round(s / 86_400)}d`;
-}
 
 function stateTone(m: MailMessage): "neutral" | "amber" | "green" | "red" | "blue" {
   if (m.state === "FAILED") return "red";

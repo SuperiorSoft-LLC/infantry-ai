@@ -5,13 +5,8 @@
 import { useState } from "react";
 import { CheckCircle2, HelpCircle, Sparkles } from "lucide-react";
 import { decisionAnswer, type OwnerQuestion } from "@infantry/client";
-import { AppDialog, Button, Chip, Textarea, cn } from "@infantry/ui";
+import { AppDialog, Button, Chip, Textarea, ago, cn } from "@infantry/ui";
 import { useAttention } from "./use-mail";
-
-function ago(at: number): string {
-  const m = Math.max(0, Math.round((Date.now() - at) / 60_000));
-  return m < 1 ? "now" : m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
-}
 
 const RESOLVED_WORD: Record<string, string> = { answered: "answered", auto: "auto-picked", cancelled: "withdrawn", stale: "closed" };
 

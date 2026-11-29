@@ -36,19 +36,13 @@ export function createHostStatsStore(link: FrameLink, now: () => number = Date.n
   });
 }
 
-/** "now" under a second, "5s", "3m", "2h". */
-export function agoText(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  if (s < 1) return "now";
-  if (s < 60) return `${s}s ago`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  return `${Math.floor(s / 3600)}h ago`;
-}
-
-/** The line's parts; a part the daemon has not sent yet is left out. */
-export function hostStatsParts(stats: HostStats | null, lastFrameAt: number | null, now: number): string[] {
+/**
+ * The line's parts; a part the daemon has not sent yet is left out. [ago] is the kit's one `ago()` (TEXT-AGO-1),
+ * passed in because this package does not depend on the UI kit.
+ */
+export function hostStatsParts(stats: HostStats | null, lastFrameAt: number | null, now: number, ago: (at: number, now: number) => string): string[] {
   const out: string[] = [];
-  if (lastFrameAt != null) out.push(`last frame ${agoText(now - lastFrameAt)}`);
+  if (lastFrameAt != null) out.push(`last frame ${ago(lastFrameAt, now)}`);
   if (stats?.freeMb != null) out.push(`RAM ${(stats.freeMb / 1024).toFixed(1)} GB free`);
   if (stats?.agentsCpuPercent != null) out.push(`agents CPU ${stats.agentsCpuPercent.toFixed(1)}%`);
   return out;

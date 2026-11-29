@@ -5,15 +5,10 @@
 import { useEffect, useState } from "react";
 import { AlertOctagon, Bell, CheckCircle2, X } from "lucide-react";
 import { openItems, openQuestions, type OwnerQuestion } from "@infantry/client";
-import { Button, Chip, EmptyState, SectionLabel, cn } from "@infantry/ui";
+import { Button, Chip, EmptyState, SectionLabel, ago, cn } from "@infantry/ui";
 import { QuestionHistory } from "./question-history";
 import { DecisionCard, OwnAnswerDialog } from "@/components/mail/decision-card";
 import { useAttention } from "@/components/mail/use-mail";
-
-function ago(at: number): string {
-  const m = Math.max(0, Math.round((Date.now() - at) / 60_000));
-  return m < 1 ? "now" : m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
-}
 
 export function AttentionPanel() {
   const items = useAttention((s) => s.items);

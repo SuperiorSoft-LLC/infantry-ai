@@ -2,7 +2,7 @@
 // Copyright (c) SuperiorSoft LLC
 // "12s ago" since an agent's last activity, ticking live. One shared 1s clock drives every card (not a timer per card).
 import { useSyncExternalStore } from "react";
-import { ago } from "@/daemon/agents";
+import { ago } from "@infantry/ui";
 
 const listeners = new Set<() => void>();
 let now = Date.now();
@@ -32,5 +32,5 @@ export function useNow(live = true): number {
 
 export function ActivityAgo({ at }: { at: number }) {
   const t = useSyncExternalStore(subscribe, () => now);
-  return <>{ago(at, Math.max(t, at))} ago</>;
+  return <>{ago(at, Math.max(t, at), { seconds: true })}</>;
 }

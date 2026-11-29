@@ -197,7 +197,7 @@ function ScriptCard({ row: r, onOpen }: { row: ScriptRow; onOpen: () => void }) 
       <div className="mt-2 text-[11px] text-muted-foreground">
         {r.stats.runs} run{r.stats.runs === 1 ? "" : "s"}
         {r.stats.failures > 0 && <span className="text-danger"> ({r.stats.failures} failed)</span>}
-        {r.stats.lastRunAt ? ` · last ${ago(r.stats.lastRunAt)} ago` : ""}
+        {r.stats.lastRunAt ? ` · last ${ago(r.stats.lastRunAt)}` : ""}
         {r.stats.avgMs != null ? ` · avg ${ms(r.stats.avgMs)}` : ""}
       </div>
       {r.hooks.length > 0 && (
@@ -335,7 +335,7 @@ function ScriptDialog({ detail, open, projectId, onClose }: { detail: ScriptDeta
                 <div key={v.version} className="flex items-center gap-2 text-xs">
                   <span className="w-10 font-mono">v{v.version}</span>
                   <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                    {v.author || "unknown"} · {ago(v.savedAt)} ago · {v.size} bytes{v.current ? " · current" : ""}
+                    {v.author || "unknown"} · {ago(v.savedAt)} · {v.size} bytes{v.current ? " · current" : ""}
                   </span>
                   {!v.current && (
                     <Button variant="ghost" size="sm" onClick={() => act().restore(detail.id, v.version)}>

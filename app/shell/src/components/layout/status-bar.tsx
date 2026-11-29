@@ -8,7 +8,7 @@ import { createHostStatsStore, hostStatsParts, shortcutHints, type HostStatsStor
 import { daemonStore, localMode } from "@/daemon/daemon";
 import { useAttention } from "@/components/mail/use-mail";
 import { useAppVersionLine } from "./app-version";
-import { KeyHint } from "@infantry/ui";
+import { KeyHint, ago } from "@infantry/ui";
 import { ConnectionBadge } from "./connection-badge";
 import { useUi } from "@/state/ui-state";
 import { useRegistry } from "@/plugins/use-plugins";
@@ -41,7 +41,7 @@ function HostStatsLine() {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
-  const parts = hostStatsParts(stats, lastFrameAt, now);
+  const parts = hostStatsParts(stats, lastFrameAt, now, (at, n) => ago(at, n, { seconds: true }));
   if (parts.length === 0) return null;
   return <span className="truncate text-muted-foreground" data-testid="host-stats">{parts.join(" · ")}</span>;
 }

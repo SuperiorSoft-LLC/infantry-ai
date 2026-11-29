@@ -32,6 +32,7 @@ import {
   TabsTrigger,
   ToggleGroup,
   ToggleGroupItem,
+  ago,
   cn,
 } from "@infantry/ui";
 import { DiffView, type DiffMode } from "./diff-view";
@@ -40,15 +41,6 @@ import { projectsStore, useProjects, useProjectsLoaded } from "./use-projects";
 const PROJECT_DIR = "__project__";
 
 const letterTone: Record<string, string> = { A: "text-ok", U: "text-ok", M: "text-warn", R: "text-info", D: "text-danger", "!": "text-danger" };
-
-function ago(epochSeconds: number): string {
-  const s = Math.max(0, Date.now() / 1000 - epochSeconds);
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  if (s < 86400 * 30) return `${Math.floor(s / 86400)}d ago`;
-  return new Date(epochSeconds * 1000).toLocaleDateString();
-}
 
 function FileRow({ path, fromPath, letter, active, onClick, trailing }: { path: string; fromPath?: string | null; letter: string; active: boolean; onClick: () => void; trailing?: ReactNode }) {
   const slash = path.lastIndexOf("/");
@@ -178,7 +170,7 @@ function CommitRow({ c }: { c: GitCommit }) {
       <div className="min-w-0 flex-1">
         <div className="truncate text-xs font-medium">{c.subject}</div>
         <div className="text-[11px] text-muted-foreground">
-          <span className="font-mono">{c.shortHash}</span> · {c.author} · {ago(c.timestamp)}
+          <span className="font-mono">{c.shortHash}</span> · {c.author} · {ago(c.timestamp * 1000)}
         </div>
       </div>
     </div>

@@ -5,11 +5,10 @@
 // A session must never run in two apps at once: one already running here is marked and refused.
 import { useEffect, useState } from "react";
 import { FolderOpen, History } from "lucide-react";
-import { Button, EmptyState, ListRow, cn } from "@infantry/ui";
+import { Button, EmptyState, ListRow, ago, cn } from "@infantry/ui";
 import type { ResumableSession } from "@infantry/client";
 import { useProjects } from "@/components/git/use-projects";
 import { host } from "@/host";
-import { ago } from "@/daemon/agents";
 
 /** Shown only where the embedded runner runs (dialog-host.tsx), so host.embedded is there. */
 export function ResumeBody({ folder, onFolder, picked, onPick }: { folder: string | null; onFolder: (f: string) => void; picked: string | null; onPick: (id: string | null) => void }) {

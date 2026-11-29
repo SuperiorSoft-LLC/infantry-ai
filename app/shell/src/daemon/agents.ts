@@ -4,6 +4,7 @@
 // a card whose session did not change in a flush keeps the same object and does not re-render.
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { ago } from "@infantry/ui";
 import { holdOf, inProject, isRunning, withoutAssistant, type AgentProfile, type ProjectSummary, type SessionView, type TicketSummary } from "@infantry/client";
 import type { Agent, AgentStatus } from "@/mock/types";
 import { useDaemon } from "./daemon";
@@ -45,14 +46,6 @@ function statusLine(v: SessionView): string {
   // STUCK-RUNNING-1: at rest with tasks of the CLI's own still going reads idle, never Running.
   const bg = r.backgroundTasks?.length ?? 0;
   return bg && r.state === "IDLE" ? `idle · ${bg} background` : r.state.toLowerCase().replace(/_/g, " ");
-}
-
-export function ago(ms: number, now = Date.now()): string {
-  const s = Math.max(0, Math.round((now - ms) / 1000));
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.round(s / 60)}m`;
-  if (s < 86_400) return `${Math.round(s / 3600)}h`;
-  return `${Math.round(s / 86_400)}d`;
 }
 
 export function compact(n: number): string {

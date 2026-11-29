@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { BellOff, CheckCheck } from "lucide-react";
 import { heldKind, heldNotices, noticeBody, roleList, turnsSaved, type NoticeKind, type ScopeTarget } from "@infantry/client";
-import { Button, Chip, EmptyState, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, ToggleGroup, ToggleGroupItem } from "@infantry/ui";
+import { Button, Chip, EmptyState, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, ToggleGroup, ToggleGroupItem, ago } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
 import { useProjects } from "@/components/git/use-projects";
 import { useAttention } from "@/components/mail/use-mail";
@@ -22,11 +22,6 @@ const SCOPES: { id: Scope; label: string }[] = [
   { id: "project", label: "Project" },
   { id: "role", label: "Role" },
 ];
-
-const ago = (at: number): string => {
-  const m = Math.max(0, Math.round((Date.now() - at) / 60_000));
-  return m < 1 ? "now" : m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
-};
 
 function WakeRow({ k, write }: { k: NoticeKind; write: ((kind: string, wake: boolean) => void) | null }) {
   return (
