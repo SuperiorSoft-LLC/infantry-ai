@@ -563,51 +563,10 @@ pub fn ticket_rows(tickets: &[&Value], empty: &str) -> Vec<String> {
 
 // ---- parse-level checks of the raw ticket flags (Kotlin refuses them in parseArgs) ----
 
-pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-pub const CONTEXT_MIN: i64 = 10_000;
-pub const CONTEXT_MAX: i64 = 10_000_000;
+// CLI-SHARE-1 (refactor plan #33): the board's own validators, so the CLI refuses what the board refuses, with its text.
+pub use infantry_orchestrator_api::validate::{parse_context_limit, parse_effort, runner_problem};
 
-/// `EffortLevels.parse`: Ok(None) = cleared.
-pub fn parse_effort(raw: &str) -> Result<Option<String>, String> {
-    let t = raw.trim().to_lowercase();
-    if t.is_empty() || t == "off" || t == "none" || t == "default" {
-        return Ok(None);
-    }
-    if EFFORT_LEVELS.contains(&t.as_str()) {
-        Ok(Some(t))
-    } else {
-        Err(format!("unknown effort '{}': one of [{}] (or off)", take(&t, 40), EFFORT_LEVELS.join(", ")))
-    }
-}
 
-/// `ContextLimits.parse`: Ok(None) = cleared.
-pub fn parse_context_limit(raw: &str) -> Result<Option<i64>, String> {
-    let t = raw.trim().to_lowercase().replace(['_', ','], "");
-    if t.is_empty() || t == "0" || t == "off" || t == "none" {
-        return Ok(None);
-    }
-    let not = || format!("context limit '{}' is not a token count (e.g. 200000, 200k, 1m, or off)", take(raw, 20));
-    let (num, mult) = match t.chars().last() {
-        Some('k') => (&t[..t.len() - 1], 1_000.0),
-        Some('m') => (&t[..t.len() - 1], 1_000_000.0),
-        _ => (t.as_str(), 1.0),
-    };
-    let ok_shape = {
-        let mut it = num.splitn(2, '.');
-        let a = it.next().unwrap_or("");
-        let b = it.next();
-        !a.is_empty() && a.bytes().all(|c| c.is_ascii_digit()) && b.map_or(true, |b| !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit()))
-    };
-    if !ok_shape {
-        return Err(not());
-    }
-    let v = num.parse::<f64>().map_err(|_| not())? * mult;
-    let v = if v > i32::MAX as f64 { i32::MAX as i64 } else { v as i64 };
-    if !(CONTEXT_MIN..=CONTEXT_MAX).contains(&v) {
-        return Err(format!("context limit {v} is out of range: {CONTEXT_MIN}..{CONTEXT_MAX} tokens (e.g. 200000 or 200k)"));
-    }
-    Ok(Some(v))
-}
 
 /// `ContextLimits.label`.
 pub fn context_label(v: i64) -> String {
@@ -622,18 +581,6 @@ pub fn context_label(v: i64) -> String {
     }
 }
 
-/// `TicketRunner.problem` on a trimmed, lower-cased value (not `none`).
-pub fn runner_problem(v: &str) -> Option<String> {
-    let ok = !v.is_empty()
-        && v.len() <= 40
-        && v.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-');
-    if ok {
-        None
-    } else {
-        Some(format!("runner '{}' must be local, any or a runner name (letters, digits, . _ -, at most 40 characters)", take(v, 40)))
-    }
-}
 
 /// The `--mcp` entries as (server, purpose); Ok(None) = no `--mcp`; Ok(Some(empty)) = cleared.
 pub fn parse_mcp(vals: &[String]) -> Result<Option<Vec<(String, String)>>, String> {

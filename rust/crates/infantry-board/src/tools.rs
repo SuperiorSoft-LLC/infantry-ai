@@ -92,19 +92,9 @@ fn list(a: &Map<String, Value>, k: &str) -> Option<Vec<String>> {
     }
 }
 
-/// `200000`, `200k`, `1m`, `off` (= 0, which clears).
+/// `200000`, `200k`, `1m`, `off` (= 0, which clears): the shared validator (CLI-SHARE-1), 0 for a clear.
 pub fn parse_context_limit(raw: &str) -> Result<i32, String> {
-    let t = raw.trim().to_lowercase().replace(['_', ','], "");
-    if t.is_empty() || t == "off" || t == "none" {
-        return Ok(0);
-    }
-    let (num, mul) = match t.chars().last() {
-        Some('k') => (&t[..t.len() - 1], 1_000f64),
-        Some('m') => (&t[..t.len() - 1], 1_000_000f64),
-        _ => (t.as_str(), 1f64),
-    };
-    let n: f64 = num.parse().map_err(|_| format!("context limit '{raw}' is not a number (e.g. 200000, 200k, 1m, off)"))?;
-    Ok((n * mul).round() as i32)
+    infantry_orchestrator_api::validate::parse_context_limit(raw).map(|v| v.unwrap_or(0))
 }
 
 pub fn short(id: &str) -> String {

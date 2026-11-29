@@ -63,16 +63,15 @@ fn args_from(p: &Parsed, from: usize) -> Vec<String> {
 
 // ---- usage errors ----
 
-/// `roleUsageError`.
+/// `roleUsageError`, on the board's role pattern (CLI-SHARE-1). A blank `--role ""` is no error: it clears the role.
 pub fn role_usage_error(role: Option<&str>) -> Option<String> {
     let role = role?;
     let lower = role.trim().to_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
     let id = lower.strip_prefix("role:").unwrap_or(&lower);
-    let ok = !id.is_empty()
-        && id.len() <= 32
-        && id.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if ok {
+    if infantry_orchestrator_api::validate::role_pattern(id) {
         None
     } else {
         Some(format!(
@@ -291,11 +290,11 @@ fn ticket_get(ctx: &mut Ctx, id: &str) -> Result<Value, String> {
     decode_ticket(&answer.data)
 }
 
-/// `roleAgentId`.
+/// `roleAgentId`; a blank role is an empty agentId, which the board reads as a clear.
 pub fn role_agent_id(role: Option<&str>) -> Option<String> {
     role.map(|r| {
         let id = r.trim().to_lowercase();
-        if id.starts_with("role:") {
+        if id.is_empty() || id.starts_with("role:") {
             id
         } else {
             format!("role:{id}")
@@ -308,7 +307,7 @@ fn effort_value(p: &Parsed) -> Option<String> {
     p.val("effort").map(|e| parse_effort(e).ok().flatten().unwrap_or_default())
 }
 fn context_value(p: &Parsed) -> Option<i64> {
-    p.val("context-limit").map(|c| parse_context_limit(c).ok().flatten().unwrap_or(0))
+    p.val("context-limit").map(|c| parse_context_limit(c).ok().flatten().unwrap_or(0) as i64)
 }
 fn runner_value(p: &Parsed) -> Option<String> {
     p.val("runner").map(|r| r.trim().to_lowercase())
@@ -1785,6 +1784,9 @@ mod tests {
         );
         assert_eq!(usage_error(&parsed(&["ticket", "update", "abc"])).unwrap().split(':').next().unwrap(), "ticket update needs something to change");
         assert!(usage_error(&parsed(&["ticket", "update", "abc", "--role", "Backend Dev"])).unwrap().starts_with("--role 'Backend Dev' is not a role id"));
+        // CLI-SHARE-1: `--role ""` clears the role (an empty agentId), as the board takes it.
+        assert!(usage_error(&parsed(&["ticket", "update", "abc", "--role", ""])).is_none());
+        assert_eq!(role_agent_id(Some("")).as_deref(), Some(""));
         assert_eq!(usage_error(&parsed(&["ticket", "files"])).unwrap(), FILES_USAGE);
         assert_eq!(usage_error(&parsed(&["ticket", "comment", "abc", "done"])).unwrap(), COMMENT_USAGE);
     }

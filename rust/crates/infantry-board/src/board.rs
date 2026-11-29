@@ -21,14 +21,15 @@ use crate::env::{normalize_role, BoardEnv};
 use crate::epics::Epics;
 use crate::rules::{self, board_order, take, Snapshot};
 use crate::store::{self, TicketRow};
-use crate::views::{views, CONTEXT_LIMIT_MAX, CONTEXT_LIMIT_MIN};
+use crate::views::views;
 
 /// The wire frame types the board answers with and pushes.
 pub const TICKET: &str = "ticket";
 pub const TICKETS: &str = "tickets";
 
 /// Effort levels, lowest first (`EffortLevels.ALL`).
-pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+pub use infantry_orchestrator_api::validate::EFFORT_LEVELS;
+use infantry_orchestrator_api::validate::{context_limit_problem, parse_effort, role_pattern, runner_problem};
 
 /// One ticket as a `ticket` frame, every field present.
 pub fn ticket_envelope(t: &Ticket) -> Envelope {
@@ -404,12 +405,10 @@ impl Board {
         let context_limit = match req.context_limit {
             None => ex.and_then(|e| e.context_limit),
             Some(0) => None,
-            Some(v) if (CONTEXT_LIMIT_MIN..=CONTEXT_LIMIT_MAX).contains(&v) => Some(v),
-            Some(v) => {
-                return Err(refuse(format!(
-                    "context limit {v} is out of range: {CONTEXT_LIMIT_MIN}..{CONTEXT_LIMIT_MAX} tokens (e.g. 200000 or 200k)"
-                )))
-            }
+            Some(v) => match context_limit_problem(v as i64) {
+                Some(m) => return Err(refuse(m)),
+                None => Some(v),
+            },
         };
         let runner = match &req.runner {
             None => ex.and_then(|e| e.runner.clone()),
@@ -683,41 +682,6 @@ fn normalize_role_agent_id(a: &str) -> String {
     match a.strip_prefix("role:") {
         Some(r) => format!("role:{}", normalize_role(r)),
         None => a.to_string(),
-    }
-}
-
-/// `RoleIds.PATTERN`: `[a-z][a-z0-9-]{0,31}`.
-fn role_pattern(r: &str) -> bool {
-    let mut cs = r.chars();
-    matches!(cs.next(), Some('a'..='z'))
-        && r.len() <= 32
-        && cs.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
-/// `TicketRunner.problem`: `[A-Za-z0-9][A-Za-z0-9._-]{0,39}`.
-fn runner_problem(v: &str) -> Option<String> {
-    let mut cs = v.chars();
-    let ok = matches!(cs.next(), Some(c) if c.is_ascii_alphanumeric())
-        && v.chars().count() <= 40
-        && cs.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    (!ok).then(|| {
-        format!(
-            "runner '{}' must be local, any or a runner name (letters, digits, . _ -, at most 40 characters)",
-            take(v, 40)
-        )
-    })
-}
-
-/// `EffortLevels.parse`: blank / off / none / default clear it; a level in any case sets it.
-fn parse_effort(raw: &str) -> Result<Option<String>, String> {
-    let t = raw.trim().to_lowercase();
-    if t.is_empty() || t == "off" || t == "none" || t == "default" {
-        return Ok(None);
-    }
-    if EFFORT_LEVELS.contains(&t.as_str()) {
-        Ok(Some(t))
-    } else {
-        Err(format!("unknown effort '{}': one of [{}]", take(&t, 40), EFFORT_LEVELS.join(", ")))
     }
 }
 
