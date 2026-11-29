@@ -1631,6 +1631,7 @@ version = "0.8.16"
 dependencies = [
  "base64",
  "getrandom 0.2.17",
+ "infantry-core",
  "infantry-protocol",
  "infantry-runner",
  "infantry-runner-api",
@@ -1649,6 +1650,7 @@ dependencies = [
 name = "infantry-runner-local"
 version = "0.8.16"
 dependencies = [
+ "infantry-core",
  "infantry-proc",
  "infantry-runner",
  "infantry-runner-api",

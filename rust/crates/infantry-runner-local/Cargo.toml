@@ -7,6 +7,8 @@ description = "Infantry AI local runner: the Runner trait on this machine (pseud
 publish = false
 
 [dependencies]
+# LOG-ONE-1: runner lines go through ilog! (stderr, plus the file sink the binary installs).
+infantry-core = { path = "../infantry-core" }
 infantry-proc = { path = "../infantry-proc" }
 infantry-runner = { path = "../infantry-runner" }
 infantry-runner-api = { path = "../infantry-runner-api" }

@@ -17,6 +17,8 @@ name = "infantry-runner-agent"
 path = "src/bin/infantry-runner-agent.rs"
 
 [dependencies]
+# LOG-ONE-1: runner lines go through ilog! (stderr, plus the file sink the binary installs).
+infantry-core = { path = "../infantry-core" }
 infantry-protocol = { path = "../infantry-protocol" }
 infantry-runner-api = { path = "../infantry-runner-api" }
 # The vt100 screen the orchestrator keeps for a remote pty process, fed by its pushed output (no screen frames on the wire).

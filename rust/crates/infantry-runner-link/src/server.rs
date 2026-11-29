@@ -160,7 +160,7 @@ impl LinkServer {
             push_wait_cap: Duration::from_secs(20),
             push_frames_max: 500,
             clock: Box::new(now_ms),
-            log: Box::new(|l| eprintln!("{l}")),
+            log: Box::new(|l| infantry_core::ilog!(info, "{l}")),
         }
     }
 
