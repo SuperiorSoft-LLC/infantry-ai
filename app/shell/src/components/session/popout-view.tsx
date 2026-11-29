@@ -6,6 +6,8 @@ import { useEffect } from "react";
 import { ChatPanel } from "./chat-panel";
 import { useAgent } from "@/daemon/agents";
 import { ToastHost } from "@/components/layout/toast-host";
+import { DialogHost } from "@/components/dialogs/dialog-host";
+import { SessionDialogs } from "./session-actions";
 
 export function PopoutView({ sessionId }: { sessionId: string }) {
   const name = useAgent(sessionId)?.name;
@@ -16,6 +18,10 @@ export function PopoutView({ sessionId }: { sessionId: string }) {
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground" data-popout="session">
       <ChatPanel sessionId={sessionId} variant="full" windowId={`native-${sessionId}`} sessionRequired empty={{ title: "Session not found", hint: "It may have been removed, or the daemon is still connecting." }} />
       <ToastHost />
+      {/* POPOUT-DIALOGS-1: the same dialog hosts as the main window, so the composer's Switch agent, Max context, Remove,
+          Restart and New agent open here too. */}
+      <SessionDialogs />
+      <DialogHost />
     </div>
   );
 }
