@@ -491,15 +491,16 @@ impl WorkspaceProvider for DaemonWorkspaces {
     fn release(&self, req: &WorkspaceRelease) -> Result<Option<String>, String> {
         match self.repo_of(req.project_id.as_deref()) {
             Some(repo) => {
-                let removed = super::worktree_sweep::release_ticket_worktree(&self.projects, &repo, req);
-                // A test daemon the worker left running from this worktree stops with it: by pid, from its record.
+                // A test daemon the worker left running from this worktree stops with it: by pid, from its record. TEST-ISOLATE-1:
+                // stopped BEFORE the removal (found by a dry run), since a process whose cwd or files are in the folder makes
+                // `git worktree remove` fail with "Permission denied" on Windows; after a failed removal it was never stopped.
                 if !req.dry_run {
-                    if let Ok(Some(path)) = &removed {
+                    if let Ok(Some(path)) = super::worktree_sweep::release_ticket_worktree(&self.projects, &repo, &WorkspaceRelease { dry_run: true, ..req.clone() }) {
                         let owners = crate::health::owner_ports(crate::auth::env);
-                        crate::health::stop_daemons_under(&crate::health::daemon_registry_dir(), std::path::Path::new(path), std::process::id(), &owners);
+                        crate::health::stop_daemons_under(&crate::health::daemon_registry_dir(), std::path::Path::new(&path), std::process::id(), &owners);
                     }
                 }
-                removed
+                super::worktree_sweep::release_ticket_worktree(&self.projects, &repo, req)
             }
             None => Ok(None),
         }
