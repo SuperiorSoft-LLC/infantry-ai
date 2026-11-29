@@ -1,6 +1,7 @@
-Infantry AI 0.8.16 as a BattalionOS app.
+Infantry AI 0.8.17 as a BattalionOS app.
 
 What changed for you:
-- A collapsed board lane shrinks to a thin strip.
-- Checkout cards: a milestone on the board that sends a notification and rings a bell when reached.
-- Inline checkout title.
+- Avatars are consistent across chat, pop-out and board.
+- "Checkout" is renamed to "checkpoint".
+- Pop-out has parity with the main window.
+- Board and daemon fixes: close deadlock, faster CLI, worker cap, settings guard.
