@@ -87,7 +87,7 @@ function AttentionPill({ count, onClick }: { count: number; onClick: () => void 
       aria-label={`${count} need attention`}
       data-testid="narrow-attention"
       onClick={onClick}
-      className="flex h-8 min-w-8 shrink-0 items-center justify-center rounded-full border border-danger/70 px-2 text-xs font-semibold text-danger hover:bg-danger/10"
+      className="flex size-10 shrink-0 items-center justify-center rounded-full border border-danger/70 text-xs font-semibold text-danger hover:bg-danger/10"
     >
       {count}
     </button>
@@ -113,7 +113,7 @@ function HamburgerMenu({ ids, actions, badge, attention }: { ids: HeaderActionId
           type="button"
           aria-label={badge ? `Menu, ${attention} need attention` : "Menu"}
           data-testid="narrow-hamburger"
-          className="relative inline-flex size-9 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+          className="relative inline-flex size-10 shrink-0 items-center justify-center rounded-md hover:bg-accent"
         >
           <Menu className="size-5" />
           {badge && (
@@ -153,7 +153,7 @@ export function NarrowTitleBar({ headerActions, variant = HEADER_VARIANT }: { he
       data-tauri-drag-region
       data-testid="narrow-title-bar"
       data-variant={variant}
-      className="flex h-12 min-w-0 shrink-0 items-center gap-1 overflow-hidden border-b bg-background px-1.5 select-none"
+      className="flex h-14 min-w-0 shrink-0 items-center gap-1 overflow-hidden border-b bg-background px-1.5 select-none"
     >
       <IconButton label={ui.leftOpen ? "Hide agents" : "Show agents"} onClick={() => ui.toggle("leftOpen")}>
         <PanelLeft />
