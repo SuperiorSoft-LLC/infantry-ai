@@ -49,11 +49,12 @@ pub struct Tools {
     runs: OnceLock<Arc<crate::run::RunManager>>,
     agents: OnceLock<Arc<super::agent_tools::AgentTools>>,
     harness: OnceLock<Arc<super::harness_install::HarnessInstall>>,
+    sweep: OnceLock<Arc<super::worktree_sweep::WorktreeSweep>>,
 }
 
 impl Tools {
     pub fn new(daemon: Arc<Daemon>) -> Tools {
-        Tools { daemon, scripting: OnceLock::new(), plugins: OnceLock::new(), knowledge: OnceLock::new(), runs: OnceLock::new(), agents: OnceLock::new(), harness: OnceLock::new() }
+        Tools { daemon, scripting: OnceLock::new(), plugins: OnceLock::new(), knowledge: OnceLock::new(), runs: OnceLock::new(), agents: OnceLock::new(), harness: OnceLock::new(), sweep: OnceLock::new() }
     }
 
     pub fn set_scripting(&self, t: ScriptingTools) {
@@ -70,6 +71,10 @@ impl Tools {
 
     pub fn set_agents(&self, a: Arc<super::agent_tools::AgentTools>) {
         let _ = self.agents.set(a);
+    }
+
+    pub fn set_worktree_sweep(&self, s: Arc<super::worktree_sweep::WorktreeSweep>) {
+        let _ = self.sweep.set(s);
     }
 
     pub fn set_harness_install(&self, h: Arc<super::harness_install::HarnessInstall>) {
@@ -195,6 +200,9 @@ impl ScriptHost for Tools {
                 }
             }
         }
+        if self.sweep.get().is_some() && !out.iter().any(|o| o.name == WORKTREES_CLEANUP) {
+            out.push(worktrees_cleanup_tool());
+        }
         if let Some(h) = self.plugins() {
             for t in h.tools() {
                 if out.iter().any(|o| o.name == t.decl.name) {
@@ -242,6 +250,15 @@ impl ScriptHost for Tools {
         }
         if let Some(r) = self.harness.get().and_then(|h| harness_tool_call(h, name, args, inv.owner)) {
             return r;
+        }
+        if name == WORKTREES_CLEANUP {
+            if let Some(s) = self.sweep.get() {
+                let dry = !matches!(args.get("dryRun"), Some(Value::Bool(false)));
+                if !dry && !inv.owner {
+                    return ToolResult::err(format!("{WORKTREES_CLEANUP} refused: a real cleanup deletes folders and needs the owner credential; pass dryRun=true (the default) to see what it would free"));
+                }
+                return ToolResult::ok(s.cleanup_json(dry));
+            }
         }
         if let Some(h) = self.plugins() {
             if h.tool_owner(name).is_some() {
@@ -386,6 +403,18 @@ impl FrameUnit for ToolsUnit {
 }
 
 /// `infantry_harness_status` / `infantry_harness_install`: the setup wizard's report and install, for agents.
+/// WT-CLEAN-1: the one-shot worktree cleanup (the `worktrees cleanup` frame, the Settings button).
+const WORKTREES_CLEANUP: &str = "infantry_worktrees_cleanup";
+
+fn worktrees_cleanup_tool() -> ToolInfo {
+    ToolInfo {
+        name: WORKTREES_CLEANUP.into(),
+        description: "Clean up worktrees now with the worktrees.* rules: a done ticket's, a removed ticket's or an ended session's worktree is removed when safe (clean, no untracked files, branch merged into its epic/project base, or pushed with worktrees.removeWhenPushed), else its build output is deleted. Never a live session's, an open ticket's, or a path outside <repo>/.worktrees. dryRun (default true) only reports; a real run (dryRun=false) is owner only. Answers bytes freed and every skipped worktree with why.".into(),
+        input_schema: json!({"type": "object", "properties": {"dryRun": {"type": "boolean", "description": "Default true: report only."}}, "additionalProperties": false}),
+        read_only: false,
+    }
+}
+
 fn harness_tool_catalog() -> Vec<ToolInfo> {
     vec![
         ToolInfo {

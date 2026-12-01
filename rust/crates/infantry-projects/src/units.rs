@@ -308,13 +308,15 @@ pub struct WorktreesUnit {
     /// Answers `worktrees` with data `stale`: the read-only report of every ticket worktree, as a JSON array.
     /// The host sets it (it knows the board and the sessions); this crate does not.
     pub stale: Mutex<Option<Arc<dyn Fn() -> String + Send + Sync>>>,
+    /// Answers `worktrees` with data `cleanup` (or `cleanup dry`): the one-shot cleanup's report as JSON (WT-CLEAN-1).
+    pub cleanup: Mutex<Option<Arc<dyn Fn(bool) -> String + Send + Sync>>>,
 }
 
 const WORKTREE_FRAMES: &[&str] = &[f::WORKTREES, f::WORKTREE_REMOVE, f::REPO];
 
 impl WorktreesUnit {
     pub fn new(manager: Arc<WorktreeManager>, repo: Option<PathBuf>) -> Self {
-        WorktreesUnit { manager, repo: Mutex::new(repo), stale: Mutex::new(None) }
+        WorktreesUnit { manager, repo: Mutex::new(repo), stale: Mutex::new(None), cleanup: Mutex::new(None) }
     }
 
     pub fn repo(&self) -> Option<PathBuf> {
@@ -349,6 +351,13 @@ impl FrameUnit for WorktreesUnit {
                     let Some(report) = report else { return Err(Refusal::new(t, "no worktree report on this host")) };
                     // Answered as `worktree` (the hello pushes an unsolicited `worktrees`, which a waiting client would take for it).
                     let mut e = Envelope::new(f::WORKTREE, report());
+                    e.request_id = env.request_id.clone();
+                    return Ok(vec![e]);
+                }
+                if sid == "cleanup" || sid == "cleanup dry" {
+                    let run = self.cleanup.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let Some(run) = run else { return Err(Refusal::new(t, "no worktree cleanup on this host")) };
+                    let mut e = Envelope::new(f::WORKTREE, run(sid == "cleanup dry"));
                     e.request_id = env.request_id.clone();
                     return Ok(vec![e]);
                 }

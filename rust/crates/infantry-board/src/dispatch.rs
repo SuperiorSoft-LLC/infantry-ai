@@ -1368,7 +1368,8 @@ impl Dispatcher {
         let release = row.branch.clone().or_else(|| row.worktree_branch.clone()).filter(|_| !req.keep_worktree).map(|branch| WorkspaceRelease {
             project_id: row.project_id.clone(),
             branch,
-            base: None,
+            // WT-CLEAN-1: the epic's base when it has one (the project base alone made merged tickets look unmerged).
+            base: row.epic_id.as_deref().and_then(|e| self.board.epic_base_branch(e)),
             dry_run: true,
         });
         if let Some(r) = &release {
