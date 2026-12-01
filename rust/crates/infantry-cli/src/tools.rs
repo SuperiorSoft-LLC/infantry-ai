@@ -324,6 +324,9 @@ impl Tools {
         if name == crate::personalapp::MCP_NAME {
             return app_install_personal(&self.cwd, &arguments);
         }
+        if name == crate::appaction::MCP_NAME {
+            return app_action(&arguments);
+        }
         let mut stream = match self.connect() {
             Ok(s) => {
                 opened(s.abort_handle());
@@ -561,6 +564,33 @@ fn app_install_personal(cwd: &Path, a: &Map<String, Value>) -> ToolResult {
     let v = crate::personalapp::answer(&home, &rid, std::time::Duration::from_secs_f64(wait.unwrap_or(10.0)), wait.is_none());
     let bad = matches!(v.get("state").and_then(Value::as_str), Some("refused" | "failed"));
     ToolResult { text: crate::personalapp::summary(&v), is_error: bad }
+}
+
+/// CAL-AGENT-1: `infantry_app_action`, served by the bridge itself: an action request into the OS inbox, then its answer.
+fn app_action(a: &Map<String, Value>) -> ToolResult {
+    let env = |k: &str| std::env::var(k).ok();
+    let home = match crate::localrepo::os_home(None, &env) {
+        Ok(h) => h,
+        Err(e) => return ToolResult::error(e),
+    };
+    let wait = a.get("waitSec").and_then(Value::as_f64).filter(|w| *w >= 0.0).unwrap_or(30.0);
+    let rid = match content_or_null(a.get("requestId")) {
+        Some(r) if crate::personalapp::valid_rid(&r) => r,
+        Some(_) => return ToolResult::error("requestId is not a request id"),
+        None => {
+            let (Some(app), Some(action)) = (content_or_null(a.get("app")), content_or_null(a.get("action"))) else {
+                return ToolResult::error("app and action (or requestId) are required");
+            };
+            let agent = content_or_null(a.get("agent")).or_else(|| env("INFANTRY_ROLE").filter(|r| !r.trim().is_empty())).unwrap_or_else(|| "an agent".into());
+            match crate::appaction::request(&home, &app, &action, a.get("args").filter(|v| !v.is_null()), &agent) {
+                Ok(r) => r,
+                Err(e) => return ToolResult::error(e),
+            }
+        }
+    };
+    let v = crate::personalapp::answer(&home, &rid, std::time::Duration::from_secs_f64(wait), false);
+    let bad = matches!(v.get("state").and_then(Value::as_str), Some("refused" | "failed"));
+    ToolResult { text: crate::appaction::summary(&v), is_error: bad }
 }
 
 #[cfg(test)]
