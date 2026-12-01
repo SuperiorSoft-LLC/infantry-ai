@@ -2,18 +2,19 @@
 // Copyright (c) SuperiorSoft LLC
 // Session actions (RUST-SESS-2): interrupt (the store's existing `interrupt`), restart (`session_restart`; a mid-turn
 // refusal offers a forced retry), switch provider/model (`session_swap`, providers from the launcher's harness list)
-// and remove. Session stats live in the one Stats modal (top-right button). The composer toolbar opens these dialogs; every dialog is
+// and its mode (PLAN-MODE-1: `session_mode`, Normal | Plan), and remove. Session stats live in the one Stats modal (top-right button). The composer toolbar opens these dialogs; every dialog is
 // the one modal.
 import { useEffect, useState } from "react";
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
-import { chatKey, createSessionActions, dropChatDraft, formatContextLimit, isMidTurnRefusal, parseContextLimit, type SessionActions } from "@infantry/client";
+import { chatKey, createSessionActions, dropChatDraft, formatContextLimit, isMidTurnRefusal, parseContextLimit, type SessionActions, type SessionMode } from "@infantry/client";
 import { AppDialog, Button, Input, ConfirmDialog, RefusalBanner } from "@infantry/ui";
 import { daemonStore, useDaemon } from "@/daemon/daemon";
 import { useAgent } from "@/daemon/agents";
 import { useLauncher } from "@/components/dialogs/new-agent-dialog";
 import { ContextLimitField } from "@/components/dialogs/context-limit-field";
 import { ExecutorPicker, type ExecutorValue } from "@/components/dialogs/executor-picker";
+import { ModePicker } from "@/components/dialogs/mode-picker";
 
 type Modal = "restart" | "swap" | "limit" | "delete";
 
@@ -174,6 +175,10 @@ function SwapDialog({ sessionId, onClose }: { sessionId: string; onClose: () => 
   const record = useDaemon((s) => s.sessions[sessionId]?.record);
   const [pick, setPick] = useState<ExecutorValue>({ harness: record?.provider ?? null, group: null, model: null, effort: null });
   const [name, setName] = useState(record?.displayName ?? "");
+  const startMode: SessionMode = record?.planMode ? "plan" : "normal";
+  const [mode, setMode] = useState<SessionMode>(startMode);
+  // PLAN-MODE-1: a mode-only change does not swap (no process restart, and an agent's session can change mode too).
+  const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState<string | null>(null);
 
@@ -184,8 +189,12 @@ function SwapDialog({ sessionId, onClose }: { sessionId: string; onClose: () => 
   const submit = (): void => {
     setBusy(true);
     setWhy(null);
-    sessionActions()
-      .swap({ sessionId, provider: pick.harness ?? "", model: pick.model ?? undefined, effort: pick.effort ?? undefined, displayName: name })
+    const modeChanged = mode !== startMode;
+    const swap = touched || !modeChanged
+      ? sessionActions().swap({ sessionId, provider: pick.harness ?? "", model: pick.model ?? undefined, effort: pick.effort ?? undefined, displayName: name })
+      : Promise.resolve(null);
+    swap
+      .then(() => (modeChanged ? sessionActions().setMode(sessionId, mode) : null))
       .then(onClose, (e) => setWhy(String(e)))
       .finally(() => setBusy(false));
   };
@@ -194,7 +203,7 @@ function SwapDialog({ sessionId, onClose }: { sessionId: string; onClose: () => 
       open
       onOpenChange={(o) => !o && onClose()}
       title="Switch provider or model"
-      description={record ? `Now: ${record.provider}${record.model ? ` · ${record.model}` : ""}` : undefined}
+      description={record ? `Now: ${record.provider}${record.model ? ` · ${record.model}` : ""}${record.planMode ? " · Plan mode" : ""}` : undefined}
       footer={
         <div className="flex gap-2">
           <Button variant="ghost" size="sm" onClick={onClose}>
@@ -209,10 +218,14 @@ function SwapDialog({ sessionId, onClose }: { sessionId: string; onClose: () => 
       <div className="space-y-3">
         <label htmlFor="swap-name" className="block space-y-1 text-xs">
           <span className="text-muted-foreground">Display name</span>
-          <Input id="swap-name" value={name} maxLength={80} placeholder={record?.role ?? "role name"} onChange={(e) => setName(e.target.value)} />
+          <Input id="swap-name" value={name} maxLength={80} placeholder={record?.role ?? "role name"} onChange={(e) => (setName(e.target.value), setTouched(true))} />
           <span className="block text-muted-foreground">Only how this session shows; the role, its mail and permissions stay. Blank = the role name.</span>
         </label>
-        <ExecutorPicker idPrefix="swap" value={pick} harnesses={harnesses} catalog={catalog} onChange={setPick} />
+        <ExecutorPicker idPrefix="swap" value={pick} harnesses={harnesses} catalog={catalog} onChange={(v) => (setPick(v), setTouched(true))} />
+        <div className="space-y-1">
+          <span className="text-xs text-muted-foreground">Mode</span>
+          <ModePicker idPrefix="swap" value={mode} onChange={setMode} />
+        </div>
         <Refusal text={why} />
       </div>
     </AppDialog>

@@ -129,7 +129,7 @@ impl Harness for OpenCodeHarness {
             resume: true,
             usage: true,
             model_selection: true,
-            approval_modes: vec![ApprovalMode::Deny, ApprovalMode::Ask, ApprovalMode::AllowEdits, ApprovalMode::AllowAll],
+            approval_modes: vec![ApprovalMode::Deny, ApprovalMode::Ask, ApprovalMode::AllowEdits, ApprovalMode::AllowAll, ApprovalMode::Plan],
         }
     }
 

@@ -65,6 +65,21 @@ export interface ContextLimitChanged {
   effect: string;
 }
 
+/** PLAN-MODE-1: a session's mode. `plan` = read and answer only; mutating calls are refused until the owner approves. */
+export type SessionMode = "normal" | "plan";
+
+/** PLAN-MODE-1: the text the one-click approve sends once the session is back in normal mode. */
+export const APPROVE_PLAN_TEXT = "go ahead with the plan";
+
+export interface ModeChanged {
+  sessionId: string;
+  mode: SessionMode;
+  planMode: boolean;
+  changed: boolean;
+  /** When it takes effect, as the daemon answers it. */
+  effect: string;
+}
+
 export interface SwapRequest {
   sessionId: string;
   provider: string;
@@ -80,6 +95,8 @@ export interface SessionActions {
   /** Changes the session's context limit (tokens, 0 = off; null = back to the settings default). */
   setContextLimit(sessionId: string, limit: number | null): Promise<ContextLimitChanged>;
   stats(sessionId: string): Promise<SessionStats>;
+  /** PLAN-MODE-1: switches the session between plan and normal mode (`session_mode`, owner only). */
+  setMode(sessionId: string, mode: SessionMode): Promise<ModeChanged>;
   dispose(): void;
 }
 
@@ -159,6 +176,12 @@ export function createSessionActions(link: FrameLink, timeoutMs = 30_000): Sessi
       const s = json<SessionStats>(e.data);
       if (!s) throw "session_stats: unreadable answer";
       return s;
+    },
+    async setMode(sessionId, mode) {
+      const e = await request("session_mode", sessionId, { sessionId, mode }, ["session_mode"]);
+      const r = json<ModeChanged>(e.data);
+      if (!r) throw "session_mode: unreadable answer";
+      return r;
     },
     dispose() {
       off();

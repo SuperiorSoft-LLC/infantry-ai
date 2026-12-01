@@ -118,6 +118,8 @@ fn every_mode_but_allow_all_keeps_the_permission_hook_and_allow_all_alone_bypass
         (ApprovalMode::Ask, "default"),
         (ApprovalMode::AllowEdits, "acceptEdits"),
         (ApprovalMode::AllowAll, "bypassPermissions"),
+        // PLAN-MODE-1: claude's own plan mode; the permission hook still answers (and refuses) whatever it would ask.
+        (ApprovalMode::Plan, "plan"),
     ] {
         let plan = harness().launch(&approval(mode)).unwrap();
         let s = settings(&plan);

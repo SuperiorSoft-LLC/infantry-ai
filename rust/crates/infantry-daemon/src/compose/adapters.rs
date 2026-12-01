@@ -561,6 +561,7 @@ impl SessionLauncher for DaemonLauncher {
             spawner: None,
             worktree: r.workspace.as_ref().map(|w| (w.branch.clone(), w.base.clone(), r.folder.clone().unwrap_or_default())),
             runner_cwd: None,
+            mode: None,
         };
         let mut opts = opts;
         let remote = infantry_runner_source::remote::is_remote(Some(&r.runner));

@@ -281,6 +281,13 @@ async fn answer(daemon: &Arc<Daemon>, env: Envelope, conn: &mut Conn, owner: boo
             return vec![serde_json::to_string(&e).unwrap_or_default()];
         }
     }
+    // PLAN-MODE-1: only the owner switches a session's plan mode; an agent can never lift its own (or another's).
+    if !owner && env.r#type == infantry_protocol::frames::SESSION_MODE {
+        let mut e = Envelope::new(crate::wire::ERROR, "session_mode refused: only the owner switches plan mode".to_string());
+        e.request_id = env.request_id.clone();
+        e.session_id = env.session_id.clone();
+        return vec![serde_json::to_string(&e).unwrap_or_default()];
+    }
     // GUARD-SCOPE-1: an agent's raw connection (`infantry kill`, `session rm`, `restart`, a bare `new`) gets the same
     // spawn-depth, kill and project scope as its MCP tools (compose::scope::authorize).
     if let Some(me) = agent.filter(|_| !owner) {

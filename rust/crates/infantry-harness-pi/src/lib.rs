@@ -88,6 +88,8 @@ pub fn approval_value(mode: ApprovalMode) -> &'static str {
         ApprovalMode::Ask => "ASK",
         ApprovalMode::AllowEdits => "ALLOW_EDITS",
         ApprovalMode::AllowAll => "ALLOW_ALL",
+        // PLAN-MODE-1: pi has no plan mode; its deny approval is the native hold (the daemon gate refuses the rest).
+        ApprovalMode::Plan => "DENY",
     }
 }
 
@@ -232,7 +234,7 @@ impl Harness for PiHarness {
             resume: true,
             usage: true,
             model_selection: true,
-            approval_modes: vec![ApprovalMode::Deny, ApprovalMode::Ask, ApprovalMode::AllowEdits, ApprovalMode::AllowAll],
+            approval_modes: vec![ApprovalMode::Deny, ApprovalMode::Ask, ApprovalMode::AllowEdits, ApprovalMode::AllowAll, ApprovalMode::Plan],
         }
     }
 
@@ -336,5 +338,16 @@ mod tests {
         let note = PiHarness::default().usage_note().expect("pi has no plan-limit reader, so it says why");
         assert!(note.contains("no plan of its own") && note.contains("count in Stats"), "{note}");
         assert!(!note.contains('\n'), "one paragraph for a card: {note}");
+    }
+}
+
+#[cfg(test)]
+mod plan_mode {
+    use super::*;
+
+    /// PLAN-MODE-1: pi has no plan mode; plan mode hands it the deny approval (the daemon gate refuses the rest).
+    #[test]
+    fn plan_mode_hands_pi_the_deny_approval() {
+        assert_eq!(approval_value(ApprovalMode::Plan), "DENY");
     }
 }

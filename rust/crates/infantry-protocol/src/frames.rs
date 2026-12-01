@@ -171,6 +171,8 @@ pub const AGENT_SWAP: &str = "agent_swap";
 pub const AGENT_SWAPPED: &str = "agent_swapped";
 pub const SESSION_SWAP: &str = "session_swap";
 pub const SESSION_SWAPPED: &str = "session_swapped";
+/// PLAN-MODE-1: `{sessionId, mode: "plan"|"normal"}` (owner only) -> `session_mode` `{sessionId, mode, planMode, changed, effect}`; the record is pushed.
+pub const SESSION_MODE: &str = "session_mode";
 pub const AGENT_ROSTER: &str = "agent_roster";
 pub const ROSTER: &str = "roster";
 pub const SESSION_STATS_GET: &str = "session_stats_get";
@@ -500,6 +502,7 @@ pub const ALL: &[&str] = &[
     AGENT_SWAPPED,
     SESSION_SWAP,
     SESSION_SWAPPED,
+    SESSION_MODE,
     AGENT_ROSTER,
     ROSTER,
     SESSION_STATS_GET,

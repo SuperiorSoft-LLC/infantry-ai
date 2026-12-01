@@ -41,7 +41,12 @@ runnerProc: string | null, keptProcess: KeptProcess | null, backgroundWork: Back
  * OWNER-SESSION-GUARD-1: the owner's own session. No agent or script may remove, kill, restart, prompt or act on it
  * (reading it and mail to it stay open). The Assistant (`global`) always counts as owner-owned: see [`SessionRecord::owner_owned`].
  */
-ownerOwned: boolean, progress: SessionProgress | null, waiting: SessionWaiting | null, mcp: string | null, mcpChangedAt: bigint | null, mcpServers: Array<McpServerStatusView>, queued: Array<QueuedTurn>, 
+ownerOwned: boolean, 
+/**
+ * PLAN-MODE-1: the session is in plan mode: it reads and answers only, and every mutating tool call is refused until the
+ * owner switches it back (`session_mode`). Absent = normal.
+ */
+planMode: boolean, progress: SessionProgress | null, waiting: SessionWaiting | null, mcp: string | null, mcpChangedAt: bigint | null, mcpServers: Array<McpServerStatusView>, queued: Array<QueuedTurn>, 
 /**
  * RUST-MIGRATE-1 (additive, Rust daemon only): the other app that is running this session right now (a session
  * migrated from the Kotlin app that is live there). Computed per listing, never stored; a turn is refused while set.

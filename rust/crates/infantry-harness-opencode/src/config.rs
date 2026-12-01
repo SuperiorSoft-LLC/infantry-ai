@@ -147,7 +147,7 @@ pub fn is_edit(permission: &str) -> bool {
 /// Whether [mode] lets a call needing [permission] run without asking.
 pub fn allows(mode: ApprovalMode, permission: &str) -> bool {
     match mode {
-        ApprovalMode::Deny | ApprovalMode::Ask => false,
+        ApprovalMode::Deny | ApprovalMode::Ask | ApprovalMode::Plan => false,
         ApprovalMode::AllowEdits => is_edit(permission),
         ApprovalMode::AllowAll => true,
     }

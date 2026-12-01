@@ -261,7 +261,8 @@ impl Worker {
         base.effort = self.req.effort.clone();
         base.context_limit = self.req.context_limit;
         // With no prompter nobody can answer an ask: such a session runs as it always did (allow all).
-        base.approval = if self.req.prompter.is_some() { self.req.approval } else { ApprovalMode::AllowAll };
+        // PLAN-MODE-1: plan mode is never widened, prompter or not.
+        base.approval = if self.req.prompter.is_some() || self.req.approval == ApprovalMode::Plan { self.req.approval } else { ApprovalMode::AllowAll };
         base.resume = resume;
         base.env_remove = ENV_REMOVE.map(String::from).to_vec();
         base.env = self.req.env.clone();

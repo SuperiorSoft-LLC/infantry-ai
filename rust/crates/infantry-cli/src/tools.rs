@@ -318,6 +318,12 @@ impl Tools {
 
     /// [call], handing `opened` a clone of the call's socket once it is open so another thread can cut the call short.
     pub fn call_with(&mut self, name: &str, arguments: Map<String, Value>, opened: &dyn Fn(Option<std::net::TcpStream>)) -> ToolResult {
+        // PLAN-MODE-1: the two tools the bridge serves itself change something, so they ask the daemon about plan mode first.
+        if name == crate::localrepo::MCP_NAME || name == crate::personalapp::MCP_NAME {
+            if let Some(refused) = self.plan_refusal(name) {
+                return refused;
+            }
+        }
         if name == crate::localrepo::MCP_NAME {
             return app_publish(&self.cwd, &arguments);
         }
@@ -335,6 +341,18 @@ impl Tools {
         let result = if name == WATCH_FILE { Ok(self.watch_file(&arguments)) } else { self.plugin_call(&mut stream, name, arguments) };
         stream.close();
         result.unwrap_or_else(|e| ToolResult::error(format!("{name} failed: {}", e.message())))
+    }
+
+    /// PLAN-MODE-1: the refusal for a local tool when this bridge's session is in plan mode (read from the daemon's
+    /// `sessions`). No session or no daemon answer = not refused, as these tools ran before.
+    fn plan_refusal(&mut self, name: &str) -> Option<ToolResult> {
+        let sid = (self.getenv)("INFANTRY_SESSION_ID").map(|s| s.trim().to_string()).filter(|s| !s.is_empty())?;
+        let mut stream = self.connect().ok()?;
+        let answer = stream.request("sessions", "", "sessions", "sessions", true, 10_000);
+        stream.close();
+        let list: Value = serde_json::from_str(&answer.ok()?.data).ok()?;
+        let plan = list.as_array()?.iter().any(|r| r["id"].as_str() == Some(sid.as_str()) && r["planMode"].as_bool() == Some(true));
+        plan.then(|| ToolResult::error(format!("{name} refused: plan mode: ask the owner to approve")))
     }
 
     /// `McpPluginTools.call`: the bridge's own `detail` / `maxChars` arguments, then the relay.

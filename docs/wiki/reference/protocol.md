@@ -32,7 +32,7 @@ pub struct Envelope {
 The full history of every frame and field, with the version that added it, is the wire contract text
 `rust/crates/infantry-protocol/CONTRACT.md` in the repository. The protocol crate's test `contract_md_and_constants_agree` keeps it complete.
 
-## Core frames (310)
+## Core frames (311)
 
 From `rust/crates/infantry-protocol/src/frames.rs`. *Contract sections* counts the sections of CONTRACT.md that
 name the frame and gives the newest one.
@@ -43,7 +43,7 @@ name the frame and gives the newest one.
 | `stdout` | `STDOUT` |  |  | 7: F2 replay |
 | `stderr` | `STDERR` |  |  | 7: What changed in 1.78.0 |
 | `exit` | `EXIT` |  |  | 5: What changed in 1.72.0 |
-| `error` | `ERROR` |  |  | 78: MCP-REGISTRY-1 |
+| `error` | `ERROR` |  |  | 79: PLAN-MODE-1 |
 | `session` | `SESSION` |  |  | 22: CHAT-QUEUE-1 |
 | `sessions` | `SESSIONS` |  |  | 11: What changed in 1.136.0 |
 | `kill` | `KILL` |  |  | 3: What changed in 1.32.1 |
@@ -69,7 +69,7 @@ name the frame and gives the newest one.
 | `run_resize` | `RUN_RESIZE` |  |  | 2: What changed in 1.136.0 |
 | `run_input` | `RUN_INPUT` |  |  | 3: What changed in 1.136.0 |
 | `resume` | `RESUME` |  |  | 3: CHAT-QUEUE-1 |
-| `new` | `NEW` |  |  | 21: EFFORT-1 |
+| `new` | `NEW` |  |  | 22: PLAN-MODE-1 |
 | `session_delete` | `SESSION_DELETE` |  |  | 3: What changed in 1.118.0 |
 | `session_project` | `SESSION_PROJECT` |  |  | 2: What changed in 1.61.0 |
 | `session_restart` | `SESSION_RESTART` |  |  | 2: What changed in 1.114.0 |
@@ -192,12 +192,13 @@ name the frame and gives the newest one.
 | `agent_save` | `AGENT_SAVE` |  |  | 11: What changed in role-first |
 | `agent_list` | `AGENT_LIST` |  |  | 5: What changed in 1.37.0 |
 | `agent_delete` | `AGENT_DELETE` |  |  | 4: What changed in 1.19.0 |
-| `agent` | `AGENT` |  |  | 10: MCP-REGISTRY-1 |
+| `agent` | `AGENT` |  |  | 11: PLAN-MODE-1 |
 | `agents` | `AGENTS` |  |  | 8: What changed in role-first |
 | `agent_swap` | `AGENT_SWAP` |  |  | 7: What changed in role-first |
 | `agent_swapped` | `AGENT_SWAPPED` |  |  | 3: What changed in role-first |
 | `session_swap` | `SESSION_SWAP` |  |  | 7: What changed in role-first |
 | `session_swapped` | `SESSION_SWAPPED` |  |  | 2: What changed in 1.84.0 |
+| `session_mode` | `SESSION_MODE` |  | PLAN-MODE-1: `{sessionId, mode: "plan"\|"normal"}` (owner only) -> `session_mode` `{sessionId, mode, planMode, changed, effect}`; the record is pushed. | 1: PLAN-MODE-1 |
 | `agent_roster` | `AGENT_ROSTER` |  |  | 2: What changed in 1.31.0 — the contract bump for the ROSTER / MAIL / AGENT-CLI / CLI-T series: tickets file under an epic, and `agent_roster` lists a project's agents |
 | `roster` | `ROSTER` |  |  | 2: What changed in 1.31.0 — the contract bump for the ROSTER / MAIL / AGENT-CLI / CLI-T series: tickets file under an epic, and `agent_roster` lists a project's agents |
 | `session_stats_get` | `SESSION_STATS_GET` |  |  | 1: What changed in 1.92.0 |
