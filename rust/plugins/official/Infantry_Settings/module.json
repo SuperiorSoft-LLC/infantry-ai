@@ -41,6 +41,14 @@
         "fields": [
           { "key": "limits.models.allowed", "type": "text", "label": "Allowed models", "default": "", "order": 1, "scope": "daemon", "description": "Comma-separated model ids; * matches any run of characters (e.g. *-free). Empty = every model. A start on another model is refused." },
           { "key": "limits.roles.allowed", "type": "text", "label": "Allowed roles", "default": "", "order": 2, "scope": "daemon", "description": "Comma-separated role ids; * matches any run of characters. Empty = every role. A start of another role is refused." }
+        ] },
+      { "node": "infantry.worktrees", "tab": "Worktrees", "group": "Worktree cleanup", "order": 10, "title": "Worktree cleanup",
+        "applies": "Applies to: worktrees under <repo>/.worktrees whose ticket is done or removed, or whose plain session ended. A live session's worktree is never touched.",
+        "keywords": ["worktree", "worktrees", "disk", "space", "cleanup", "clean", "delete", "remove", "build", "target", "node_modules", "session"],
+        "fields": [
+          { "key": "worktrees.removeAfterMerge", "type": "checkbox", "label": "Remove a worktree when its work is safe", "default": true, "order": 1, "scope": "daemon", "description": "Remove the worktree (git worktree remove; the branch is kept) once it is clean and its branch is merged into its epic's or project's base." },
+          { "key": "worktrees.removeBuildDirs", "type": "checkbox", "label": "Delete build output of finished worktrees", "default": true, "order": 2, "scope": "daemon", "description": "Delete rebuildable output (target, node_modules, dist) from a finished worktree that is kept. The code and branch stay." },
+          { "key": "worktrees.removeWhenPushed", "type": "checkbox", "label": "Pushed counts as safe", "default": false, "order": 3, "scope": "daemon", "description": "Also remove a clean worktree whose branch is not merged when every commit on it is pushed to a remote. Off by default." }
         ] }
     ],
     "tools": [

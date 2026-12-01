@@ -896,7 +896,10 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     {
         let s = sweep.clone();
         *worktrees_unit.stale.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(move || s.report_json()));
+        let c = sweep.clone();
+        *worktrees_unit.cleanup.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(move |dry| c.cleanup_json(dry)));
     }
+    tools.set_worktree_sweep(sweep.clone());
     if mode.has_board() {
         sweep.clone().spawn();
     }

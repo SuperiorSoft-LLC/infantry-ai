@@ -14,6 +14,7 @@ import { useUi } from "@/state/ui-state";
 import { usePluginSettingsDialog } from "@/components/plugins/plugin-settings-dialog";
 import { ConfigCard } from "./config-card";
 import { NotificationsCard } from "./notifications-card";
+import { WORKTREES_TAB, WorktreeCleanupCard } from "./worktree-cleanup-card";
 import { settingsStore, useSettings } from "./use-settings";
 
 /** RUST-UI-11: a plugin's settings live in its cog on the Plugins tab; this maps each such node to its plugin. */
@@ -87,6 +88,7 @@ export function DeclaredSettings({ tab, query }: { tab: string | null; query: st
       ))}
       {shown.length === 0 && (pointers.length > 0 || cards.length > 0) ? null : shown.length === 0 ? <EmptyState icon={<Search className="size-5" />} title={empty} /> : shown.map((g) => <ConfigCard key={`${g.node}/${g.group}`} group={g} />)}
       {tab === NOTIFICATIONS_TAB && !query.trim() && <NotificationsCard />}
+      {tab === WORKTREES_TAB && !query.trim() && <WorktreeCleanupCard />}
       <PluginSlot fills={cards} frame="card" />
     </div>
   );

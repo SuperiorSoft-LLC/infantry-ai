@@ -30,6 +30,7 @@ export * from "./stores/assistant";
 export * from "./stores/stats";
 export * from "./stores/plugins";
 export * from "./stores/health";
+export * from "./stores/worktrees";
 export * from "./stores/bootstrap";
 export * from "./stores/ui-plugins";
 export * from "./stores/query";
