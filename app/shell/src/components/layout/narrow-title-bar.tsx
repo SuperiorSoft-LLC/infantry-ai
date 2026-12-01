@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 // MOBILE-HDR-1: the title bar below the left-panel breakpoint (phone, small tablet, a narrow window).
-// Left-panel button, the emblem (no wordmark), the project as an icon, then the plan's bar actions and a hamburger that
-// lists the rest with labels. Variant C moves the main actions to a bottom action bar (NarrowActionBar).
+// Left-panel button, the emblem (no wordmark), the project as an icon, the right-panel button, and a hamburger that
+// lists every other action with its label; the attention count is a badge on the hamburger (owner's pick, layout A).
 import type { ReactNode } from "react";
 import { BarChart3, Bell, Layers, LifeBuoy, Menu, Moon, PanelLeft, PanelRight, Plus, QrCode, Settings, Sun, Wand2, Wrench, type LucideIcon } from "lucide-react";
 import { attentionCount, chipQuestionSession, hostLabel } from "@infantry/client";
@@ -23,10 +23,7 @@ import { BrandEmblem } from "./brand";
 import { ProjectPicker } from "./project-picker";
 import { WindowControls } from "./window-controls";
 import { OsDesktopButton } from "./os-desktop";
-import { devHeaderVariant, narrowHeaderPlan, type HeaderActionId, type HeaderVariant } from "./narrow-header";
-
-/** TEMPORARY (dev switch): read once per load; `?hdr=B` then reload to switch. */
-export const HEADER_VARIANT: HeaderVariant = devHeaderVariant();
+import { narrowHeaderPlan, type HeaderActionId } from "./narrow-header";
 
 interface HeaderAction {
   label: string;
@@ -67,7 +64,6 @@ function useHeaderActions(): { actions: Record<HeaderActionId, HeaderAction>; at
         if (!ui.rightOpen) ui.toggle("rightOpen");
       },
     },
-    "side-panel": { label: ui.rightOpen ? "Hide side panel" : "Show side panel", icon: PanelRight, run: () => ui.toggle("rightOpen") },
     theme: { label: ui.theme === "dark" ? "Light theme" : "Dark theme", icon: ui.theme === "dark" ? Sun : Moon, run: ui.toggleTheme },
     board: { label: "Board", icon: Layers, run: () => ui.set("dialog", "board") },
     stats: { label: "Stats", icon: BarChart3, run: () => ui.set("dialog", "stats") },
@@ -78,30 +74,6 @@ function useHeaderActions(): { actions: Record<HeaderActionId, HeaderAction>; at
     settings: { label: "Settings", icon: Settings, run: () => ui.set("dialog", "settings") },
   };
   return { actions, attention };
-}
-
-function AttentionPill({ count, onClick }: { count: number; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      aria-label={`${count} need attention`}
-      data-testid="narrow-attention"
-      onClick={onClick}
-      className="flex size-10 shrink-0 items-center justify-center rounded-full border border-danger/70 text-xs font-semibold text-danger hover:bg-danger/10"
-    >
-      {count}
-    </button>
-  );
-}
-
-function BarAction({ id, action, attention }: { id: HeaderActionId; action: HeaderAction; attention: number }) {
-  if (id === "attention") return <AttentionPill count={attention} onClick={action.run} />;
-  const Icon = action.icon;
-  return (
-    <IconButton label={action.label} aria-pressed={action.pressed} variant={id === "new-ticket" ? "outline" : "ghost"} className={action.accent ? "border-danger/70 text-danger" : ""} onClick={action.run}>
-      <Icon />
-    </IconButton>
-  );
 }
 
 function HamburgerMenu({ ids, actions, badge, attention }: { ids: HeaderActionId[]; actions: Record<HeaderActionId, HeaderAction>; badge: boolean; attention: number }) {
@@ -144,15 +116,14 @@ function HamburgerMenu({ ids, actions, badge, attention }: { ids: HeaderActionId
   );
 }
 
-export function NarrowTitleBar({ headerActions, variant = HEADER_VARIANT }: { headerActions?: ReactNode; variant?: HeaderVariant }) {
+export function NarrowTitleBar({ headerActions }: { headerActions?: ReactNode }) {
   const ui = useUi();
   const { actions, attention } = useHeaderActions();
-  const plan = narrowHeaderPlan(variant, attention);
+  const plan = narrowHeaderPlan(attention);
   return (
     <header
       data-tauri-drag-region
       data-testid="narrow-title-bar"
-      data-variant={variant}
       className="flex h-14 min-w-0 shrink-0 items-center gap-1 overflow-hidden border-b bg-background px-1.5 select-none"
     >
       <IconButton label={ui.leftOpen ? "Hide agents" : "Show agents"} onClick={() => ui.toggle("leftOpen")}>
@@ -161,41 +132,14 @@ export function NarrowTitleBar({ headerActions, variant = HEADER_VARIANT }: { he
       <BrandEmblem className="size-7 shrink-0" />
       <ProjectPicker compact />
       <div data-tauri-drag-region className="h-full min-w-2 flex-1" />
-      {plan.bar.map((id) => <BarAction key={id} id={id} action={actions[id]} attention={attention} />)}
+      <IconButton label={ui.rightOpen ? "Hide side panel" : "Show side panel"} aria-pressed={ui.rightOpen} data-testid="narrow-right-panel" onClick={() => ui.toggle("rightOpen")}>
+        <PanelRight />
+      </IconButton>
       <HamburgerMenu ids={plan.menu} actions={actions} badge={plan.menuBadge} attention={attention} />
       {/* Desktop app only (HC-1 host.window); a browser or a phone renders nothing here. */}
       {headerActions}
       <OsDesktopButton />
       <WindowControls />
     </header>
-  );
-}
-
-/** Variant C: the main actions in a compact bar above the status bar. Renders nothing for A and B. */
-export function NarrowActionBar({ variant = HEADER_VARIANT }: { variant?: HeaderVariant }) {
-  const { actions, attention } = useHeaderActions();
-  const plan = narrowHeaderPlan(variant, attention);
-  if (plan.bottom.length === 0) return null;
-  return (
-    <nav aria-label="Main actions" data-testid="narrow-action-bar" className="flex h-14 shrink-0 items-stretch justify-around border-t bg-background px-1">
-      {plan.bottom.map((id) => {
-        const a = actions[id];
-        const Icon = a.icon;
-        const label = id === "attention" ? "Attention" : id === "assistant" ? "Assistant" : a.label;
-        return (
-          <button
-            key={id}
-            type="button"
-            aria-label={a.label}
-            aria-pressed={a.pressed}
-            onClick={a.run}
-            className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-md text-[11px] hover:bg-accent ${a.accent ? "text-danger" : "text-muted-foreground"} ${a.pressed ? "bg-danger/10" : ""}`}
-          >
-            {id === "attention" ? <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-danger px-1 text-[11px] font-bold text-white">{attention}</span> : <Icon className="size-5" />}
-            <span className="max-w-full truncate">{label}</span>
-          </button>
-        );
-      })}
-    </nav>
   );
 }

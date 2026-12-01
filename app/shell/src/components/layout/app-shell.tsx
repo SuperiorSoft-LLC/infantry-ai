@@ -12,7 +12,6 @@ import { RightPanel } from "@/components/usage/right-panel";
 import { DialogHost } from "@/components/dialogs/dialog-host";
 import type { ShellProps } from "@infantry/ui-plugin-api/contract";
 import { TitleBar } from "./title-bar";
-import { NarrowActionBar } from "./narrow-title-bar";
 import { StatusBar } from "./status-bar";
 import { usePluginsLoaded } from "@/plugins/use-plugins";
 import { useShortcuts } from "./use-shortcuts";
@@ -79,7 +78,6 @@ export function AppShell({ headerActions, statusLeading }: Pick<ShellProps, "hea
         )}
       </div>
       <PopoutDock />
-      {narrowLeft && <NarrowActionBar />}
       <StatusBar leading={statusLeading} />
       <ToastHost />
       <OsNoticeHost />
