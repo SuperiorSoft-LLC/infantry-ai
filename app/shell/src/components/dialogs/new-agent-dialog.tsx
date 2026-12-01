@@ -26,6 +26,7 @@ import { daemonStore, useDaemon } from "@/daemon/daemon";
 import { runnerStores } from "@/daemon/runner-stores";
 import { ExecutorPicker, RunnerPicker } from "./executor-picker";
 import { ContextLimitField } from "./context-limit-field";
+import { ModePicker } from "./mode-picker";
 import { RoleAvatar } from "@/components/agents/agent-avatar";
 import { RoleGlyph } from "@/components/agents/role-icon";
 import { useRoles, useRolesLoaded } from "@/components/knowledge/use-knowledge";
@@ -203,7 +204,11 @@ export function NewAgentBody({ draft, onChange, onSubmit }: { draft: NewAgentDra
         <ContextLimitField idPrefix="new-agent" value={draft.contextLimit ?? ""} onChange={(contextLimit) => onChange({ ...draft, contextLimit })} hint={defaultHint} />
       </Step>
 
-      <Step n={runners.length > 0 ? 5 : 4} title="First task" missing={!draft.task.trim()}>
+      <Step n={runners.length > 0 ? 5 : 4} title="Mode">
+        <ModePicker idPrefix="new-agent" value={draft.mode ?? "normal"} onChange={(mode) => onChange({ ...draft, mode })} />
+      </Step>
+
+      <Step n={runners.length > 0 ? 6 : 5} title="First task" missing={!draft.task.trim()}>
         <Textarea
           aria-label="First task"
           placeholder="What should this agent do first?"
@@ -231,5 +236,6 @@ export function addAgent(d: NewAgentDraft): void {
   if (d.runner) opts.runner = d.runner;
   const limit = parseContextLimit(d.contextLimit);
   if (limit != null) opts.contextLimit = limit;
+  if (d.mode === "plan") opts.mode = "plan";
   if (store.spawnWith(opts)) store.sendFrame({ type: "prompt", data: d.task.trim() });
 }

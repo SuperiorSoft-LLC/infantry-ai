@@ -36,6 +36,18 @@ pub fn tool_allowed(allow: Option<&[String]>, name: &str) -> bool {
     }
 }
 
+/// PLAN-MODE-1: tools a session in plan mode keeps although they are not read-only: asking the owner a question.
+pub const PLAN_ALLOWED: &[&str] = &["infantry_ask"];
+
+/// PLAN-MODE-1: the refusal for [name] when the calling session is in plan mode and the tool may change something
+/// (its catalog entry is not read-only), else None. Unknown tools fall through to their own refusal.
+pub fn plan_refusal(plan_mode: bool, name: &str, read_only: Option<bool>) -> Option<String> {
+    if !plan_mode || PLAN_ALLOWED.contains(&name) || read_only != Some(false) {
+        return None;
+    }
+    Some(format!("{name} refused: {}", infantry_harness::PLAN_REFUSAL))
+}
+
 /// AR-8: the refusal for a tool the agent's role does not list.
 pub fn not_enabled(name: &str) -> String {
     format!("tool {name} is not enabled for this agent")
@@ -293,6 +305,21 @@ impl Tools {
         super::scope::ops_refusal(name, &ops, &who, &records, super::scope::Limits::surfaces(max_depth))
     }
 
+    /// PLAN-MODE-1: why [session] (in plan mode) may not call [name], or None.
+    pub fn plan_mode_refusal(&self, session: Option<&str>, name: &str) -> Option<String> {
+        let plan = session.and_then(|s| self.daemon.record(s)).is_some_and(|r| r.plan_mode);
+        if !plan {
+            return None;
+        }
+        let read_only = self.catalog().into_iter().find(|t| t.name == name).map(|t| t.read_only);
+        let why = plan_refusal(plan, name, read_only)?;
+        // The owner sees the refusal in the session's chat, not only the agent in its tool result.
+        if let Some(s) = session {
+            self.daemon.chat_line(s, &format!("[infantry] {why}"));
+        }
+        Some(why)
+    }
+
     /// The `plugin_tools` descriptors this caller may use (AR-8).
     pub fn descriptors_for(&self, session: Option<&str>, client_role: Option<&str>) -> Vec<Value> {
         let allow = self.allow_list(session, client_role);
@@ -361,6 +388,11 @@ impl FrameUnit for ToolsUnit {
                 // AR-8: enforced here, not only by hiding the tool from the list.
                 if !tool_allowed(self.tools.allow_list(session.as_deref(), s("role").as_deref()).as_deref(), name) {
                     return Ok(vec![reply(env, PLUGIN_TOOL_RESULT, json!({"text": not_enabled(name), "isError": true}).to_string())]);
+                }
+                // PLAN-MODE-1: a session in plan mode may read and answer only; whatever its harness does, a call that may
+                // change something is refused here.
+                if let Some(why) = self.tools.plan_mode_refusal(session.as_deref(), name) {
+                    return Ok(vec![reply(env, PLUGIN_TOOL_RESULT, json!({"text": why, "isError": true}).to_string())]);
                 }
                 // GUARD-SCOPE-1: spawn depth, kill scope and project scope, by the role and project of the session
                 // record (the client's claims only when the record has none), whichever unit answers the tool.
@@ -441,5 +473,22 @@ mod harness_tool_tests {
         assert!(bad.is_error && bad.text.contains("unknown harness 'nope'"), "{}", bad.text);
         assert!(harness_tool_call(&h, "infantry_other", &a, true).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod plan_mode {
+    use super::*;
+
+    /// PLAN-MODE-1: the gate refuses a mutating tool in plan mode only; a read-only one, the owner question and an unknown
+    /// tool (which gets its own refusal) pass.
+    #[test]
+    fn the_plan_gate_refuses_only_mutating_calls_in_plan_mode() {
+        let want = format!("infantry_ticket_create refused: {}", infantry_harness::PLAN_REFUSAL);
+        assert_eq!(plan_refusal(true, "infantry_ticket_create", Some(false)), Some(want));
+        assert_eq!(plan_refusal(false, "infantry_ticket_create", Some(false)), None, "normal mode");
+        assert_eq!(plan_refusal(true, "infantry_board", Some(true)), None, "read-only");
+        assert_eq!(plan_refusal(true, "infantry_ask", Some(false)), None, "asking the owner stays open");
+        assert_eq!(plan_refusal(true, "no_such_tool", None), None, "unknown: its own refusal");
     }
 }

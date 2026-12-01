@@ -108,11 +108,17 @@ pub fn split_model(model: &str) -> Option<(&str, &str)> {
     (i > 0 && i < model.len() - 1).then(|| (&model[..i], &model[i + 1..]))
 }
 
-/// The `prompt_async` body: the text, and the model when it names a provider.
-pub fn prompt_body(prompt: &str, model: &str) -> String {
+/// PLAN-MODE-1: opencode's own read-only planning agent, used for a session in [`ApprovalMode::Plan`].
+pub const PLAN_AGENT: &str = "plan";
+
+/// The `prompt_async` body: the text, the model when it names a provider, and opencode's plan agent in plan mode.
+pub fn prompt_body(prompt: &str, model: &str, approval: ApprovalMode) -> String {
     let mut b = json!({"parts": [{"type": "text", "text": prompt}]});
     if let Some((p, m)) = split_model(model) {
         b["model"] = json!({"providerID": p, "modelID": m});
+    }
+    if approval == ApprovalMode::Plan {
+        b["agent"] = json!(PLAN_AGENT);
     }
     b.to_string()
 }
@@ -299,7 +305,7 @@ impl ServeTranslator {
 
     fn prompt(&mut self, ses: &str) {
         let Some(prompt) = self.turn.as_ref().map(|t| t.prompt.clone()) else { return };
-        let body = prompt_body(&prompt, &self.model);
+        let body = prompt_body(&prompt, &self.model, self.approval);
         self.post(&format!("/session/{ses}/prompt_async"), body, Call::Prompt);
     }
 
@@ -356,7 +362,7 @@ impl ServeTranslator {
                         t.errored = false;
                         t.error_message = None;
                         t.recovering = false;
-                        let body = prompt_body(&recovery_prompt(persona.as_deref(), &t.prompt), &self.model);
+                        let body = prompt_body(&recovery_prompt(persona.as_deref(), &t.prompt), &self.model, self.approval);
                         self.post(&format!("/session/{fresh}/prompt_async"), body, Call::Prompt);
                     }
                     _ => self.fail(format!("opencode: the provider refused the history and a fresh session failed too: {}", why())),
@@ -694,5 +700,21 @@ impl Translator for ServeTranslator {
         // A disconnect that fails (it was not connected) still goes on to the connect.
         self.post(&format!("/mcp/{}/disconnect", crate::config::MCP_SERVER), "{}".into(), Call::McpDisconnect);
         true
+    }
+}
+
+#[cfg(test)]
+mod plan_mode {
+    use super::*;
+
+    /// PLAN-MODE-1: a plan-mode turn goes to opencode's own plan agent, and no permission is allowed without asking.
+    #[test]
+    fn plan_mode_turns_go_to_the_plan_agent() {
+        let b: Value = serde_json::from_str(&prompt_body("hi", "anthropic/claude", ApprovalMode::Plan)).unwrap();
+        assert_eq!(b["agent"], json!(PLAN_AGENT));
+        assert_eq!(b["model"]["providerID"], json!("anthropic"));
+        let n: Value = serde_json::from_str(&prompt_body("hi", "anthropic/claude", ApprovalMode::AllowAll)).unwrap();
+        assert!(n.get("agent").is_none(), "a normal turn keeps opencode's default agent");
+        assert!(!config::allows(ApprovalMode::Plan, "edit") && !config::allows(ApprovalMode::Plan, "bash"));
     }
 }

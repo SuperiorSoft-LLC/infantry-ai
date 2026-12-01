@@ -673,6 +673,10 @@ impl HostServices for DaemonServices {
         if let Some(why) = super::scope::owner_frame_refusal(&frame.r#type, &frame.data, frame.session_id.as_deref(), &c.daemon.records()) {
             return Err(why);
         }
+        // PLAN-MODE-1: a plugin (or a script through it) never switches plan mode; the owner's own client does.
+        if frame.r#type == infantry_protocol::frames::SESSION_MODE {
+            return Err("session_mode refused: only the owner switches plan mode".into());
+        }
         // `account_token`: answered here, never through the frame registry, so the module is the host's (the manifest id)
         // and no client can name another. The provider decides by its `consumers`.
         if frame.r#type == crate::account::frames::TOKEN {

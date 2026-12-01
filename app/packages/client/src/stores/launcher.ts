@@ -105,6 +105,8 @@ export interface NewAgentDraft {
   runner?: string | null;
   /** The max context as typed (`500k`, `1m`, `off`); blank = the setting's default. */
   contextLimit?: string | null;
+  /** PLAN-MODE-1: `plan` starts the agent in plan mode; absent / `normal` = normal (nothing is sent). */
+  mode?: "normal" | "plan";
   task: string;
 }
 export const EMPTY_DRAFT: NewAgentDraft = { roleId: null, harness: null, group: null, model: null, effort: null, task: "" };

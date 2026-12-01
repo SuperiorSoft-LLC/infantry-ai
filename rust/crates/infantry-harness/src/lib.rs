@@ -47,7 +47,17 @@ pub enum ApprovalMode {
     AllowEdits,
     /// Everything allowed (externally sandboxed).
     AllowAll,
+    /// PLAN-MODE-1: read, search and answer only; propose a plan and change nothing until the owner approves it. Each harness
+    /// maps it onto its native plan or read-only mechanism; the daemon refuses mutating tool calls as well
+    /// ([`PLAN_REFUSAL`]), so a harness with no such mechanism is still held.
+    Plan,
 }
+
+/// PLAN-MODE-1: the refusal a session in plan mode gets for a call that would change something.
+pub const PLAN_REFUSAL: &str = "plan mode: ask the owner to approve";
+
+/// PLAN-MODE-1: the note each turn of a session in plan mode starts with.
+pub const PLAN_NOTE: &str = "[infantry] You are in PLAN MODE. Read files, search, run read-only commands and answer; propose a plan. Do not edit or write files, commit, push, run commands with side effects, start or kill sessions, change tickets or settings, or message other agents until the owner approves the plan. A call that would change something is refused (plan mode: ask the owner to approve).";
 
 /// How a turn reaches the CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

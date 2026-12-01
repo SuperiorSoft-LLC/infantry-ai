@@ -190,6 +190,7 @@ pub fn permission_mode(a: ApprovalMode) -> &'static str {
         ApprovalMode::Ask => "default",
         ApprovalMode::AllowEdits => "acceptEdits",
         ApprovalMode::AllowAll => "bypassPermissions",
+        ApprovalMode::Plan => "plan",
     }
 }
 
@@ -282,7 +283,7 @@ impl Harness for ClaudeHarness {
             resume: true,
             usage: true,
             model_selection: true,
-            approval_modes: vec![ApprovalMode::Deny, ApprovalMode::Ask, ApprovalMode::AllowEdits, ApprovalMode::AllowAll],
+            approval_modes: vec![ApprovalMode::Deny, ApprovalMode::Ask, ApprovalMode::AllowEdits, ApprovalMode::AllowAll, ApprovalMode::Plan],
         }
     }
 

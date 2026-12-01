@@ -52,6 +52,7 @@ pub fn owns(ty: &str) -> bool {
             | pf::SESSION_CONTEXT_LIMIT
             | pf::WAITING
             | pf::SESSION_SWAP
+            | pf::SESSION_MODE
             | pf::SESSION_STATS_GET
             | pf::SESSION_MCP_RECONNECT
             | pf::COMMAND_CATALOG
@@ -178,6 +179,17 @@ pub struct NewOpts {
     /// RR-7: the folder to run in ON the placed (remote) runner: a ticket worktree or the project's clone there.
     #[serde(skip)]
     pub runner_cwd: Option<String>,
+    /// PLAN-MODE-1: `plan` starts the session in plan mode; absent or `normal` = normal.
+    pub mode: Option<String>,
+}
+
+/// PLAN-MODE-1: a mode's wire name to plan (true) or normal (false); anything else is refused.
+pub fn parse_session_mode(mode: &str) -> Result<bool, String> {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "plan" => Ok(true),
+        "normal" | "" => Ok(false),
+        other => Err(format!("unknown mode '{}'; use plan or normal", other.chars().take(20).collect::<String>())),
+    }
 }
 
 /// What other units learn of a session's life (usage metering, mail wakes, the board's done protocol). Called with
@@ -338,6 +350,8 @@ struct Entry {
     hung: bool,
     /// The CLI is compacting its context (a transient status; cleared on its end, the turn's end or the exit).
     compacting: bool,
+    /// PLAN-MODE-1: the plan mode the running process was launched with; a turn after a switch relaunches it (resuming).
+    launched_plan: bool,
 }
 
 impl Entry {
@@ -359,6 +373,7 @@ impl Entry {
             bg_done_held: false,
             hung: false,
             compacting: false,
+            launched_plan: false,
         }
     }
 }
@@ -1035,6 +1050,15 @@ impl Daemon {
                     Err(m) => vec![encode_req(wire::ERROR, format!("session_context_limit refused: {m}"), sid.as_deref(), None, req.as_deref())],
                 };
             }
+            pf::SESSION_MODE => {
+                let v: serde_json::Value = serde_json::from_str(&env.data).unwrap_or(serde_json::Value::Null);
+                let s = v["sessionId"].as_str().map(String::from).or(sid.clone()).unwrap_or_default();
+                let r = parse_session_mode(v["mode"].as_str().unwrap_or("")).and_then(|plan| self.set_plan_mode(s.trim(), plan));
+                return match r {
+                    Ok(body) => vec![encode_req(pf::SESSION_MODE, body.to_string(), Some(s.trim()), None, req.as_deref())],
+                    Err(m) => vec![encode_req(wire::ERROR, format!("session_mode refused: {m}"), sid.as_deref(), None, req.as_deref())],
+                };
+            }
             pf::SESSION_SWAP => {
                 let r = serde_json::from_str::<SessionSwap>(&env.data).map_err(|e| format!("bad request ({e})")).and_then(|q| self.swap(q));
                 return match r {
@@ -1171,6 +1195,7 @@ impl Daemon {
         rec.context_limit_support = Some(support.to_string());
         rec.context_limit_how = Some(how.to_string());
         rec.unattended = opts.unattended;
+        rec.plan_mode = parse_session_mode(opts.mode.as_deref().unwrap_or(""))?;
         rec.spawner_session_id = some(&opts.spawner);
         if let Some((name, _)) = &placed {
             rec.runner = name.clone();
@@ -1414,6 +1439,15 @@ impl Daemon {
             e.rec.is_process_alive = false;
             warm = false;
         }
+        // PLAN-MODE-1: the process was launched in the other mode: it goes, and this turn resumes the conversation in the new one.
+        if e.hs.is_some() && e.launched_plan != e.rec.plan_mode {
+            if let Some(mut hs) = e.hs.take() {
+                hs.close(false);
+            }
+            e.rec.child_pid = None;
+            e.rec.is_process_alive = false;
+            warm = false;
+        }
         if resumed && !warm {
             let id = e.rec.id.clone();
             self.emit(e, wire::STATUS, wire::status_activity(&provider, &format!("Resuming session {id}...")));
@@ -1430,6 +1464,7 @@ impl Daemon {
             match self.open(e) {
                 Ok(hs) => {
                     e.hs = Some(hs);
+                    e.launched_plan = e.rec.plan_mode;
                     e.rec.mid_turn_input = self.harness_for(Some(&e.rec.provider)).map(|h| h.mid_turn_input());
                 }
                 Err(err) => return self.fail_start(e, err),
@@ -1444,7 +1479,9 @@ impl Daemon {
             (true, Some(r), Some(f)) => f(r).filter(|b| !b.trim().is_empty()),
             _ => None,
         };
-        let prompt = [brief, carry, Some(text)].into_iter().flatten().collect::<Vec<_>>().join("
+        // PLAN-MODE-1: every turn in plan mode opens with the note (the transcript shows the turn as typed).
+        let note = e.rec.plan_mode.then(|| infantry_harness::PLAN_NOTE.to_string());
+        let prompt = [brief, carry, note, Some(text)].into_iter().flatten().collect::<Vec<_>>().join("
 
 ");
         let turn = Turn { prompt, resume: e.rec.provider_session_id.clone() };
@@ -1550,6 +1587,36 @@ impl Daemon {
         };
         self.push(&mut e);
         Ok(json!({"sessionId": id, "contextLimit": value, "source": source, "support": support, "effect": effect}))
+    }
+
+    /// A daemon line (`[infantry] ...`) into a session's transcript, as every client shows it; false = no such session.
+    pub fn chat_line(&self, id: &str, line: &str) -> bool {
+        let Some(entry) = self.find(id) else { return false };
+        let mut e = entry.lock().unwrap();
+        self.emit(&mut e, wire::STDERR, line.to_string());
+        true
+    }
+
+    /// PLAN-MODE-1: switches a session between plan and normal mode. The daemon's tool gate follows at once; the harness's own
+    /// plan flag follows on the next turn (a running process is relaunched then, resuming the conversation).
+    pub fn set_plan_mode(&self, id: &str, plan: bool) -> Result<serde_json::Value, String> {
+        let entry = self.find(id).ok_or_else(|| format!("unknown session {id}"))?;
+        let mut e = entry.lock().unwrap();
+        let changed = e.rec.plan_mode != plan;
+        e.rec.plan_mode = plan;
+        let mode = if plan { "plan" } else { "normal" };
+        if changed {
+            e.gen += 1;
+            self.push(&mut e);
+            let line = if plan {
+                "[infantry] plan mode on: the agent reads and answers only; changes are refused until the owner approves"
+            } else {
+                "[infantry] plan mode off: the agent may act again"
+            };
+            self.emit(&mut e, wire::STDERR, line.to_string());
+        }
+        let effect = if e.turn_active { "the tool gate applies now; the harness follows on the next turn" } else { "applies on the next turn" };
+        Ok(json!({"sessionId": id, "mode": mode, "planMode": plan, "changed": changed, "effect": effect}))
     }
 
     /// A session saved before the limit existed has none stored: it takes the settings default now (role > project > app >
@@ -1714,6 +1781,8 @@ impl Daemon {
             env,
             mcp,
             approval: match self.prompter.get() {
+                // PLAN-MODE-1: plan mode wins over the approval setting; each harness maps it onto its own read-only hold.
+                _ if e.rec.plan_mode => infantry_harness::ApprovalMode::Plan,
                 Some(p) => p.mode(&e.rec.id, e.rec.project_id.as_deref(), e.rec.role.as_deref()),
                 None => infantry_harness::ApprovalMode::AllowAll,
             },

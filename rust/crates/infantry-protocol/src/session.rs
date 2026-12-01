@@ -276,6 +276,9 @@ session_record! {
     /// OWNER-SESSION-GUARD-1: the owner's own session. No agent or script may remove, kill, restart, prompt or act on it
     /// (reading it and mail to it stay open). The Assistant (`global`) always counts as owner-owned: see [`SessionRecord::owner_owned`].
     #[serde(default, skip_serializing_if = "is_false")] owner_owned: bool,
+    /// PLAN-MODE-1: the session is in plan mode: it reads and answers only, and every mutating tool call is refused until the
+    /// owner switches it back (`session_mode`). Absent = normal.
+    #[serde(default, skip_serializing_if = "is_false")] plan_mode: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")] progress: Option<SessionProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")] waiting: Option<SessionWaiting>,
     #[serde(default, skip_serializing_if = "Option::is_none")] mcp: Option<String>,

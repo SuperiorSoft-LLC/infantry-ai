@@ -27,6 +27,24 @@ A daemon plugin tool runs in the daemon, which cannot open the agent's files. `i
 A client below 1.147.0 sends plain strings and no `client.projectId`: such a tool sees no local files (a path it cannot read is refused as
 "does not exist") and no default project. A daemon below 1.147.0 never lists `localFiles`, and ignores `client.projectId`.
 
+### PLAN-MODE-1 (additive, Rust daemon): plan mode per session (`session_mode`, `SessionRecord.planMode`, `new.mode`)
+
+- `SessionRecord.planMode` (bool, omitted when false): the session reads and answers only. Each `plugin_tool_call` from it whose
+  catalog entry is not read-only (`annotations.readOnlyHint` false) is answered `{"text": "<tool> refused: plan mode: ask the owner to
+  approve", "isError": true}`; read-only tools and `infantry_ask` run. The MCP bridge's own `infantry_app_publish` and
+  `infantry_app_install_personal` check the same flag.
+- `new` (JSON options) takes `mode`: `"plan"` starts the session in plan mode; absent or `"normal"` = normal; anything else is
+  refused (`unknown mode`).
+- `session_mode` (client -> daemon) `{"sessionId", "mode": "plan"|"normal"}` -> `session_mode` `{"sessionId", "mode", "planMode",
+  "changed", "effect"}` to the sender (with its `requestId`) and the session's record pushed to every client. Owner only: an agent's
+  connection or a plugin frame gets `error` `session_mode refused: only the owner switches plan mode`. The tool gate follows at once;
+  the harness follows on the next turn (a process launched in the other mode is closed and the turn resumes the conversation).
+- Each turn of a plan session opens with a short plan note (the transcript keeps the turn as typed). Harnesses: claude
+  `--permission-mode plan` (its permission hook refuses with the plan text), codex `sandbox_mode="read-only"`, opencode its `plan`
+  agent (`prompt_async` `agent`), pi the `DENY` approval.
+
+A daemon without it answers `session_mode` with `error` (unknown frame) and ignores `new.mode`; a client without it ignores `planMode`.
+
 ### VAULT-REVEAL-1 (contract 1.157.0, additive): `secret_reveal`, `secret_backup_export`, `secret_backup_import`
 
 Owner-only (`FrameGate.OWNER_ONLY`), refused under a restricted policy, answered directly with the request's own type (never pushed),

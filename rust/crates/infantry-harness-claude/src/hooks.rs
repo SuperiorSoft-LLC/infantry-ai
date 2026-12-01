@@ -167,6 +167,9 @@ pub fn permission_reply(allow: bool, message: Option<&str>) -> String {
 
 /// Why a permission request is denied without asking (every mode but ask).
 pub fn denied_message(a: ApprovalMode, tool: &str) -> String {
+    if a == ApprovalMode::Plan {
+        return format!("{tool}: {}", infantry_harness::PLAN_REFUSAL);
+    }
     format!("the tool approval ({a:?}) does not allow {tool}")
 }
 
@@ -324,5 +327,24 @@ impl Answers {
         let msg = (!allow).then(|| "the owner denied it".to_string());
         outbound.push(Outbound::HookReply { id, body: permission_reply(allow, msg.as_deref()) });
         true
+    }
+}
+
+#[cfg(test)]
+mod plan_mode {
+    use super::*;
+
+    /// PLAN-MODE-1: a dialog in plan mode (claude's ExitPlanMode, a write) is refused with the plain plan text.
+    #[test]
+    fn a_permission_dialog_in_plan_mode_is_refused_with_the_plan_text() {
+        assert!(permission_wanted(ApprovalMode::Plan));
+        assert_eq!(denied_message(ApprovalMode::Plan, "Write"), format!("Write: {}", infantry_harness::PLAN_REFUSAL));
+        let mut a = Answers::new(ApprovalMode::Plan);
+        let mut out = Vec::new();
+        let body = json!({"hook_event_name": "PermissionRequest", "tool_name": "Edit", "tool_input": {"file_path": "a.rs"}}).to_string();
+        let ev = a.call(7, &body, &mut out);
+        assert!(matches!(ev.as_slice(), [HarnessEvent::Warning(_)]), "{ev:?}: never a card to the owner");
+        let reply = match out.as_slice() { [Outbound::HookReply { body, .. }] => body.clone(), o => panic!("{o:?}") };
+        assert!(reply.contains("\"deny\"") && reply.contains(infantry_harness::PLAN_REFUSAL), "{reply}");
     }
 }
