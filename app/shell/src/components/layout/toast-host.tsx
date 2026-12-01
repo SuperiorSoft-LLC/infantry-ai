@@ -11,6 +11,7 @@ import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
 import { createToasts, toastOfFrame, type ToastTone, devicePushOf } from "@infantry/client";
 import { cn } from "@infantry/ui";
 import { daemonStore } from "@/daemon/daemon";
+import { openNotice } from "@/components/mail/mail-notice-host";
 
 /** This window's device name for `notify_push` targets and acks. */
 const DEVICE = "desktop";
@@ -61,7 +62,21 @@ export function ToastHost({ devicePush = true }: { devicePush?: boolean } = {}) 
         return (
           <div key={t.id} className={cn("pointer-events-auto flex items-start gap-2 rounded-lg border-2 bg-card p-2.5 text-[13px] shadow-lg", TONE[t.tone])}>
             <Icon className={cn("mt-0.5 size-4 shrink-0", ICON_TONE[t.tone])} />
-            <div className="min-w-0 flex-1">
+            <div
+              className={cn("min-w-0 flex-1", t.open && "cursor-pointer")}
+              // ASK-GLOBAL-1: a mail or question notice opens that mail (the phone has no OS notification; this is its tap).
+              {...(t.open
+                ? {
+                    role: "button",
+                    tabIndex: 0,
+                    "data-testid": "toast-open",
+                    onClick: () => {
+                      openNotice(t.open!);
+                      toasts.getState().dismiss(t.id);
+                    },
+                  }
+                : {})}
+            >
               <div className="break-words">
                 {t.text}
                 {t.count > 1 && <span className="ml-1 text-xs text-muted-foreground">×{t.count}</span>}

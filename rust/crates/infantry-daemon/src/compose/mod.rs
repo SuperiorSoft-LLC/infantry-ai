@@ -426,6 +426,48 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             }
         });
     }
+    // ASK-GLOBAL-1: mail is the owner's channel. A new mail to the owner is a notice (toast + OS notification); reading it
+    // dismisses the notice on every client; unread owner mail and open questions older than `notifications.escalateAfterMin`
+    // are escalated once as an urgent notice, so nothing aimed at the owner ends silently.
+    {
+        use infantry_mail::mail::unit::{MAIL_CHANGED_EVENT, MAIL_SENT_EVENT};
+        use infantry_mail::notify::owner_notices as on;
+        let (h, d, mut rx) = (hub.clone(), daemon.clone(), bus.subscribe_events());
+        handle.spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(e) if e.name == MAIL_SENT_EVENT || e.name == MAIL_CHANGED_EVENT => {
+                        let Ok(m) = serde_json::from_value::<infantry_mail::mail::message::Message>(e.payload) else { continue };
+                        if e.name == MAIL_SENT_EVENT {
+                            // A session sender is named by its agent (else role), not its id.
+                            let label = d.record(&m.from).and_then(|r| r.agent_id.or(r.role));
+                            if let Some(n) = on::mail_notice(&m, label.as_deref()) {
+                                h.post(n, on::MAIL_SOURCE);
+                            }
+                        } else if m.read() && infantry_mail::mail::message::is_owner_address(&m.to) {
+                            h.dismissed(&on::mail_notice_id(&m.id));
+                        }
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        let (h, m, q, s, now, d) = (hub.clone(), mail.clone(), questions.clone(), settings::SettingsUnit { db: db.clone() }, clock(), daemon.clone());
+        handle.spawn(async move {
+            let mut escalated = std::collections::HashSet::new();
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(on::ESCALATE_CHECK_MS));
+            loop {
+                tick.tick().await;
+                let after_min = s.app(on::ESCALATE_AFTER_MIN_KEY).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))).unwrap_or(on::DEFAULT_ESCALATE_AFTER_MIN);
+                let mail: Vec<_> = m.mailbox().all().into_iter().filter(|x| infantry_mail::mail::message::is_owner_address(&x.to)).collect();
+                let label = |from: &str| d.record(from).and_then(|r| r.agent_id.or(r.role));
+                for n in on::overdue(&mail, &q.list(), now(), after_min * 60_000, &mut escalated, &label) {
+                    h.post(n, "escalation");
+                }
+            }
+        });
+    }
     // PARITY-AUDIT-1 #15: a ticket marked with `infantry_notify_milestone` posts ONE milestone notice when it enters done.
     let milestones = Arc::new(infantry_mail::notify::milestones::MilestoneStore::new(db.clone()).map_err(|e| format!("milestones: {e}"))?);
     {

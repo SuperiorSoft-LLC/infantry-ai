@@ -12,6 +12,7 @@ import { SessionHeader } from "./session-header";
 import { SessionTabBar } from "./session-tab-bar";
 import { FullChatPanel } from "./chat-panel";
 import { SessionDialogs } from "./session-actions";
+import { useMailBadge } from "@/components/mail/mail-notice-host";
 
 export function SessionView() {
   const ui = useUi();
@@ -19,6 +20,7 @@ export function SessionView() {
   // CHAT-GONE-2: a selected worker the daemon reports gone keeps its chat open, which then says it is gone.
   const goneId = useDaemon((s) => (s.gone[ui.selectedAgentId] ? ui.selectedAgentId : null));
   const tabs = useTabs("center");
+  const mailBadge = useMailBadge();
   const { sessionTab, set } = ui;
 
   // A tab whose plugin was disabled goes away: fall back to the CLI view.
@@ -40,7 +42,7 @@ export function SessionView() {
   return (
     <main className="flex min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
       {agent && !ui.chatMax && <SessionHeader agent={agent} />}
-      {!ui.chatMax && <SessionTabBar tabs={tabs} value={ui.sessionTab} onChange={(id) => ui.set("sessionTab", id)} />}
+      {!ui.chatMax && <SessionTabBar tabs={tabs} value={ui.sessionTab} onChange={(id) => ui.set("sessionTab", id)} badges={{ mail: mailBadge }} />}
 
       {ui.sessionTab === "cli" ? (
         <FullChatPanel sessionId={agent?.id ?? goneId} />

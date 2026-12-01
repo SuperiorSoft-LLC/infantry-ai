@@ -14,6 +14,9 @@ use super::router::MailRouter;
 
 /// The owner's mailbox id: mail the UI sends with no session comes from here.
 pub const OWNER: &str = "owner";
+/// ASK-GLOBAL-1: bus events with the message (camelCase `Message`) for each mail sent or changed.
+pub const MAIL_SENT_EVENT: &str = "mail.sent";
+pub const MAIL_CHANGED_EVENT: &str = "mail.changed";
 
 pub struct MailUnit {
     router: Arc<MailRouter>,
@@ -47,6 +50,9 @@ impl MailUnit {
             match e {
                 MailEvent::Sent(m) | MailEvent::Changed(m) => {
                     bus.publish(mail_frame(m));
+                    // ASK-GLOBAL-1: the change as an event too, so a listener (the owner-mail notice) needs no second sink.
+                    let name = if matches!(e, MailEvent::Sent(_)) { MAIL_SENT_EVENT } else { MAIL_CHANGED_EVENT };
+                    bus.emit(name, serde_json::to_value(m).unwrap_or_default());
                 }
                 MailEvent::Refused { from, to, reason } => {
                     bus.publish(Envelope::new(f::MAIL_REFUSED, json(&MailRefused { from: from.clone(), to: to.clone(), thread_id: None, reason: reason.clone() })));

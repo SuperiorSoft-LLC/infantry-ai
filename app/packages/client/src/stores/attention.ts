@@ -66,8 +66,6 @@ export interface AttentionState {
   notifications: BusNotification[];
   loaded: boolean;
   refusal: string | null;
-  /** ASK-GLOBAL-1: open questions the owner put off ("Later") in this window: the global prompt skips them; the badge still counts them. */
-  snoozed: Record<string, true>;
 }
 
 export interface AttentionActions {
@@ -81,9 +79,6 @@ export interface AttentionActions {
   clearRefusal(): void;
   /** ASK-GLOBAL-1: asks the daemon for every question again (after a reconnect: answers given elsewhere meanwhile). */
   reloadQuestions(): void;
-  /** ASK-GLOBAL-1: the global prompt puts this question off; [unsnooze] brings every put-off one back. */
-  snooze(questionId: string): void;
-  unsnooze(): void;
   dispose(): void;
 }
 
@@ -153,12 +148,11 @@ export function questionHistory(qs: Record<string, OwnerQuestion>, query = ""): 
 }
 
 /**
- * ASK-GLOBAL-1: the queue the global question prompt shows, wherever the owner is: every open question not put off,
- * oldest first (it has waited longest). Answered, cancelled or auto-picked ones leave it on every client (the `question`
- * push carries the new state).
+ * ASK-GLOBAL-1: the open questions one session asked, oldest first: its chat shows them inline (the Mail inbox shows every
+ * one). An answer, cancel or auto-pick from any client removes it from both (the `question` push carries the new state).
  */
-export function promptQueue(qs: Record<string, OwnerQuestion>, snoozed: Record<string, true> = {}): OwnerQuestion[] {
-  return openQuestions(qs).filter((q) => !snoozed[q.id]);
+export function sessionQuestions(qs: Record<string, OwnerQuestion>, sessionId: string | null | undefined): OwnerQuestion[] {
+  return sessionId ? openQuestions(qs).filter((q) => q.sessionId === sessionId) : [];
 }
 
 /** The badge count: open items plus open questions. */
@@ -225,7 +219,6 @@ export function createAttentionStore(link: AttentionLink): AttentionStore {
       notifications: [],
       loaded: false,
       refusal: null,
-      snoozed: {},
       ensureLoaded: () => {
         if (get().loaded) return;
         frame("attention_list", "");
@@ -256,8 +249,6 @@ export function createAttentionStore(link: AttentionLink): AttentionStore {
       },
       clearRefusal: () => set({ refusal: null }),
       reloadQuestions: () => void frame("question_list", ""),
-      snooze: (id) => set({ snoozed: { ...get().snoozed, [id]: true } }),
-      unsnooze: () => set({ snoozed: {} }),
       dispose: off,
     };
   });
