@@ -337,12 +337,6 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         OwnerQuestions::new(db.clone(), Arc::new(adapters::Questions { daemon: daemon.clone(), handle: handle.clone() }), Arc::new(QuestionLimits::default), clock())
             .map_err(|e| format!("questions: {e}"))?,
     );
-    {
-        let b = bus.clone();
-        questions.set_sink(move |q| {
-            b.publish(Envelope::new(infantry_protocol::frames::QUESTION, serde_json::to_string(q).unwrap_or_default()));
-        });
-    }
     let asker_of: infantry_mail::notify::units::AskerOf = {
         let d = daemon.clone();
         Arc::new(move |sid: &str| match d.record(sid) {
@@ -415,6 +409,21 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         let b = bus.clone();
         hub.set_broadcast(move |ty, data| {
             b.publish(Envelope::new(ty, data));
+        });
+    }
+    // Each question change is a `question` frame. ASK-GLOBAL-1: an open question is also an owner notice on the bus
+    // (toast + OS notification, sticky until resolved), and its resolution dismisses that notice on every client.
+    {
+        let (b, h, d) = (bus.clone(), hub.clone(), daemon.clone());
+        questions.set_sink(move |q| {
+            b.publish(Envelope::new(infantry_protocol::frames::QUESTION, serde_json::to_string(q).unwrap_or_default()));
+            let ticket = d.record(&q.session_id).and_then(|r| r.ticket_id);
+            match infantry_mail::notify::questions::question_notice(q, ticket.as_deref()) {
+                Some(n) => {
+                    h.post(n, infantry_mail::notify::questions::NOTICE_SOURCE);
+                }
+                None => h.dismissed(&infantry_mail::notify::questions::notice_id(&q.id)),
+            }
         });
     }
     // PARITY-AUDIT-1 #15: a ticket marked with `infantry_notify_milestone` posts ONE milestone notice when it enters done.

@@ -10,6 +10,7 @@ import { daemonStore } from "@/daemon/daemon";
 import { host } from "@/host";
 import { useUi } from "@/state/ui-state";
 import { readNotifySetting } from "./notice-sound-host";
+import { attentionStore } from "@/components/mail/use-mail";
 
 export function OsNoticeHost() {
   const ui = useUi();
@@ -24,7 +25,9 @@ export function OsNoticeHost() {
     const offFrames = daemonStore().getState().onFrame((env) => void os.frame(env));
     const offClicks = notify.onClick((key) => {
       const n = os.notices.get(key);
-      if (n?.sessionId) set("selectedAgentId", n.sessionId);
+      // ASK-GLOBAL-1: a question's notice brings the global question prompt up (put-off ones included).
+      if (n?.source === "question") attentionStore().getState().unsnooze();
+      else if (n?.sessionId) set("selectedAgentId", n.sessionId);
       else if (n?.ticketId) set("dialog", "board");
     });
     return () => {

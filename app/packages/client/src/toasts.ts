@@ -125,6 +125,8 @@ export interface OsNotice {
   body: string;
   ticketId?: string;
   sessionId?: string;
+  /** The posting source (`question`: an owner question; a click opens the global question prompt). */
+  source?: string;
 }
 
 /** The host's OS notification seam (the desktop app); absent where there is none (browser, BattalionOS: toasts only). */
@@ -159,10 +161,12 @@ export function bosNotifier(
 export function osNoticeOf(env: Envelope): OsNotice | null {
   if (env.type !== "notification_push") return null;
   try {
-    const n = JSON.parse(env.data) as { title?: string; body?: string; channels?: string[]; ticketId?: string; sessionId?: string };
+    const n = JSON.parse(env.data) as { id?: string; title?: string; body?: string; channels?: string[]; ticketId?: string; sessionId?: string; source?: string };
     if (!n?.title || !n.channels?.includes("os")) return null;
-    const key = n.ticketId ? `ticket:${n.ticketId}` : n.sessionId ? `session:${n.sessionId}` : `title:${n.title}`;
-    return { key, title: n.title, body: n.body ?? "", ticketId: n.ticketId || undefined, sessionId: n.sessionId || undefined };
+    // ASK-GLOBAL-1: each question is its own notice (two questions of one ticket are not collapsed into one).
+    const key =
+      n.source === "question" && n.id ? `question:${n.id}` : n.ticketId ? `ticket:${n.ticketId}` : n.sessionId ? `session:${n.sessionId}` : `title:${n.title}`;
+    return { key, title: n.title, body: n.body ?? "", ticketId: n.ticketId || undefined, sessionId: n.sessionId || undefined, source: n.source || undefined };
   } catch {
     return null;
   }
