@@ -15,11 +15,13 @@ export interface Toast {
   text: string;
   detail?: string;
   count: number;
+  /** ASK-GLOBAL-1: the notice key a tap opens (`mail:<messageId>`, `question:<questionId>`); absent = not tappable. */
+  open?: string;
 }
 
 export interface ToastState {
   toasts: Toast[];
-  push(t: { tone: ToastTone; text: string; detail?: string }, ms?: number): number;
+  push(t: { tone: ToastTone; text: string; detail?: string; open?: string }, ms?: number): number;
   dismiss(id: number): void;
 }
 
@@ -38,7 +40,7 @@ export function createToasts(timer: (fn: () => void, ms: number) => unknown = se
     push(t, ms) {
       const top = get().toasts[0];
       if (top && top.text === t.text && top.tone === t.tone) {
-        set({ toasts: [{ ...top, count: top.count + 1, detail: t.detail ?? top.detail }, ...get().toasts.slice(1)] });
+        set({ toasts: [{ ...top, count: top.count + 1, detail: t.detail ?? top.detail, open: t.open ?? top.open }, ...get().toasts.slice(1)] });
         return top.id;
       }
       next += 1;
@@ -83,8 +85,19 @@ export function devicePushOf(env: Envelope, device: string): DevicePush | null {
   }
 }
 
+/**
+ * ASK-GLOBAL-1: what a notice opens. Owner mail (source `mail`, id `mail-<messageId>`) opens that mail; an owner question
+ * (source `question`, id `question-<questionId>`) opens it where it is answered; their escalations (source `escalation`,
+ * id suffixed `-overdue`) open the same. Null for any other notice.
+ */
+export function noticeTarget(n: { id?: string; source?: string }): string | null {
+  if (!n.id || !["mail", "question", "escalation"].includes(n.source ?? "")) return null;
+  const m = /^(mail|question)-(.+?)(-overdue)?$/.exec(n.id);
+  return m ? `${m[1]}:${m[2]}` : null;
+}
+
 /** The toast a daemon frame should raise, or null. */
-export function toastOfFrame(env: Envelope): { tone: ToastTone; text: string; detail?: string } | null {
+export function toastOfFrame(env: Envelope): { tone: ToastTone; text: string; detail?: string; open?: string } | null {
   if (env.type === "error") {
     const id = env.requestId ?? "";
     if (!TOAST_OWNED.some((p) => id.startsWith(p))) return null;
@@ -105,9 +118,10 @@ export function toastOfFrame(env: Envelope): { tone: ToastTone; text: string; de
   }
   if (env.type === "notification_push") {
     try {
-      const n = JSON.parse(env.data) as { title?: string; body?: string; level?: string };
+      const n = JSON.parse(env.data) as { id?: string; source?: string; title?: string; body?: string; level?: string };
       if (!n?.title) return null;
-      return { tone: TONES[n.level ?? ""] ?? "info", text: n.title, detail: n.body };
+      const open = noticeTarget(n);
+      return { tone: TONES[n.level ?? ""] ?? (n.level === "urgent" ? "warn" : "info"), text: n.title, detail: n.body, ...(open ? { open } : {}) };
     } catch {
       return null;
     }
@@ -125,6 +139,8 @@ export interface OsNotice {
   body: string;
   ticketId?: string;
   sessionId?: string;
+  /** The posting source (`mail`, `question`, `escalation`: a click opens that mail or question, see [noticeTarget]). */
+  source?: string;
 }
 
 /** The host's OS notification seam (the desktop app); absent where there is none (browser, BattalionOS: toasts only). */
@@ -159,10 +175,11 @@ export function bosNotifier(
 export function osNoticeOf(env: Envelope): OsNotice | null {
   if (env.type !== "notification_push") return null;
   try {
-    const n = JSON.parse(env.data) as { title?: string; body?: string; channels?: string[]; ticketId?: string; sessionId?: string };
+    const n = JSON.parse(env.data) as { id?: string; title?: string; body?: string; channels?: string[]; ticketId?: string; sessionId?: string; source?: string };
     if (!n?.title || !n.channels?.includes("os")) return null;
-    const key = n.ticketId ? `ticket:${n.ticketId}` : n.sessionId ? `session:${n.sessionId}` : `title:${n.title}`;
-    return { key, title: n.title, body: n.body ?? "", ticketId: n.ticketId || undefined, sessionId: n.sessionId || undefined };
+    // ASK-GLOBAL-1: each owner mail and question is its own notice (two of one ticket are not collapsed into one).
+    const key = noticeTarget(n) ?? (n.ticketId ? `ticket:${n.ticketId}` : n.sessionId ? `session:${n.sessionId}` : `title:${n.title}`);
+    return { key, title: n.title, body: n.body ?? "", ticketId: n.ticketId || undefined, sessionId: n.sessionId || undefined, source: n.source || undefined };
   } catch {
     return null;
   }

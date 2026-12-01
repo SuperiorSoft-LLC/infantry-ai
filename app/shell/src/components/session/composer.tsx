@@ -44,6 +44,7 @@ import { readImageFile, Thumb } from "./chat-images";
 import { useProjects } from "@/components/git/use-projects";
 import { useChatDraft, useChatView } from "./use-chat-view";
 import { PromptCards } from "./prompt-cards";
+import { SessionDecisions } from "@/components/mail/session-decisions";
 import { ComposerRound } from "./floating-chip";
 import { PluginSlot, useSlotFills } from "@/plugins/web-plugins";
 import { useChatSetting } from "./chat-settings";
@@ -335,6 +336,7 @@ ${cur}` : back);
       }}
     >
       {sessionId && <PromptCards sessionId={sessionId} />}
+      {sessionId && <SessionDecisions sessionId={sessionId} />}
       {sessionId && queued.length > 0 && (
         <ul aria-label="Queued messages" className="mb-1 font-mono text-[11px] text-muted-foreground">
           {queued.map((q, i) => (

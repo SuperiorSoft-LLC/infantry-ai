@@ -53,6 +53,8 @@ export interface MailState {
   refusal: string | null;
   folder: MailFolder;
   query: string;
+  /** ASK-GLOBAL-1: the message a notice tap asked to open; the Mail tab opens its thread, then clears it. */
+  focusId: string | null;
 }
 
 export interface MailActions {
@@ -67,6 +69,8 @@ export interface MailActions {
   archiveRead(): number;
   setFolder(folder: MailFolder): void;
   setQuery(query: string): void;
+  /** ASK-GLOBAL-1: open message [id] in the Mail tab (a notice tap); null clears it. */
+  focus(id: string | null): void;
   clearRefusal(): void;
   dispose(): void;
 }
@@ -190,6 +194,7 @@ export function createMailStore(link: MailLink): MailStore {
       refusal: null,
       folder: "inbox",
       query: "",
+      focusId: null,
       ensureLoaded: () => {
         if (!get().loaded) get().refresh();
       },
@@ -231,6 +236,7 @@ export function createMailStore(link: MailLink): MailStore {
       },
       setFolder: (folder) => set({ folder }),
       setQuery: (query) => set({ query }),
+      focus: (id) => set({ focusId: id, ...(id ? { folder: "inbox" as MailFolder, query: "" } : {}) }),
       clearRefusal: () => set({ refusal: null }),
       dispose: off,
     };

@@ -77,6 +77,8 @@ export interface AttentionActions {
   post(n: BusNotification): void;
   act(notificationId: string, actionId: string): void;
   clearRefusal(): void;
+  /** ASK-GLOBAL-1: asks the daemon for every question again (after a reconnect: answers given elsewhere meanwhile). */
+  reloadQuestions(): void;
   dispose(): void;
 }
 
@@ -143,6 +145,14 @@ export function questionHistory(qs: Record<string, OwnerQuestion>, query = ""): 
     .filter((q) => q.state !== "open")
     .filter((q) => !needle || [q.question, decisionAnswer(q), q.role, q.resolvedBy, q.sessionId].some((f) => f?.toLowerCase().includes(needle)))
     .sort((a, b) => (b.resolvedAt ?? b.createdAt) - (a.resolvedAt ?? a.createdAt));
+}
+
+/**
+ * ASK-GLOBAL-1: the open questions one session asked, oldest first: its chat shows them inline (the Mail inbox shows every
+ * one). An answer, cancel or auto-pick from any client removes it from both (the `question` push carries the new state).
+ */
+export function sessionQuestions(qs: Record<string, OwnerQuestion>, sessionId: string | null | undefined): OwnerQuestion[] {
+  return sessionId ? openQuestions(qs).filter((q) => q.sessionId === sessionId) : [];
 }
 
 /** The badge count: open items plus open questions. */
@@ -238,6 +248,7 @@ export function createAttentionStore(link: AttentionLink): AttentionStore {
         set({ notifications: get().notifications.filter((n) => n.id !== notificationId) });
       },
       clearRefusal: () => set({ refusal: null }),
+      reloadQuestions: () => void frame("question_list", ""),
       dispose: off,
     };
   });

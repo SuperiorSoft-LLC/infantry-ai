@@ -409,10 +409,69 @@ pub fn cancel_mail(q: &OwnerQuestion) -> (String, String) {
     )
 }
 
+/// ASK-GLOBAL-1: the source of the bus notice an open question raises (the app opens its global question prompt for it).
+pub const NOTICE_SOURCE: &str = "question";
+
+/// ASK-GLOBAL-1: the id of the bus notice of question [question_id], so its resolution can dismiss it on every client.
+pub fn notice_id(question_id: &str) -> String {
+    format!("question-{question_id}")
+}
+
+/// ASK-GLOBAL-1: the owner notice of an open question, so it reaches the owner wherever they are: the in-app toast and
+/// the OS notification (channels `inApp` + `os`; quiet hours and `notifications.osDesktop` still apply). Sticky, so a
+/// client that connects later still gets it until the question resolves. None for a resolved question.
+pub fn question_notice(q: &OwnerQuestion, ticket_id: Option<&str>) -> Option<super::hub::Notification> {
+    use super::hub::{Notification, NotificationLevel, IN_APP, OS};
+    if q.state != st::OPEN {
+        return None;
+    }
+    let who = q.role.as_deref().or(q.agent_id.as_deref()).filter(|s| !s.trim().is_empty()).map(str::to_string).unwrap_or_else(|| q.session_id.chars().take(8).collect());
+    let title = match ticket_id.filter(|t| !t.trim().is_empty()) {
+        Some(t) => format!("Question from {who} ({t})"),
+        None => format!("Question from {who}"),
+    };
+    let options = q.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(" / ");
+    Some(Notification {
+        id: notice_id(&q.id),
+        title,
+        body: format!("{}\n{options} (recommended: {})", q.question, q.recommended),
+        level: NotificationLevel::Warning,
+        source: NOTICE_SOURCE.into(),
+        sticky: true,
+        dedupe_key: Some(thread_of(&q.id)),
+        channels: vec![IN_APP.into(), OS.into()],
+        ticket_id: ticket_id.filter(|t| !t.trim().is_empty()).map(str::to_string),
+        session_id: Some(q.session_id.clone()),
+        project_id: q.project_id.clone(),
+        ..Default::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicI64, Ordering};
+
+    #[test]
+    fn an_open_question_raises_a_sticky_os_notice_and_a_resolved_one_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Db::open(dir.path().join("q.db")).unwrap());
+        let qs = OwnerQuestions::new(db, Arc::new(Host::default()), Arc::new(QuestionLimits::default), Arc::new(|| 0)).unwrap();
+        let asker = Asker { session_id: "s1234567890".into(), role: Some("fullstack".into()), project_id: Some("p1".into()), ..Default::default() };
+        let q = qs.ask(&asker, &ask("sqlite")).unwrap();
+        let n = question_notice(&q, Some("ticket-1")).unwrap();
+        assert_eq!(n.id, notice_id(&q.id));
+        assert_eq!(n.title, "Question from fullstack (ticket-1)");
+        assert_eq!(n.body, "Which db?\nsqlite / pg (recommended: sqlite)");
+        assert_eq!(n.channels, vec!["inApp".to_string(), "os".to_string()]);
+        assert!(n.sticky);
+        assert_eq!(n.source, NOTICE_SOURCE);
+        assert_eq!((n.session_id.as_deref(), n.project_id.as_deref(), n.ticket_id.as_deref()), (Some("s1234567890"), Some("p1"), Some("ticket-1")));
+        let anon = OwnerQuestion { role: None, ..q.clone() };
+        assert_eq!(question_notice(&anon, None).unwrap().title, "Question from s1234567");
+        let answered = qs.answer(&QuestionAnswer { question_id: q.id.clone(), answer: Some("pg".into()), other_text: None }).unwrap();
+        assert!(question_notice(&answered, Some("ticket-1")).is_none());
+    }
 
     #[derive(Default)]
     struct Host(Mutex<Vec<(String, String)>>);

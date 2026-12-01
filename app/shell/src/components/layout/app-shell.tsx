@@ -17,6 +17,7 @@ import { usePluginsLoaded } from "@/plugins/use-plugins";
 import { useShortcuts } from "./use-shortcuts";
 import { NoticeSoundHost } from "./notice-sound-host";
 import { OsNoticeHost } from "./os-notice-host";
+import { MailNoticeHost } from "@/components/mail/mail-notice-host";
 import { ToastHost } from "./toast-host";
 import { PopoutDock, PopoutHost } from "@/components/session/popout-host";
 import { LostConnectionBanner } from "@/components/connect/lost-connection-banner";
@@ -81,6 +82,7 @@ export function AppShell({ headerActions, statusLeading }: Pick<ShellProps, "hea
       <StatusBar leading={statusLeading} />
       <ToastHost />
       <OsNoticeHost />
+      <MailNoticeHost />
       <NoticeSoundHost />
       <DialogHost />
       <GlobalWorkersHost />

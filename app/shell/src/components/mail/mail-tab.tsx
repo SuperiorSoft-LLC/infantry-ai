@@ -47,6 +47,15 @@ export function MailTab() {
   const [other, setOther] = useState<OwnerQuestion | null>(null);
 
   useEffect(() => ensureLoaded(), [ensureLoaded]);
+  // ASK-GLOBAL-1: a notice tap opens that mail's thread.
+  const focusId = useMail((s) => s.focusId);
+  const focus = useMail((s) => s.focus);
+  useEffect(() => {
+    const m = focusId ? messages[focusId] : undefined;
+    if (!m) return;
+    setOpenId(m.threadId);
+    focus(null);
+  }, [focusId, messages, focus]);
   useEffect(() => loadAttention(), [loadAttention]);
   const threads = useMemo(() => threadsOf(messages, folder, query), [messages, folder, query]);
   const open = threads.find((t) => t.threadId === openId) ?? threads[0] ?? null;

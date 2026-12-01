@@ -10,6 +10,7 @@ import { daemonStore } from "@/daemon/daemon";
 import { host } from "@/host";
 import { useUi } from "@/state/ui-state";
 import { readNotifySetting } from "./notice-sound-host";
+import { openNotice } from "@/components/mail/mail-notice-host";
 
 export function OsNoticeHost() {
   const ui = useUi();
@@ -24,7 +25,9 @@ export function OsNoticeHost() {
     const offFrames = daemonStore().getState().onFrame((env) => void os.frame(env));
     const offClicks = notify.onClick((key) => {
       const n = os.notices.get(key);
-      if (n?.sessionId) set("selectedAgentId", n.sessionId);
+      // ASK-GLOBAL-1: an owner mail or question notice opens that mail (or the question where it is answered).
+      if (/^(mail|question):/.test(key)) openNotice(key);
+      else if (n?.sessionId) set("selectedAgentId", n.sessionId);
       else if (n?.ticketId) set("dialog", "board");
     });
     return () => {
