@@ -11,6 +11,7 @@ mod frames;
 mod kjson;
 mod localrepo;
 mod personalapp;
+mod appaction;
 mod launcher;
 mod output;
 mod server;
