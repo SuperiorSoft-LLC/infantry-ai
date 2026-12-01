@@ -43,7 +43,8 @@ const own = (e: PointerEvent | MouseEvent) => {
   e.preventDefault();
 };
 
-export function ProjectPicker() {
+/** `compact` (MOBILE-HDR-1, the narrow title bar): the closed box shows only the current project's icon and a chevron. */
+export function ProjectPicker({ compact = false }: { compact?: boolean } = {}) {
   useProjectsLoaded();
   const projects = useProjects((s) => s.projects);
   const current = useProjects((s) => s.currentId);
@@ -53,7 +54,8 @@ export function ProjectPicker() {
   const [deleting, setDeleting] = useState<ProjectInfo | null>(null);
   const [name, setName] = useState("");
   const [dir, setDir] = useState("");
-  const label = projects.find((p) => p.id === current)?.name ?? (projects.length === 0 ? "No projects" : "Project");
+  const currentProject = projects.find((p) => p.id === current);
+  const label = currentProject?.name ?? (projects.length === 0 ? "No projects" : "Project");
   const save = () => {
     projectsStore().getState().saveProject({ name: name.trim(), directory: dir.trim() });
     setAdding(false);
@@ -69,10 +71,17 @@ export function ProjectPicker() {
     <>
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
-          <Button variant="outline" size="sm" className="min-w-0 max-w-48 shrink font-semibold">
-            <span className="truncate">{label}</span>
-            <ChevronDown className="text-muted-foreground" />
-          </Button>
+          {compact ? (
+            <Button variant="ghost" size="sm" aria-label={`Project: ${label}`} title={label} className="shrink-0 gap-0.5 px-1" data-testid="project-picker-compact">
+              {currentProject ? <ProjectIconBadge icon={projectIcon(currentProject)} size={24} /> : <FolderPlus />}
+              <ChevronDown className="text-muted-foreground" />
+            </Button>
+          ) : (
+            <Button variant="outline" size="sm" className="min-w-0 max-w-48 shrink font-semibold">
+              <span className="truncate">{label}</span>
+              <ChevronDown className="text-muted-foreground" />
+            </Button>
+          )}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-64">
           <DropdownMenuLabel>Projects</DropdownMenuLabel>

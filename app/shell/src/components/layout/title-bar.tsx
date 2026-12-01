@@ -9,7 +9,8 @@ import { useAttention } from "@/components/mail/use-mail";
 import { isMobile, useDaemon } from "@/daemon/daemon";
 import { askForConnectScreen } from "@/components/connect/connect-screen";
 import { ConnectionBadge } from "./connection-badge";
-import { useUi } from "@/state/ui-state";
+import { useLayout, useUi } from "@/state/ui-state";
+import { NarrowTitleBar } from "./narrow-title-bar";
 import { IconButton } from "@infantry/ui";
 import { AvatarStrip } from "@/components/agents/avatar-strip";
 import { Brand } from "./brand";
@@ -22,6 +23,9 @@ export function TitleBar({ headerActions }: { headerActions?: ReactNode } = {}) 
   const attention = useAttention(attentionCount);
   const askingSession = useAttention((s) => chipQuestionSession(s.questions));
   const host = useDaemon((s) => hostLabel(s.connection.url));
+  const layout = useLayout();
+  // MOBILE-HDR-1: below the left-panel breakpoint (layout.ts) the narrow bar takes over; the wide bar below is unchanged.
+  if (!layout.leftInline) return <NarrowTitleBar headerActions={headerActions} />;
   return (
     <header data-tauri-drag-region className="flex h-10 min-w-0 shrink-0 items-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] border-b bg-background pl-2 select-none sm:gap-2">
       <IconButton label={ui.leftOpen ? "Hide agents" : "Show agents"} onClick={() => ui.toggle("leftOpen")}>
