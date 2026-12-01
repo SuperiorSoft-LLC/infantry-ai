@@ -1,3 +1,8 @@
+<p align="center"><a href="https://github.com/SuperiorSoft-LLC/infantry-ai/stargazers"><img src="https://img.shields.io/github/stars/SuperiorSoft-LLC/infantry-ai?style=social" alt="GitHub stars"></a></p>
+
+> ⭐ **Thank you to everyone who has starred Infantry AI.** We are a small team, and even one new star now and then tells us someone finds this useful and keeps us going.
+> If Infantry AI helps you, a star is the easiest way to say so.
+
 > [!IMPORTANT]
 > **Attention:** we are currently refactoring our framework and rebuilding it on Rust, React and Tauri 2. Please be patient while we go through this process; we will be updating our wiki and license very soon.
 >
