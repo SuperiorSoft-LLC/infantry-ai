@@ -568,6 +568,105 @@ mod tests {
         assert!(mb.queued_recipients().is_empty());
     }
 
+    fn router_at(sessions: Vec<SessionInfo>) -> (Arc<Mailbox>, Arc<std::sync::atomic::AtomicI64>, Arc<Dir>, Arc<Turns>, MailRouter) {
+        let (mb, clock) = mailbox(MailLimits::default());
+        let dir = Arc::new(Dir::default());
+        *dir.0.lock().unwrap() = sessions;
+        let turns = Arc::new(Turns::default());
+        let r = MailRouter::new(mb.clone(), dir.clone(), turns.clone(), Arc::new(RouterConfig::default));
+        (mb, clock, dir, turns, r)
+    }
+
+    fn delivered_text(turns: &Turns, to: &str) -> String {
+        turns.0.lock().unwrap().iter().filter(|(s, _)| s == to).map(|(_, t)| t.clone()).collect::<Vec<_>>().join("\n")
+    }
+
+    /// MSG-DROP-1 trigger: cross-project mail. Every case is either delivered or refused with a reason the sender
+    /// sees; none is stored and then silently lost.
+    #[test]
+    fn cross_project_mail_is_delivered_or_refused_never_lost() {
+        // "w" (p2) was started by "pm" (p1): the starter pair may mail both ways; "q" (p2) is a stranger to p1.
+        let (mb, clock, _dir, turns, r) = router_at(vec![s("pm", "p1", "pm", false), s("w", "p2", "dev", false), s("q", "p2", "qa", false)]);
+        let MailResult::Sent(up) = r.send(&MailSendRequest { from: "w".into(), to: "pm".into(), body: "report up".into(), ..Default::default() }, false) else { panic!() };
+        let MailResult::Sent(down) = r.send(&MailSendRequest { from: "pm".into(), to: "w".into(), body: "go on".into(), ..Default::default() }, false) else { panic!() };
+        let MailResult::Refused(why) = r.send(&MailSendRequest { from: "q".into(), to: "pm".into(), body: "hi".into(), ..Default::default() }, false) else { panic!() };
+        assert!(why.starts_with("cross-project mail refused"), "{why}");
+        let MailResult::Refused(why) = r.send(&MailSendRequest { from: "pm".into(), to: "qa@beta".into(), body: "hi".into(), ..Default::default() }, false) else { panic!() };
+        assert!(why.starts_with("cross-project mail refused"), "{why}");
+        let MailResult::Sent(flagged) = r.send(&MailSendRequest { from: "pm".into(), to: "qa@beta".into(), body: "flagged".into(), allow_cross_project: true, ..Default::default() }, false) else { panic!() };
+        // A reply across projects follows its thread (no address check): q answers pm's flagged mail.
+        clock.fetch_add(20_000, Ordering::SeqCst);
+        r.tick();
+        let MailResult::Sent(reply) = r.send(&MailSendRequest { from: "q".into(), to: "x".into(), reply_to: Some(flagged.id.clone()), body: "answer across".into(), ..Default::default() }, false) else { panic!() };
+        clock.fetch_add(20_000, Ordering::SeqCst);
+        r.tick();
+        for m in [&up, &down, &flagged, &reply] {
+            let st = mb.message(&m.id).unwrap();
+            assert!(st.delivered_at.is_some() && matches!(st.state, MessageState::Delivered | MessageState::Answered), "{} -> {}: {:?}", m.from, m.to, st.state);
+        }
+        assert!(delivered_text(&turns, "pm").contains("answer across"));
+        assert_eq!(mb.all().len(), 4, "refused mail is never stored");
+    }
+
+    /// MSG-DROP-1 trigger: long replies. A 200 KB body is stored and handed to the console whole: no size cap cuts it.
+    #[test]
+    fn a_long_reply_is_delivered_whole() {
+        let (mb, clock, _dir, turns, r) = router_at(vec![s("a", "p1", "pm", false), s("b", "p1", "dev", false)]);
+        let body = format!("BEGIN {} END", "x".repeat(200_000));
+        let MailResult::Sent(m) = r.send(&MailSendRequest { from: "b".into(), to: "a".into(), body: body.clone(), ..Default::default() }, false) else { panic!() };
+        clock.fetch_add(20_000, Ordering::SeqCst);
+        r.tick();
+        let stored = mb.message(&m.id).unwrap();
+        assert_eq!(stored.state, MessageState::Delivered);
+        assert_eq!(stored.body.len(), body.len());
+        let text = delivered_text(&turns, "a");
+        assert!(text.contains(&body), "the console got the whole body ({} of {} chars)", text.len(), body.len());
+    }
+
+    /// MSG-DROP-1 trigger: replies off-thread (no replyTo, an explicit new thread, past the thread ceiling) all reach
+    /// the sender; a replyTo past the ceiling and a burst past the sender limit are REFUSED with a reason, not lost.
+    #[test]
+    fn off_thread_replies_reach_the_sender_and_limits_refuse_loudly() {
+        let (mb, clock, _dir, turns, r) = router_at(vec![s("a", "p1", "pm", false), s("b", "p1", "dev", false)]);
+        let MailResult::Sent(ask) = r.send(&MailSendRequest { from: "a".into(), to: "b".into(), body: "question".into(), ..Default::default() }, false) else { panic!() };
+        let MailResult::Sent(plain) = r.send(&MailSendRequest { from: "b".into(), to: "a".into(), body: "answer, no replyTo".into(), ..Default::default() }, false) else { panic!() };
+        let MailResult::Sent(fresh) = r.send(&MailSendRequest { from: "b".into(), to: "a".into(), thread_id: Some("topic:other".into()), body: "answer, new thread".into(), ..Default::default() }, false) else { panic!() };
+        assert_eq!(plain.thread_id, ask.thread_id, "no replyTo between the same pair lands in their thread");
+        assert_ne!(fresh.thread_id, ask.thread_id);
+        clock.fetch_add(20_000, Ordering::SeqCst);
+        r.tick();
+        for m in [&plain, &fresh] {
+            assert_eq!(mb.message(&m.id).unwrap().state, MessageState::Delivered);
+        }
+        let text = delivered_text(&turns, "a");
+        assert!(text.contains("answer, no replyTo") && text.contains("answer, new thread"), "{text}");
+        // The sender limit (12 per 10 min by default): the 13th mail in the window is refused with the setting to change.
+        let mut refused = None;
+        for i in 0..20 {
+            if let MailResult::Refused(why) = r.send(&MailSendRequest { from: "b".into(), to: "a".into(), body: format!("burst {i}"), ..Default::default() }, false) {
+                refused = Some((i, why));
+                break;
+            }
+        }
+        let (at, why) = refused.expect("the sender limit refuses");
+        assert!(why.starts_with("rate limit") && why.contains("NOT sent"), "{why}");
+        assert_eq!(at, 10, "b already sent 2 of its 12");
+        // Past the thread ceiling a plain mail rolls into a fresh thread; a replyTo into the full thread is refused.
+        let (mb2, _c, _d, _t, r2) = router_at(vec![s("a", "p1", "pm", false), s("b", "p1", "dev", true)]);
+        let mut last = None;
+        for i in 0..60 {
+            let from = if i % 2 == 0 { "a" } else { "b" };
+            let to = if i % 2 == 0 { "b" } else { "a" };
+            mb2.send(&MailSendRequest { from: from.into(), to: to.into(), body: format!("m{i}"), ..Default::default() }, true);
+            last = mb2.all().last().cloned();
+        }
+        let full = last.unwrap();
+        let MailResult::Sent(rolled) = r2.send(&MailSendRequest { from: "b".into(), to: "a".into(), body: "after the ceiling".into(), ..Default::default() }, false) else { panic!() };
+        assert_ne!(rolled.thread_id, full.thread_id);
+        let MailResult::Refused(why) = r2.send(&MailSendRequest { from: "a".into(), to: "x".into(), reply_to: Some(full.id.clone()), body: "reply into the full thread".into(), ..Default::default() }, false) else { panic!() };
+        assert!(why.starts_with("conversation ceiling reached"), "{why}");
+    }
+
     /// MSG-DROP-1: mail still QUEUED when the daemon stops is loaded again and delivered after the restart.
     #[test]
     fn queued_mail_survives_a_restart_and_is_delivered() {
