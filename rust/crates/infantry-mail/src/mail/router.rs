@@ -381,8 +381,12 @@ impl Delivery<'_> {
     fn deliver_to(&self, session_id: &str, message: &Message, rest: &[Message]) -> DeliveryOutcome {
         let r = self.router;
         let Some(s) = r.dir.session(session_id) else {
-            return if is_automation(&message.to) || ["human", "owner", "user"].iter().any(|h| message.to.eq_ignore_ascii_case(h)) {
-                // The owner reads in the inbox: it never takes a turn.
+            // MSG-DROP-1: the owner reads in the inbox and never takes a turn, so being stored there IS delivery: the
+            // message and every other one queued for the owner are DELIVERED (unread), never left QUEUED forever.
+            if message.to_owner() {
+                return DeliveryOutcome::Delivered { also_delivered: rest.iter().map(|m| m.id.clone()).collect() };
+            }
+            return if is_automation(&message.to) {
                 DeliveryOutcome::Retry("read in the inbox".into())
             } else {
                 DeliveryOutcome::Failed(format!("unknown recipient session '{}'", message.to))
@@ -411,6 +415,10 @@ impl MailDelivery for Delivery<'_> {
     }
 
     fn wakes(&self, m: &Message) -> bool {
+        // MSG-DROP-1: owner mail wakes nobody, so no debounce holds it back from the inbox.
+        if m.to_owner() {
+            return true;
+        }
         let age = self.now - m.sent_at;
         if age >= self.cfg.wake_max_ms {
             return true;
@@ -503,6 +511,87 @@ mod tests {
         assert_eq!(mb.pending_count("pm"), 0);
         assert!(mb.queued_recipients().is_empty());
         assert!(mb.all().iter().all(|m| m.state != MessageState::Queued));
+    }
+
+    /// MSG-DROP-1: mail to the human (`user`, `owner`, `human`) is in the owner's inbox the moment it is stored, so it
+    /// is DELIVERED at once (nobody takes a turn) under the production wake policy; it never sits QUEUED, so the sender
+    /// is not told "QUEUED" forever and the tick does not re-pump the owner's whole backlog every few seconds.
+    #[test]
+    fn mail_to_the_owner_is_delivered_at_once_not_left_queued() {
+        let (mb, clock) = mailbox(MailLimits::default());
+        let dir = Arc::new(Dir::default());
+        *dir.0.lock().unwrap() = vec![s("pm", "p1", "pm", false)];
+        let turns = Arc::new(Turns::default());
+        let r = MailRouter::new(mb.clone(), dir, turns.clone(), Arc::new(RouterConfig::default));
+        for to in ["user", "owner", "Human"] {
+            let MailResult::Sent(m) = r.send(&MailSendRequest { from: "pm".into(), to: to.into(), body: "status".into(), ..Default::default() }, false) else { panic!("{to}") };
+            let now = mb.message(&m.id).unwrap();
+            assert_eq!(now.state, MessageState::Delivered, "mail to {to} must be delivered at once");
+            assert!(now.delivered_at.is_some() && !now.read(), "delivered, still unread for the owner");
+        }
+        // A reply to the owner's own mail (recipient inherited from the original) is delivered the same way.
+        let MailResult::Sent(o) = r.send_as(crate::mail::unit::OWNER, &MailSendRequest { to: "pm".into(), body: "how is it going?".into(), ..Default::default() }) else { panic!() };
+        let MailResult::Sent(re) = r.send(&MailSendRequest { from: "pm".into(), to: "ignored".into(), reply_to: Some(o.id.clone()), body: "fine".into(), ..Default::default() }, false) else { panic!() };
+        assert_eq!(re.to, "owner");
+        assert_eq!(mb.message(&re.id).unwrap().state, MessageState::Delivered);
+        // Nothing is left for the tick, and the owner never took a turn.
+        clock.fetch_add(600_000, Ordering::SeqCst);
+        r.tick();
+        assert!(mb.queued_recipients().iter().all(|q| q == "pm"), "only the pm's mail may still wait: {:?}", mb.queued_recipients());
+        assert!(turns.0.lock().unwrap().iter().all(|(s, _)| s == "pm"), "the owner never takes a turn");
+    }
+
+    /// MSG-DROP-1: A -> B while B is busy, then B's reply -> A while A is idle, under the production wake policy (20 s
+    /// debounce): each reaches its console once the debounce passed and the recipient is free, and nothing stays QUEUED.
+    #[test]
+    fn a_reply_to_a_busy_then_idle_session_reaches_it() {
+        let (mb, clock) = mailbox(MailLimits::default());
+        let dir = Arc::new(Dir::default());
+        *dir.0.lock().unwrap() = vec![s("a", "p1", "pm", false), s("b", "p1", "dev", true)];
+        let turns = Arc::new(Turns::default());
+        let r = MailRouter::new(mb.clone(), dir.clone(), turns.clone(), Arc::new(RouterConfig::default));
+        let MailResult::Sent(ab) = r.send(&MailSendRequest { from: "a".into(), to: "b".into(), body: "do x".into(), ..Default::default() }, false) else { panic!() };
+        // B's turn ends inside the debounce window: the idle pump leaves it for the tick, which delivers it later.
+        dir.0.lock().unwrap()[1].busy = false;
+        r.session_idle("b");
+        assert_eq!(mb.message(&ab.id).unwrap().state, MessageState::Queued);
+        clock.fetch_add(20_000, Ordering::SeqCst);
+        r.tick();
+        assert_eq!(mb.message(&ab.id).unwrap().state, MessageState::Delivered);
+        let MailResult::Sent(ba) = r.send(&MailSendRequest { from: "b".into(), to: "x".into(), reply_to: Some(ab.id.clone()), body: "done x".into(), ..Default::default() }, false) else { panic!() };
+        assert_eq!(ba.to, "a");
+        clock.fetch_add(20_000, Ordering::SeqCst);
+        r.tick();
+        assert_eq!(mb.message(&ba.id).unwrap().state, MessageState::Delivered);
+        let to_a: Vec<String> = turns.0.lock().unwrap().iter().filter(|(s, _)| s == "a").map(|(_, t)| t.clone()).collect();
+        assert!(to_a.iter().any(|t| t.contains("done x")), "a's console got the reply: {to_a:?}");
+        assert!(mb.queued_recipients().is_empty());
+    }
+
+    /// MSG-DROP-1: mail still QUEUED when the daemon stops is loaded again and delivered after the restart.
+    #[test]
+    fn queued_mail_survives_a_restart_and_is_delivered() {
+        use crate::mail::store::MemoryMailStore;
+        let store: Arc<dyn crate::mail::store::MailStore> = Arc::new(MemoryMailStore::default());
+        let mk = || Arc::new(Mailbox::with(store.clone(), Arc::new(MailLimits::default), Arc::new(|| 1_000_000), Arc::new(|| uuid::Uuid::new_v4().to_string())));
+        let dir = Arc::new(Dir::default());
+        *dir.0.lock().unwrap() = vec![s("a", "p1", "pm", false), s("b", "p1", "dev", true)];
+        let before = mk();
+        let r = MailRouter::new(before.clone(), dir.clone(), Arc::new(Turns::default()), Arc::new(RouterConfig::default));
+        let MailResult::Sent(m) = r.send(&MailSendRequest { from: "b".into(), to: "a".into(), body: "report".into(), ..Default::default() }, false) else { panic!() };
+        dir.0.lock().unwrap()[0].busy = true;
+        drop(r);
+        let after = mk();
+        after.load();
+        assert_eq!(after.message(&m.id).unwrap().state, MessageState::Queued);
+        let later = Arc::new(Mailbox::with(store.clone(), Arc::new(MailLimits::default), Arc::new(|| 1_000_000 + 120_000), Arc::new(|| uuid::Uuid::new_v4().to_string())));
+        later.load();
+        dir.0.lock().unwrap()[0].busy = false;
+        let turns = Arc::new(Turns::default());
+        let r2 = MailRouter::new(later.clone(), dir, turns.clone(), Arc::new(RouterConfig::default));
+        r2.tick();
+        assert_eq!(later.message(&m.id).unwrap().state, MessageState::Delivered);
+        assert_eq!(turns.0.lock().unwrap().len(), 1);
     }
 
     /// MAIL-ACTOR-1: a session reading another session's mail (the `mail_read` frame) leaves it unread for its recipient.
