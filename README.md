@@ -4,8 +4,8 @@
 > If Infantry AI helps you, a star is the easiest way to say so.
 
 > **Why this exists.** I am the sole developer of this project, a self-taught developer who lost my job to AI.
-> My purpose is to keep the power of AI with the open source community, so big corporations do not have full control of it.
-> Supporting this project supports open source and the fight for AI to be free.
+> My purpose is to keep the power of AI with the open source community, so big corporations do not control the narrative.
+> Supporting this project supports open source and a means to build a market without big corporations.
 
 > [!IMPORTANT]
 > **Attention:** we are currently refactoring our framework and rebuilding it on Rust, React and Tauri 2. Please be patient while we go through this process; we will be updating our wiki and license very soon.
