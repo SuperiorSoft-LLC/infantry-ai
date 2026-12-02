@@ -1,3 +1,7 @@
+<p align="center"><img src="https://img.shields.io/badge/status-alpha-orange" alt="Status: alpha"></p>
+
+> **Infantry AI is in alpha.** Expect breaking changes, rough edges and missing features. Please [report issues](https://github.com/SuperiorSoft-LLC/infantry-ai/issues).
+
 <p align="center"><a href="https://github.com/SuperiorSoft-LLC/infantry-ai/stargazers"><img src="https://img.shields.io/github/stars/SuperiorSoft-LLC/infantry-ai?style=social" alt="GitHub stars"></a></p>
 
 > ⭐ **Thank you to everyone who has starred Infantry AI.** This is a one-person project, and even one new star now and then tells me someone finds it useful and keeps me going.
