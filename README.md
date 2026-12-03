@@ -1,3 +1,16 @@
+<p align="center"><img src="https://img.shields.io/badge/status-alpha-orange" alt="Status: alpha"></p>
+
+> **Infantry AI is in alpha.** Expect breaking changes, rough edges and missing features. Please [report issues](https://github.com/SuperiorSoft-LLC/infantry-ai/issues).
+
+<p align="center"><a href="https://github.com/SuperiorSoft-LLC/infantry-ai/stargazers"><img src="https://img.shields.io/github/stars/SuperiorSoft-LLC/infantry-ai?style=social" alt="GitHub stars"></a></p>
+
+> ⭐ **Thank you to everyone who has starred Infantry AI.** This is a one-person project, and even one new star now and then tells me someone finds it useful and keeps me going.
+> If Infantry AI helps you, a star is the easiest way to say so.
+
+> **Why this exists.** I am the sole developer of this project, a self-taught developer who lost my job to AI.
+> My purpose is to keep the power of AI with the open source community, so big corporations do not control the narrative.
+> Supporting this project supports open source and a means to build a market without big corporations.
+
 > [!IMPORTANT]
 > **Attention:** we are currently refactoring our framework and rebuilding it on Rust, React and Tauri 2. Please be patient while we go through this process; we will be updating our wiki and license very soon.
 >
