@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The ONE spawn seam. A console program started from a GUI/daemon process on Windows gets its own visible console window
 //! unless `CREATE_NO_WINDOW` is set. Build every `std::process::Command` with [`command`] (or call [`NoWindow::no_window`]

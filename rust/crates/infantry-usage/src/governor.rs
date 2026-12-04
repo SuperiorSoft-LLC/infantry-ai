@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The per-account "workers allowed" answer: one flat line per meter that a script (the usage governor) or a card
 //! reads without re-deriving the pacing rule. Served as the `usage_workers` frame (`usage_workers_get`), and folded

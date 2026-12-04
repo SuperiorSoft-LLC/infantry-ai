@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `status`: when the snapshot in a folder was taken, from where, and what it holds (from its manifest).
 use crate::manifest;

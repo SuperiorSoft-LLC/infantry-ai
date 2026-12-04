@@ -1,10 +1,10 @@
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 # Copyright (c) SuperiorSoft LLC
 [package]
 name = "infantry-scripting"
 version.workspace = true
 edition = "2021"
-license = "MPL-2.0"
+license = "Apache-2.0"
 description = "Infantry AI scripting (L1 platform): sandboxed Lua 5.2 engine (mlua), the ih.* binding through a host trait, the two-phase action dispatcher, hooks on the event bus, timers, exec, the script store and run stats."
 publish = false
 

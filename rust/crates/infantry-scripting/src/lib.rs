@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Infantry AI scripting (platform layer): run the owner's Lua scripts daemon-side, no model, no tokens.
 //!

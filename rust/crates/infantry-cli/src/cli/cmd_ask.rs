@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! ASK-1 / MAIL-OWNER-1: `infantry ask --question "<q>" --option "<label>[|<description>]" --option ... --recommend <label>
 //! --reason "<why>" [--default-after <min>]`: an agent asks the owner ONE decision, non-blocking (the Kotlin CLI's

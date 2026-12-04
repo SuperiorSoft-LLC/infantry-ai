@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) SuperiorSoft LLC
 # DOCS-ENV-1: fail when a staged plugin TEXT file (module.json, ui js/css/html, md, any non-binary file) carries a local
 # or staging address: 127.0.0.1, localhost or "(staging)". A prod package that ships one makes a broken call or link for
 # the user (Infantry_Sites shipped http://127.0.0.1:18953 in 0.8.4 and 0.8.5). Binary files (wasm components, exes) are

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry runner pair|up|bearer|connect|add|list|check|test|rotate|detach|audit` (RUNNER-POOL-5, RunnerCli.kt): the same
 //! words, flags, printed text and exit codes. `pair`, `up`, `bearer`, `connect`, `add`, `check`, `test`, `rotate` and

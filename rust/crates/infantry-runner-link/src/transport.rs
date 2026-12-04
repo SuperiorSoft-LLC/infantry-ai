@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The link transport: a WebSocket at [`wire::PATH`], one request frame and one answer frame per call (the caller's id
 //! and credential in the upgrade headers). [`call`] is the orchestrator end, [`serve`] the runner end. Blocking I/O, one

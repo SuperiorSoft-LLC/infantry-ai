@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `file-tail`: the lines appended to a file since the last read. A line still being written waits for its newline, so a
 //! UTF-8 character is never cut; a file that shrank (replaced or truncated) is read again from its start.

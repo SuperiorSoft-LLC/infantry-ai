@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The user's real PATH. A process started by an installer or updater inherits THAT process's environment, not the user's login
 //! PATH, so a CLI the user installed (`claude`) is "not found". On Windows the machine and user `Path` live in the registry; this

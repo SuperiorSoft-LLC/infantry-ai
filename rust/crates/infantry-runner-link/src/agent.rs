@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The runner agent's main: `--port N [--host H] [--advertise H] [--state DIR] [--name NAME] [--rotate]`. It prints its
 //! endpoint, its long-lived bearer and a one-time pairing code (the Kotlin runner's `INFANTRY RUNNER` block), then serves

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The `health` frame (RUST-WIRE-2), natively: the same report as Kotlin's DAEMON-HEALTH-1 `HealthReport` (daemon row,
 //! plugins, MCP bridges per session, hooks, free memory and disk, environment facts with the owner's off-limits ports,

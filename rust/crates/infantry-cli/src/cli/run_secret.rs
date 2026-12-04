@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! SECRETS-3: `infantry run --secret <name> [--secret <name>]... [--project <id>] -- <cmd...>`.
 //!

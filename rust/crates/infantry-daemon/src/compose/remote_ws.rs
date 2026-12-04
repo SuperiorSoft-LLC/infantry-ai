@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RR-7 daemon side: the runner-side harness probe (usage and context window read the CLI's own files ON the runner), the
 //! host the workspace code (`infantry-runner-pool::workspace`) asks for runners and git credentials, and the observer that

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The on-disk copy of a session's frame history (CHANGES-PERSIST-1): one JSON line per frame, `{"s":<sequence>,"f":<encoded
 //! frame>}`, in `<state dir>/session-frames/<session id>.jsonl`. The daemon appends each frame it emits and reads the tail

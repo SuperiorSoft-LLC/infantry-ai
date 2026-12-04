@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The mail frames: `mail_send`, `mail_read`, `mail_inbox`, `mail_outbox`, `mail_thread`, `mail_threads`,
 //! `mail_waiting`. Every mailbox change is also broadcast as a `mail` frame (a refusal as `mail_refused`).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The `limits.secrets.*` settings the vault reads, each with its declared default and range (Kotlin `LimitRegistry`).
 //! A value outside the range is clamped; an unset or non-numeric value is the default.

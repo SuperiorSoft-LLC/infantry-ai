@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The legacy backend process: the Kotlin daemon, started headless on a private loopback port. It shares the Rust
 //! daemon's DATABASE (`INFANTRY_DB` = `<state>/infantry.db`) but has its OWN state dir, [`LEGACY_DIR`] under the Rust

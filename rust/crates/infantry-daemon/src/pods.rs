@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Pods (Kotlin `Orchestrator` + `PodSpec` + `PodValidator` + `RetryFeedback`): a pod is a DAG of nodes, each node a
 //! prompt run as an unattended session. Ready nodes start up to the pod's concurrency; a node whose upstream failed,

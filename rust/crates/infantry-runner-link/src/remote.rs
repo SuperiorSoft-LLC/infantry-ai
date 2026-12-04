@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! [`RemoteRunner`]: the [`Runner`] trait over a paired runner link, so a harness cannot tell a remote runner from the
 //! local one.

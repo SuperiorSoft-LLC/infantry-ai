@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Approval rules: what `allow_always` remembers per project. A non-shell tool's rule allows every call of that
 //! tool; a shell tool's (`Bash`, `PowerShell`) allows calls whose first word is the rule's prefix and that carry no

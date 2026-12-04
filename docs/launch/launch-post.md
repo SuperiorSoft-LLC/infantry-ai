@@ -22,7 +22,7 @@ Everything runs on your machine or your own server. There is no Infantry AI clou
 
 This is an early preview, not 1.0. The Windows installer is not code-signed yet, and macOS and Linux desktop apps are not packaged (the headless server runs anywhere). Known issues are listed in the README.
 
-The core is MPL-2.0 and the rest is Apache-2.0. You can try the whole loop with opencode's free models.
+It is all Apache-2.0. You can try the whole loop with opencode's free models.
 
 Download and docs: [link]
 

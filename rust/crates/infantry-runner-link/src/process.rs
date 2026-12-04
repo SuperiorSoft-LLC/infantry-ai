@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The Rust runner's process backend: a link [`Backend`] over any [`Runner`] (a composition root passes the local one), so a
 //! [`crate::RemoteRunner`] on another machine drives processes here.

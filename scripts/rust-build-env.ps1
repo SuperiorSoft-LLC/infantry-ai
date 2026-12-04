@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) SuperiorSoft LLC
 # Dot-source before any Rust build: . scripts/rust-build-env.ps1 [-Owner]
 # RUST-BUILD-SPEED-1. Every value is a named setting; override by setting the variable first.
 param([switch]$Owner)

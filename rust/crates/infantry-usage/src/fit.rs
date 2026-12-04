@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! USAGE-FIT: what drives the plan meter. Pure computation over the pace samples (every percent step of a window) and
 //! the recorded model requests. No model calls, no writes.

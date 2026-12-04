@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! SVC-8: the hosting plugin, staged the way the release stages it (rust/plugins/stage-external.sh, prod), loads in a
 //! daemon that starts from a clean state dir and answers its Sites frame with no manual install, and a later stage (an update of an

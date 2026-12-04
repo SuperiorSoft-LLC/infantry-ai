@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RUST PARITY (agent registry edits and live roster): `agent_save`, `agent_delete`, `agent_swap`, `agent_roster` and
 //! `agent_switch` answer on a fresh state dir (none falls to "does not serve that frame yet"), and the

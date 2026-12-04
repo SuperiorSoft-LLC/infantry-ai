@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry project list | create <name> | delete <id> [--force] | find <query> | config get|set|unset <id> ... |
 //! routing <id> [--file <rules.json> | --clear] | branches <id> | rename <id> <name> | base <id> [<branch>|--clear]`.

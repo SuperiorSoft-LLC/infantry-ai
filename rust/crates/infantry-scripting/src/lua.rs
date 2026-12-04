@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The Lua engine: Lua 5.2 (mlua `lua52`, vendored), one fresh sandboxed state per run.
 //!

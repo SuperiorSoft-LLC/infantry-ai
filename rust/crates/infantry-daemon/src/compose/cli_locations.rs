@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `cli_locations` / `cli_location_set` (CLIPATH-1): where each harness CLI runs from, and the user's override of it, per
 //! harness. The CLI list and the default lookup are the installer's ([`HarnessInstall`]), so this unit names no harness.

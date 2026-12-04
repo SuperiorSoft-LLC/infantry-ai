@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! A child process in a pseudo-terminal: ConPTY on Windows (called directly), openpty elsewhere (portable-pty).
 //!

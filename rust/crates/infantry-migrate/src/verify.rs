@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `verify`: is the copy whole, can the Rust side read all of it, and how far has each side moved since the snapshot.
 //!

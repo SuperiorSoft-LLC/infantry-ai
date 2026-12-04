@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! AGENT-OWNER-TOKEN-1: an agent session's raw `/ws` connection is never the owner. Every session is lent its own token
 //! (as `INFANTRY_TOKEN`, in place of the owner's); a connection presenting it is that session's agent: owner-only setting

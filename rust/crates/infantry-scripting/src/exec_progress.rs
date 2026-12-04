@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! PARITY-AUDIT-1 #10: `infantry_exec`'s `progress` argument. Turns a job's output lines into `infantry_progress`
 //! reports for the calling session's card.

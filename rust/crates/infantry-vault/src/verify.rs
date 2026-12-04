@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The OS user check behind reveal, copy and backup (VAULT-REVEAL-1): the person at this computer proves they are the
 //! signed-in user. Windows: Windows Hello (WinRT `UserConsentVerifier`: PIN, fingerprint or face). Where Hello is not

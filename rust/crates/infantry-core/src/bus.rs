@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! In-process event bus: a broadcast of [`Envelope`]s (frames to fan out to clients) and a
 //! broadcast of [`NamedEvent`]s (internal events by name, e.g. "session.ended").

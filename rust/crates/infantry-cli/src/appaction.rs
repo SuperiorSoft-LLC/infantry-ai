@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! CAL-AGENT-1: ask an app on the person's BattalionOS to run one of its actions (app.json `actions`, e.g. a calendar's
 //! `events.add`). This only WRITES a request into the OS's inbox (`<home>/inbox/<rid>.json`, op `action`) and reads the

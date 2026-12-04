@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! user-added plugin sources, stored on the daemon so every connected client (desktop, web, phone) sees the same
 //! list. A *source* is laid out like the plugins folder (`<source>/{official,core}/<Module>/module.json`) and is either a

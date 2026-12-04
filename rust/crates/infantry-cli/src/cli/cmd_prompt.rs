@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry prompt answer <promptId> [--answer <label>]... [--text <t>] | --escalate` (NEEDS-INPUT-1): a PM answers a
 //! question an agent is blocked on (the card routed to it by `questions.route`), or hands it to the owner. The answer

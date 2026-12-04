@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RR-5: an interactive (pty) process on a runner in this process (port 0), driven by the orchestrator's [`RemoteRunner`]:
 //! the screen it draws is read with `screen()` (the orchestrator's own vt100 over the pushed bytes), `resize` changes the

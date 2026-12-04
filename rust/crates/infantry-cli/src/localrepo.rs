@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! LOCAL-REPO-1: private local app repos. `infantry app publish <dir> --repo <name>` packs a built BattalionOS app
 //! (a folder holding `app.json`) into a `.bosapp`, signs it with this device's local key, bumps its version and writes

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // VENDORED for the MIN-TASKBAR-1 contract test from BattalionOS origin/battalion-os @ babe8ec, crates/battalion-desktop/ui/src/frames.ts. Do not edit: copy again.
 // The bridge between an app's page (in a frame the shell made) and the OS (docs/commands.md, "The page in a frame"). Pure: no DOM, so
 // identity and the allow list are tested without a window.

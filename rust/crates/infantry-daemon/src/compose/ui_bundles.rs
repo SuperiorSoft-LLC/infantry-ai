@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! WEBUI-1: the web UI halves of plugins, served over the daemon's own port to every app host (desktop, browser, phone).
 //!

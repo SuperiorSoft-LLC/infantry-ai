@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Stream-json records (`--output-format stream-json`, one JSON object per line: `system`, `assistant`, `user`, `result`) read as
 //! structured events. The record shape is a de-facto standard several agent CLIs share; the reader names no vendor.

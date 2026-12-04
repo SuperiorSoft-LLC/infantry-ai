@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The scripted provider (`INFANTRY_PROVIDER=stub`): spawns nothing and replays the Kotlin stub's default script
 //! (`ScriptedRunner.kt` / `StubScript.default()`), so the conformance suite and UI work run with no provider CLI.

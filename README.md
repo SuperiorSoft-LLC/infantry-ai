@@ -14,7 +14,7 @@
 > [!IMPORTANT]
 > **Attention:** we are currently refactoring our framework and rebuilding it on Rust, React and Tauri 2. Please be patient while we go through this process; we will be updating our wiki and license very soon.
 >
-> Our license keeps the same structure: the core code for managing plugins and abstraction, called **BattalionOS**, is **MPL-2.0**, while the specifics, such as the entire Orchestrator, the Agents and anything else that is business-specific, will always be **Apache-2.0**.
+> License: Infantry AI (this repository: the Orchestrator, the Agents, the daemon and everything else here) is **Apache-2.0**. **BattalionOS**, the OS core for managing plugins and abstraction, is **MPL-2.0** in its own repository.
 
 <p align="center"><img src="assets/branding/infantry-ai-emblem.png" alt="Infantry AI emblem" width="220"></p>
 
@@ -78,13 +78,13 @@ More shots: [Settings](assets/screenshots/rust/rust-11-settings-modal-dark.png),
 
 Infantry AI is an AI framework. It is no longer only a project-management app: it is the components to build something else. You can build a completely new application with it, or use the platform itself to build the application you want. The AI is no longer just the builder: the agents are the cells of the body, and they evolve the application into something else. The project-management board is one app built on this framework. See [docs/VISION.md](docs/wiki/index.md).
 
-Infantry AI runs on BattalionOS, the MPL-2.0 core and shell (daemon, protocol, runner, desktop shell). Infantry AI (formerly AgentHQ) is the command post for coding agents built on it. You file tickets on a board, give each one a role
+Infantry AI runs on BattalionOS, the OS core and shell (MPL-2.0, its own repository). Infantry AI (formerly AgentHQ) is the command post for coding agents built on it. You file tickets on a board, give each one a role
 (full-stack engineer, QA, PM, ...) and a provider (Claude Code, opencode, pi, or any CLI you describe in a JSON file),
 and Infantry AI starts the agent on its own git branch and worktree, keeps its mail, progress and shared project
 knowledge in one daemon, and lets you watch, steer and merge the work from your desktop or your phone. The daemon runs
 on your machine or on your own server: your code, keys and agent output never pass through a third-party service.
 
-**Foundation and free, on purpose.** <!-- shared:license_line -->BattalionOS, the core and shell (the daemon, protocol, runner and desktop shell), is the foundation: it is licensed MPL-2.0 to protect its integrity, so apps and plugins can rely on a stable base that does not break, with backward compatibility as the promise. Everything built on top (the SDKs, the UI core, the apps and every plugin) is free under Apache-2.0: build, fork, sell and extend it without copyleft.<!-- /shared:license_line --> See [Licensing](docs/wiki/licensing.md) (draft, not yet in effect).
+**Foundation and free, on purpose.** <!-- shared:license_line -->Infantry AI is free under Apache-2.0, all of it: the daemon, protocol, runner, CLI, SDKs, UI core, the apps and every plugin. Build, fork, sell and extend it without copyleft. It runs on BattalionOS, the OS core and shell, which lives in its own repository under MPL-2.0 to protect its integrity, so apps and plugins can rely on a stable base that does not break, with backward compatibility as the promise.<!-- /shared:license_line --> See [Licensing](docs/wiki/licensing.md) (draft, not yet in effect).
 
 > **Status: early preview.** The app is used daily by its own team, but it is not 1.0. Read
 > [Roadmap and known issues](#roadmap-and-known-issues) before you rely on it.
@@ -175,7 +175,7 @@ agent CLI harness, is a plugin with a `module.json`. Write your own in a few min
 - [Harnesses and providers](docs/wiki/providers-and-models.md): the harness API, adding a harness or a provider
 - [Runners](docs/wiki/remote-runners.md): local and remote runners, setup, update, troubleshooting
 - [Settings](docs/wiki/reference/settings.md): scopes and the cost-saving defaults
-- [Licensing](docs/wiki/licensing.md) (draft): core MPL-2.0 vs Apache-2.0 per module, and the compatibility promise
+- [Licensing](docs/wiki/licensing.md): Apache-2.0 throughout, third-party carve-outs, and the compatibility promise
 
 Build and preview the wiki site locally (MkDocs + Material, strict: a broken link fails; nothing is published):
 `infantry script run wiki --args '{"mode":"serve","port":8899}'` (or `"mode":"build"` to write
@@ -463,19 +463,21 @@ Starring the repository and filing good bug reports help too.
 
 **<!-- shared:license_footer -->BattalionOS is a community effort; the rest is yours.<!-- /shared:license_footer -->**
 
-Infantry AI is licensed per directory. Every source file names its license in an `SPDX-License-Identifier` header.
+Infantry AI is licensed under **Apache-2.0** (LICENSE-2, owner decision 2026-12-04). Every source file names its license in an `SPDX-License-Identifier` header.
 
 | License | What it covers |
 |---|---|
-| **MPL-2.0** (BattalionOS, the core) | `superiorSoftLibrary/infantryProtocol`, `superiorSoftLibrary/infantryCore`, `superiorSoftLibrary/infantryRunner`, `superiorSoftLibrary/infantry`, and the reserved `plugins/core/` |
-| **Apache-2.0** (everything else) | the plugin API and host, the SDKs, the board, the UI core, the apps, `samples/`, `plugins/`, `docs/`, `docker/`, `scripts/` and the build files |
+| **Apache-2.0** | all SuperiorSoft code and docs in this repository: the daemon, protocol, runner and CLI, the plugin API and host, the SDKs, the board, the UI core, the apps, `samples/`, `plugins/`, `docs/`, `docker/`, `scripts/` and the build files |
+| **Third party** (its own license) | vendored and bundled code, never relabelled; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) |
 | **Neither** (trademark) | the name "Infantry AI", the logo and the emblem |
 
-- Full license texts: [LICENSES/](LICENSES/) ([MPL-2.0](LICENSES/MPL-2.0.txt), [Apache-2.0](LICENSES/Apache-2.0.txt)); the root [LICENSE](LICENSE) is the Apache-2.0 text, each MPL module has its own `LICENSE`.
+BattalionOS, the OS Infantry AI runs on, is MPL-2.0 in its own repository.
+
+- Full license text: the root [LICENSE](LICENSE) (also [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt)).
 - Directory by directory: [docs/LICENSE-MAP.md](docs/LICENSE-MAP.md). In plain words: [Licensing](docs/wiki/licensing.md).
 - Trademark policy: [docs/legal/TRADEMARK.md](docs/legal/TRADEMARK.md). Contributor agreement: [docs/legal/CLA.md](docs/legal/CLA.md).
 
-> **Draft.** The split is applied but not official until the public launch. Not legal advice.
+> Not legal advice.
 
 ## Building from source
 

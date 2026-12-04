@@ -1,4 +1,17 @@
-# LICENSE-MAP: directory-by-directory license split (APPLIED)
+# LICENSE-MAP: one license, Apache-2.0 (LICENSE-2, 2026-12-04)
+
+> **Current (LICENSE-2, owner decision 2026-12-04: "Set the Infantry app as Apache and BattalionOS as MPL").** All
+> SuperiorSoft code and docs in this repository are **Apache-2.0**, including the modules that sections 1-8 below list as
+> MPL-2.0 (`infantryProtocol`, `infantryCore`, `infantryRunner`, `infantry`, the reserved `plugins/core/`, and the Rust core
+> crates). One root `LICENSE` holds the Apache text (also `LICENSES/Apache-2.0.txt`); the per-module MPL `LICENSE` files and
+> `LICENSES/MPL-2.0.txt` are gone. Every SPDX header and every `Cargo.toml` `license` field says `Apache-2.0`;
+> `scripts/license-paths.txt` lists only third-party paths (`plugins/official/Infantry_Mascot/src/vendor/`, MIT).
+> Third-party code keeps its own license (`THIRD-PARTY-NOTICES.md`); the name, logo and emblem stay trademarks.
+> BattalionOS, the OS, is MPL-2.0 in its own repository. Guards: `LicenseMapGuardTest` (Kotlin) and
+> `rust/crates/infantry-guards/src/licences.rs` (every crate Apache-2.0). Sections 1-8 are the dated record of the
+> 2026-11-03 split (LICENSE-APPLY-1); where they say MPL for a path in this repository, read Apache-2.0.
+
+## Record: the 2026-11-03 directory-by-directory split (superseded)
 
 > The owner decided on 2026-11-03 (ticket 67e0d704, LICENSE-APPLY-1;
 > memory `license-infantryplugins-apache`) and will review once everything is live. The rule: **MPL-2.0 is the abstraction layer**
@@ -41,17 +54,17 @@ core and "stays/plugin-later" feature packages (section 3, S1); the whole module
 | `docker/` | Apache-2.0 | Dockerfile, compose, entrypoint, smoke and demo scripts; **but** `landlock-exec.c` (6 KB, ours) is Apache. The *built image* bundles GPL/LGPL OS packages (base image); see S8 | scripts call the daemon only through its CLI/HTTP, no linking |
 | `scripts/` (`infantry-gate.sh`) | Apache-2.0 | dev tooling | n/a |
 | `plugins/` root: `README.md`, `GUIDE.md`, `modules.json` | Apache-2.0 | the plugin author's guide must be under the SDK license | n/a |
-| `plugins/core/` | **MPL-2.0 (reserved)** | today only a `README.md`; the tier is reserved for modules that are part of the shell. Keep MPL so a core-tier plugin cannot drift to Apache by accident. If it stays empty the LICENSE can be skipped | must not contain `Infantry_*` or `Demo_*` |
+| `plugins/core/` | Apache-2.0 (MPL-2.0 reserved until LICENSE-2) | today only a `README.md`; the tier is reserved for modules that are part of the shell. Keep MPL so a core-tier plugin cannot drift to Apache by accident. If it stays empty the LICENSE can be skipped | must not contain `Infantry_*` or `Demo_*` |
 | `plugins/official/` (27 `Infantry_*` UI modules, 3 with a `daemon/` half: Board, Processes, Usage) | Apache-2.0 | D3/D4: official = plugins by the app's own company, removable, not core. Same license as community so a third party can fork or replace any of them | depends on `infantryUiCore` + `infantryPlugins` (Apache) and, for `daemon/`, `infantryDaemonApi` (MPL). Apache -> MPL: allowed |
 | `plugins/community/` (`Acme_Echo`, `Acme_Hello`) | Apache-2.0 for the two shipped samples | they are Acme sample modules; **real third-party community modules in this folder keep their own license** (D13: community/user dirs are not forced). Say so in `plugins/README.md` and in the site wording | uses `infantryUiCore` only |
 | `plugins/examples/` (`Acme_DaemonHello`, `Acme_FieldKeys`, `Acme_PolicyHook`, `echo-backend`) | Apache-2.0 | teaching code; people copy it. Apache gives them patent grant and no copyleft | `daemon/` halves compile `compileOnly` against `infantryDaemonApi` only |
 | `plugins/demo/` (`Demo_Banner`, `Demo_Lock`) | Apache-2.0 | D16: demo = ordinary plugins overriding live components; same terms as the rest. **Never in core** (guard exists) | `Demo_Lock/daemon` main compiles `compileOnly` against `infantryDaemonApi` only (S6 resolved); only its tests see `:infantry` |
 | `plugins/_template/` | Apache-2.0 | copied by authors as a starting point; must be the most permissive, no header friction | `infantryUiCore`, `infantryDaemonApi` only |
 | `superiorSoftLibrary/` (the Gradle `:superiorSoftLibrary` parent) | n/a | directory prefix only, no sources | n/a |
-| `superiorSoftLibrary/infantryProtocol` | **MPL-2.0** | wire contract and DTOs; physically core. `infantryDaemonApi` (Apache) uses it unmodified, accepted (S13) | leaf: `infantryProtocol/build.gradle.kts` has no `project(...)` line |
-| `superiorSoftLibrary/infantryRunner` | **MPL-2.0** | process runner, PTY, watch shims, tool profiles | leaf: no `project(...)` line; external deps kotlinx-serialization, JNA, pty4j (EPL-1.0, S10) |
-| `superiorSoftLibrary/infantryCore` | **MPL-2.0** | the daemon core extracted by CORE-SPLIT-4b (150 main files: `agents db harness mailbox mvp persistence policy prompts provider session settings stats usage worktree`...) | `build.gradle.kts` 27-32: `api(project(...))` on `infantryPlugins`, `infantryDaemonApi`, `infantryHarnessApi`, `infantryProtocol`, `infantryRunner`, `infantryBoard`. MPL -> Apache SDK edges (allowed); no `:plugins:*`, no `daemon-plugin-*`, no `harness-plugin-*`. No `infantry.plugins.`/`com.acme.` identifier in its sources |
-| `superiorSoftLibrary/infantry` | **MPL-2.0** (the rest of the daemon: 155 main files in `archive backlog cli client daemon epics experiments notify orchestration testrun ticketfiles tokens triggers update`; DaemonMain, plugin host, CLI, HTTP shell) | also holds feature packages; MPL as a whole module (S1) | lines 56-66: `implementation` `infantryPlugins`, `infantryDaemonApi`, `infantryHarnessApi`; `api` `infantryCore`, `infantryBoard`, `infantryProtocol`, `infantryRunner`. Lines 111-115: **test-only** `daemon-plugin-official-Infantry_Roles`, `harness-plugin-official-Infantry_Claude|OpenCode` (not shipped). Line 472 reads `infantryWeb`'s build dir (bundle bytes, no code edge). No `Demo_*`; the only `Infantry_*` text in main sources is strings and comments (`AgentDefCli`, `TicketCommentCli`, `UsageCli` messages, `CoreHarnessContributions` id as data, `DaemonPluginHost.kt:445` id compare) |
+| `superiorSoftLibrary/infantryProtocol` | Apache-2.0 (MPL-2.0 until LICENSE-2) | wire contract and DTOs; physically core. `infantryDaemonApi` (Apache) uses it unmodified, accepted (S13) | leaf: `infantryProtocol/build.gradle.kts` has no `project(...)` line |
+| `superiorSoftLibrary/infantryRunner` | Apache-2.0 (MPL-2.0 until LICENSE-2) | process runner, PTY, watch shims, tool profiles | leaf: no `project(...)` line; external deps kotlinx-serialization, JNA, pty4j (EPL-1.0, S10) |
+| `superiorSoftLibrary/infantryCore` | Apache-2.0 (MPL-2.0 until LICENSE-2) | the daemon core extracted by CORE-SPLIT-4b (150 main files: `agents db harness mailbox mvp persistence policy prompts provider session settings stats usage worktree`...) | `build.gradle.kts` 27-32: `api(project(...))` on `infantryPlugins`, `infantryDaemonApi`, `infantryHarnessApi`, `infantryProtocol`, `infantryRunner`, `infantryBoard`. MPL -> Apache SDK edges (allowed); no `:plugins:*`, no `daemon-plugin-*`, no `harness-plugin-*`. No `infantry.plugins.`/`com.acme.` identifier in its sources |
+| `superiorSoftLibrary/infantry` | Apache-2.0 (MPL-2.0 until LICENSE-2) (the rest of the daemon: 155 main files in `archive backlog cli client daemon epics experiments notify orchestration testrun ticketfiles tokens triggers update`; DaemonMain, plugin host, CLI, HTTP shell) | also holds feature packages; MPL as a whole module (S1) | lines 56-66: `implementation` `infantryPlugins`, `infantryDaemonApi`, `infantryHarnessApi`; `api` `infantryCore`, `infantryBoard`, `infantryProtocol`, `infantryRunner`. Lines 111-115: **test-only** `daemon-plugin-official-Infantry_Roles`, `harness-plugin-official-Infantry_Claude|OpenCode` (not shipped). Line 472 reads `infantryWeb`'s build dir (bundle bytes, no code edge). No `Demo_*`; the only `Infantry_*` text in main sources is strings and comments (`AgentDefCli`, `TicketCommentCli`, `UsageCli` messages, `CoreHarnessContributions` id as data, `DaemonPluginHost.kt:445` id compare) |
 | `superiorSoftLibrary/infantryBoard` | **Apache-2.0** | the ticket board (`TicketBoard.kt`, frames, snapshots) split out of `infantry`; the Board plugin's daemon half fronts it. Concrete feature, so Apache (S15) | lines 15-16: `api` `infantryDaemonApi`, `infantryProtocol`; nothing else |
 | `superiorSoftLibrary/infantryHarnessApi` | **Apache-2.0** | the ONE surface a harness plugin compiles against | leaf, header comment forbids any project dependency; no `project(...)` line. Clean |
 | `superiorSoftLibrary/infantry/headless/` | Apache-2.0 | launcher scripts (`infantry`, `.cmd`, `infantry-server.*`); trivial, users edit them | n/a |
@@ -73,7 +86,7 @@ Every Gradle module (from `settings.gradle.kts`) and its proposed license:
 
 | Gradle module(s) | license |
 |---|---|
-| `:superiorSoftLibrary:infantryProtocol`, `:infantryRunner`, `:infantryCore`, `:infantry` | MPL-2.0 |
+| `:superiorSoftLibrary:infantryProtocol`, `:infantryRunner`, `:infantryCore`, `:infantry` | Apache-2.0 (MPL-2.0 until LICENSE-2) |
 | `:superiorSoftLibrary:infantryDaemonApi`, `:infantryBoard`, `:infantryHarnessApi`, `:infantryPlugins`, `:infantryUiCore`, `:infantryAppUi`, `:infantryUi`, `:infantryWeb`, `:infantryAndroid`, `:infantryHeadless`, `:samples:markdownEnginePlugin` | Apache-2.0 |
 | `:plugins:official:Infantry_*` (27) and `:daemon-plugin-official-*` (Board, Processes, Usage) | Apache-2.0 |
 | `:plugins:community:Acme_*`, `:plugins:demo:Demo_Banner|Demo_Lock`, `:daemon-plugin-demo-Demo_Lock`, `:daemon-plugin-examples-*`, `:harness-plugin-*` | Apache-2.0 |
@@ -209,7 +222,7 @@ and the SPDX header scheme.
 
 ## 7. Status
 
-Applied by LICENSE-APPLY-1, official from the public launch (LAUNCH-PREP-1) (2026-11-03): `LICENSES/`, per-directory `LICENSE` files, SPDX headers and
+Superseded by LICENSE-2 (2026-12-04, see the top of this page: one Apache-2.0 license, no MPL files). Was: applied by LICENSE-APPLY-1, official from the public launch (LAUNCH-PREP-1) (2026-11-03): `LICENSES/`, per-directory `LICENSE` files, SPDX headers and
 `LicenseMapGuardTest`. The root `LICENSE` carries the full Apache-2.0 text (most of the repo) under a header that points to
 this map and the MPL modules' own `LICENSE` files. The CLA bot is enabled (`.github/workflows/cla.yml`). Open follow-ups: notices from an SBOM,
 replace jlayer / mp3.
@@ -223,8 +236,8 @@ replace jlayer / mp3.
 * **G1 map complete and current:** a table in code (path -> `MPL-2.0` | `Apache-2.0` | `NONE`) equals the set of every
   top-level and second-level directory plus every Gradle project from `settings.gradle.kts`. A new directory or module fails
   the build until classified; a deleted one must leave the table (same mechanism as the package table).
-* **G2 header agrees with the map:** once headers exist, every `.kt/.kts/.java` file under an `MPL` path has
-  `SPDX-License-Identifier: MPL-2.0` on line 1-3, every file under `Apache` has `Apache-2.0`; none missing, none mixed.
+* **G2 header agrees with the map:** (since LICENSE-2: every file is `Apache-2.0` except the third-party paths in `scripts/license-paths.txt`) every file under an `MPL` path had
+  the MPL id on line 1-3, every file under `Apache` has `Apache-2.0`; none missing, none mixed.
 * **G3 dependency direction:** parse each module's `build.gradle.kts` `project(":...")` edges; fail if an Apache-mapped
   module is depended on by a path-mapped MPL module *other than* the allowed SDK/bundle edges (`infantryDaemonApi`,
   `infantryPlugins`, `infantryWeb`), and fail if any Apache SDK module (`infantryDaemonApi`, `infantryPlugins`, `infantryUiCore`)

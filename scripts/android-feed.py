@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 # Copyright (c) SuperiorSoft LLC
 """PHONE-UPD-1: write the phone's update feed (android.json, an asset of the fixed release android-stable). Writes a file only.
 

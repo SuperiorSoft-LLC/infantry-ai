@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `link_ping --to ws://host:port [--code CODE | --bearer irb1...] [--state DIR] [--count N] [--record DIR] [--name NAME]`
 //!

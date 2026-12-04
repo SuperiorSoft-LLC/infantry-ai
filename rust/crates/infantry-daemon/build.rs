@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Embeds the database schema (the SQLDelight `*.sq` sources, the one schema both daemons share) so a daemon on a
 //! FRESH state dir can create every table, and the version a fresh database is stamped with (newest `N.sqm` + 1).

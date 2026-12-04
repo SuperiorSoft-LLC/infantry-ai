@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RUST-MIGRATE-1: a daemon on a state dir migrated from the Kotlin app lists every session and project there, marks
 //! the sessions live in the Kotlin app `heldBy`, refuses a turn into one, and never stores `heldBy` or touches the source.

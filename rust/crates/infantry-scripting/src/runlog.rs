@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Script run history and stats: the newest N run records per project, per-session wake counters and
 //! turns saved, the `infantry_script_stats` answer, and the chat contributions (timeline items).

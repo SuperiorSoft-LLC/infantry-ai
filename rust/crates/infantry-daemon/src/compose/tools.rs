@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The daemon's one tool catalog: the scripting tools and every loaded plugin's tools. Scripts call through it
 //! ([`ScriptHost`]); MCP bridges list and call it over `plugin_tools` / `plugin_tool_call` ([`ToolsUnit`]).

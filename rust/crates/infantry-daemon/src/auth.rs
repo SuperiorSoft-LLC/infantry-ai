@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Who may connect: a port of Kotlin's `AccessPolicy` (the parts `/ws` and `/health` use).
 //!

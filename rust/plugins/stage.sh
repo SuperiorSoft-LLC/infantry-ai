@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 # Copyright (c) SuperiorSoft LLC
 # RUST-WIRE-1: builds every official daemon plugin as a WASM component and lays it out the way the daemon loads it:
 #   <out>/official/<Module>/module.json

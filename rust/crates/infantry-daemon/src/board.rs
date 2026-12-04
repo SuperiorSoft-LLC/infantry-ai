@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RUST-MIGRATE-1: the projects and agent profiles in `<stateDir>/infantry.db`, read-only, for `project_list`,
 //! `project_get` and `agent_list`. The db is the one the Kotlin daemon keeps (the same schema, PLAN §4), so a state

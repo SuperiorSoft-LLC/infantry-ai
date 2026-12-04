@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Windows loader errors fail fast instead of showing a modal dialog (ticket 0f8ba535).
 //!

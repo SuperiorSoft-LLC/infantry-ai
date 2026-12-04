@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RUST-MCP-1 conformance: runs the same MCP request script against the Kotlin bridge and the native one and diffs what
 //! they write, byte for byte.

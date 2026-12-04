@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The native `infantry` CLI (RUST-CLI-1): every command but `mcp serve` (which `main.rs` keeps), with the Kotlin CLI's
 //! commands, flags, output text and exit codes (0 success, 1 runtime failure, 2 usage error). Scripts and agents parse

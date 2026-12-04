@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! PERSONAL-APPS-1: hand a built BattalionOS app to the person's own OS as a personal app. This only WRITES a request into
 //! the OS's inbox (`<home>/inbox/<rid>.json`) and reads the OS's answer (`<home>/inbox/<rid>.result.json`): the OS shows

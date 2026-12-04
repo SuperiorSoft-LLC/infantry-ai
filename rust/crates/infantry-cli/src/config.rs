@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `.infantry/mcp.json` (P11-C): project-scoped defaults for `mcp serve`, read and refused exactly as `McpServeConfig`
 //! does. Flags win over the file.

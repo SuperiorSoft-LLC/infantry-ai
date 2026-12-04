@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! LOG-TS-1: the daemon's log line. Every line is `<RFC3339 local time with ms> <LEVEL> <module>: <message>`, so a stall
 //! in the log can be dated and traced to its module. The message text after that prefix is unchanged.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The local runner (RUST-RUN-1): [`infantry_runner_api::Runner`] on this machine, built on `infantry-runner`.
 //!

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Stdout and stderr as the Kotlin CLI writes them: UTF-8, or US-ASCII when `INFANTRY_CLI_ASCII=1` (each character
 //! outside ASCII becomes `?`, as Java's encoder writes it), `\n` line ends, flushed per line.

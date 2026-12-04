@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry ticket ...` (RUST-CLI-1), with the Kotlin text and exit codes: `ticketUsageError`, `roleUsageError` and
 //! `ticket(...)`'s dispatch (create, update, move, unassign, assign, start, link, files, archive/restore, comment,

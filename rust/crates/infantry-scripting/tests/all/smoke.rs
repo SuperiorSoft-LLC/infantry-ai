@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Light proof: every bundled script runs through all its phases against the fake host (the Kotlin
 //! BundledGlobalScriptsTest scenarios), plus the sandbox limits and the error line number.

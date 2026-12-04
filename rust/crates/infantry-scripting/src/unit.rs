@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The Scripts view's frames. Reads are open to every client; writes, runs and file transfers are the owner's.
 //! A write answers the requester with the stored row and tells every client `scripts_changed` so open views refresh.

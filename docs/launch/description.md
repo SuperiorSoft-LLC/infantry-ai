@@ -16,4 +16,4 @@ Your process lives in Lua scripts: run something when a ticket enters a lane, wh
 
 The app is built from plugins, and plugins can have child plugins. Pace charts and usage tabs show how much of your plan you have used.
 
-Clients: Windows desktop, Android, and a web client served by the daemon. Everything runs on your machine or server; nothing passes through an Infantry AI cloud. Early preview. Core is MPL-2.0, the rest Apache-2.0.
+Clients: Windows desktop, Android, and a web client served by the daemon. Everything runs on your machine or server; nothing passes through an Infantry AI cloud. Early preview. Apache-2.0.

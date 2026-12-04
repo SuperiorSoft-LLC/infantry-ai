@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! PM-ENFORCE-1: which role-policy entry (a module's `rolePolicy` file) a session of a role starts with. The entry goes
 //! to the session as `INFANTRY_ROLE_POLICY` and the harness refuses the calls it names. Data only: core names no role

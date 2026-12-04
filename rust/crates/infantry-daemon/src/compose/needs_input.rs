@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! NEEDS-INPUT-1: an agent that needs an ANSWER (a question card, an `ask`-mode approval) is not an agent that waits on a
 //! build. This wires the prompt store to two generic mechanisms and names no harness:

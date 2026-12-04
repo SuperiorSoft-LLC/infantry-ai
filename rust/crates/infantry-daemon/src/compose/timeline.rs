@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! SCRIPT-VIS-1: the automation timeline in a session's chat. The script run log's records and each session's stats item
 //! (turns saved, wakes by reason) go out as `timeline_item`; `timeline_list` `"<sessionId>"?` answers `timeline_items`;

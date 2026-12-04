@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `config_get` / `config_set`: the settings the installed plugins declare (module.json `daemon.config`, the grouped
 //! `{node, fields:[...]}` shape; a flat `{key, ...}` entry becomes a one-field card of its module). The Settings dialog

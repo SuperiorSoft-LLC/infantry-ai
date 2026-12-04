@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! PM-ROLE-1: the role text a session receives comes from a plugin (Infantry_Roles), never from core.
 //!

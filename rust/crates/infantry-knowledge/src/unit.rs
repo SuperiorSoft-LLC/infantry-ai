@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The frame units: [`RolesUnit`] (roles, model pins, role traits, avatars) and [`LibraryUnit`] (prompts, skills,
 //! traits, layered skills). A write is answered by a push of the stored row to EVERY client (`ctx.bus.publish`),

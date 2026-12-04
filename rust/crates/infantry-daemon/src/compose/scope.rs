@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The host-side scope of a frame a plugin asks for a caller (Kotlin `LocalSpawns` + `KillScope` + `ProjectScope`):
 //! a plugin working for an agent session may do no more than that session could itself.

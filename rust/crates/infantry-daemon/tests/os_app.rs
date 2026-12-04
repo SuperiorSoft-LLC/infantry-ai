@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! BOS-7: the daemon as an app of BattalionOS, with and without the contract: the stop route (bearer), `busy` in
 //! `/health`, the app origin on the WS allow list, and a clean end.

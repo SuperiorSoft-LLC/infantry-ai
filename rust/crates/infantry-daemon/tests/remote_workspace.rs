@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RR-7 end to end: a runner behind the link (RR-2) on port 0, an orchestrator `Daemon` paired to it, a local BARE repository
 //! as the project's `origin`. A ticket pinned to the runner gets its worktree on the runner in a clone of origin, on the branch

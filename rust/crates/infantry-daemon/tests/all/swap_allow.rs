@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! SWAP-ALLOW-1: a model or role swap passes the same start-allow check as a start; a refused swap changes nothing.
 use infantry_daemon::harness::stub::Stub;

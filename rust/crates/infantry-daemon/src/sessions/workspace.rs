@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! WORKSPACE-1: the OS home folder. A session started with no project and no folder runs in its own folder,
 //! `<root>/agents/<session-id>`, never the daemon's own folder. The root is a named setting; the composition root hands in a

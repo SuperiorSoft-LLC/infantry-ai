@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! ROGUE-PROC-1: the processes the daemon's own children started (a worker's shell: test daemons, dev servers, build
 //! tools), found by walking the OS process table down from the pids the daemon tracks, and remembered so that an orphan

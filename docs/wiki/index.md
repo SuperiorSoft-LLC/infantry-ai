@@ -19,7 +19,7 @@ It runs on your own machine. There is no third-party cloud between you and your 
 ## Infantry AI and BattalionOS
 
 **BattalionOS** is the core and shell: the daemon, the protocol, the runner and the desktop window. It is licensed
-MPL-2.0. **Infantry AI** is an app that runs on BattalionOS. Apps and plugins are Apache-2.0.
+MPL-2.0 in its own repository. **Infantry AI** is an app that runs on BattalionOS; this repository, apps and plugins included, is Apache-2.0.
 
 You can install Infantry AI as its own desktop app, or install BattalionOS and add Infantry AI from the Armory.
 

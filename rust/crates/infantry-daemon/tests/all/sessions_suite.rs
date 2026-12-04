@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The conformance sessions suite (contract checks) against an in-process daemon on port 0 with the stub provider, plus
 //! the fixture diff (absolute paths in strings are blanked by the normaliser, so it runs from any folder).

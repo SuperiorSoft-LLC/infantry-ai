@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Light proof: a script's `ih.chat_note{}` and `ih.chat_image{}` go through the dispatcher (alias table, builtin aliases)
 //! to the real chat tools and post a visible timeline item in the target session.

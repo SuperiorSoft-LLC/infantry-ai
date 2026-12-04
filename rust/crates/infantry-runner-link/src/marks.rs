@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RR-8: small persisted sequence marks, one JSON file per owner, so a restart on either end of the link keeps the stream
 //! sequence going.

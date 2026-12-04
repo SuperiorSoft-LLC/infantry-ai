@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The scripting tools the daemon registers: `infantry_script_run`, `_api`, `_list`, `_save`, `_delete`,
 //! `_hook`, `_stats`, plus `infantry_exec` / `infantry_exec_status`. No role check anywhere: the caller's

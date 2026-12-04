@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The owner's usage settings: the pacing rule (`usage.pacing`), typed percents (`usage.manual`) and allowance
 //! overrides (`usage.overrides`), plus the numeric settings this crate reads (`usage.refreshMinutes`,

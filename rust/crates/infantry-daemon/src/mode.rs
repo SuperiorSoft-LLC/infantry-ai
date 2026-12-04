@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RUNNER-POOL-10: the deployment mode, `--mode both|runner|orchestrator` (then `INFANTRY_MODE`). A runner daemon runs
 //! sessions for a remote orchestrator and holds no board: the orchestration units' frames are refused with the reason.

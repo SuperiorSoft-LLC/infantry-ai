@@ -15,14 +15,18 @@ done < scripts/license-paths.txt
 declare -A count; skipped=0; changed=0
 while IFS= read -r f; do
   case "$f" in *.kt|*.kts|*.sh|*.ps1|*.mjs) ;; *) continue;; esac
-  case "$f" in */build/*|*/generated/*|.worktrees/*|gradle/wrapper/*) skipped=$((skipped+1)); continue;; esac
+  # app/src-tauri/gen/ is written by `tauri android init` (generated, like */generated/*).
+  case "$f" in */build/*|*/generated/*|.worktrees/*|gradle/wrapper/*|app/src-tauri/gen/*) skipped=$((skipped+1)); continue;; esac
   lic=Apache-2.0
   for i in "${!P[@]}"; do case "$f" in "${P[$i]}"*) lic="${L[$i]}"; break;; esac; done
   count[$lic]=$(( ${count[$lic]:-0} + 1 ))
   case "$f" in *.sh|*.ps1) c='#';; *) c='//';; esac
   want="$c SPDX-License-Identifier: $lic"
   eol=$'\n'; head -c 400 "$f" | grep -q $'\r' && eol=$'\r\n'
-  if head -n 6 "$f" | tr -d '\r' | grep -qxF "$want" && head -n 6 "$f" | tr -d '\r' | grep -qxF "$c $COPY"; then continue; fi
+  # Third-party paths (a non-default id in license-paths.txt) keep their own copyright: only the SPDX id is checked.
+  if head -n 6 "$f" | tr -d '\r' | grep -qxF "$want" && { [ "$lic" != Apache-2.0 ] || head -n 6 "$f" | tr -d '\r' | grep -qxF "$c $COPY"; }; then continue; fi
+  if [ "$lic" != Apache-2.0 ] && head -n 6 "$f" | tr -d '\r' | grep -qE "SPDX-License-Identifier: $lic\$"; then continue; fi
+  if [ "$lic" != Apache-2.0 ]; then echo "third-party file with the wrong SPDX id (fix by hand, never stamp our copyright): $f"; changed=$((changed+1)); continue; fi
   changed=$((changed+1))
   [ $check = 1 ] && { echo "needs header: $f"; continue; }
   tmp="$f.lh.tmp"
@@ -38,6 +42,7 @@ while IFS= read -r f; do
   if [ "$eol" = $'\r\n' ]; then sed -i 's/\r$//; s/$/\r/' "$tmp"; fi
   mv "$tmp" "$f"
 done < <(git ls-files)
-echo "MPL-2.0: ${count[MPL-2.0]:-0}  Apache-2.0: ${count[Apache-2.0]:-0}  skipped: $skipped  changed: $changed"
+other=""; for k in "${!count[@]}"; do [ "$k" = Apache-2.0 ] || other="$other $k: ${count[$k]}"; done
+echo "Apache-2.0: ${count[Apache-2.0]:-0} ${other:+ third party:$other}  skipped: $skipped  changed: $changed"
 [ $check = 1 ] && [ $changed -gt 0 ] && exit 1
 exit 0

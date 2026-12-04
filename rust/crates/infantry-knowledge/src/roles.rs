@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The role catalog: custom role files (`<dir>/<id>.md`) over the role bundle a plugin ships (a `roles/index.json`
 //! manifest, PM-ROLE-1) over the canonical id contract, plus [`RoleService`]: save, seed (plugin roles), delete (with

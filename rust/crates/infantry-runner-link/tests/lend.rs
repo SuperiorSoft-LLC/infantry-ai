@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RR-6: credentials a remote start lends, end to end over a real socket: the lent env reaches the process, the git token is
 //! only in the GIT_CONFIG_* env, `runner.acceptCredentials=false` drops them, the output is masked, and nothing of a lent

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The single source of the contract version (CLI, MCP `serverInfo.version` and the daemon ready frame): the daemon contract (`EventVocabulary.VERSION` in infantryProtocol). Read it from the
 //! Kotlin source at build time so the two bridges can never drift; `INFANTRY_CONTRACT_VERSION` overrides it (a build outside

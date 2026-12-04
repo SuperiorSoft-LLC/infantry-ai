@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Session records (`SessionRecord`, `SessionState`, and the types nested in it).
 use crate::dto;

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The `/mail/*` HTTP routes the CLI and scripts use. Bodies and status codes match the Kotlin `MailHttp`:
 //! 200 + the stored message, 400 + `MailRefused` (or a malformed-payload refusal), 404 for an unknown read.

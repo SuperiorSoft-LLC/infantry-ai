@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! ARMORY-1: the daemon's update check for installed apps and the shell, against the Armory apps catalog.
 //!

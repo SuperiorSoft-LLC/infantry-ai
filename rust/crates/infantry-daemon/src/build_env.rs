@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The build environment (prod | staging | dev) that picks a plugin's endpoints (`module.json` `daemon.endpoints`).
 //!

@@ -3,8 +3,8 @@
 > **DRAFT. Not legal advice. Not in effect.** The owner makes this official at the public launch, after a lawyer has
 > read it. Until then `CONTRIBUTING.md` still refuses outside code.
 
-Why a CLA and not only a DCO: files move between the MPL-2.0 core and the Apache-2.0 rest when a feature leaves the
-daemon and becomes a plugin (see [Licensing](../wiki/licensing.md)). Without an explicit right to relicense, a
+Why a CLA and not only a DCO: files change license when the project moves them (LICENSE-2 moved the core from MPL-2.0
+to Apache-2.0; see [Licensing](../wiki/licensing.md)). Without an explicit right to relicense, a
 contributed file would be stuck under the license it came in with. This text is modeled on the Apache ICLA and CCLA.
 
 "SuperiorSoft LLC" ("SuperiorSoft") is the steward of the Infantry AI project. "Contribution" means any work of

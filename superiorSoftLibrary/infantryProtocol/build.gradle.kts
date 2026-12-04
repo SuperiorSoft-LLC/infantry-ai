@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 // :superiorSoftLibrary:infantryProtocol -- CORE-SPLIT-1 (docs/DAEMON-CORE.md section 4): the wire contract and DTOs (package
 // `protocol`, plus the two wire enums/records it needs: `session.SessionState`, `harness.HarnessCommand`). A LEAF: it depends on

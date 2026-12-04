@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RR-4 end to end, two daemons in one process: a runner (RR-2's link over a `ProcessBackend` on its own `LocalRunner`,
 //! on port 0) and an orchestrator `Daemon` whose registry gets the paired runner from a `RunnerPool`. A session with

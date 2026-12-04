@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! DAEMON-LOCK: one live daemon per state dir. [`StateLock::acquire`] takes an OS-level exclusive lock on
 //! `<state>/daemon.lock` before the caller opens any other file of the state dir, and holds it for the life of the value

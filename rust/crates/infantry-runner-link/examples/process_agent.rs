@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `process_agent --port N [...]`: the runner agent with this machine's LocalRunner behind the link, so a RemoteRunner
 //! elsewhere spawns processes here. Same flags as `infantry-runner-agent`.

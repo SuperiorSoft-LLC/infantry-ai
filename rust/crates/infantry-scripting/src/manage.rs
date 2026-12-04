@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! What the Scripts view and the script tools share: the library rows joined with their run stats and the hooks that
 //! use them, the parse-checked save, and hook add/remove by script id. No fixed workflow lives here: it is mechanism.

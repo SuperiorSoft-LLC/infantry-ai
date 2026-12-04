@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Infantry AI roles, traits, skills, layered skills, the prompt library and worker avatars (RUST-KNOW-1).
 //!

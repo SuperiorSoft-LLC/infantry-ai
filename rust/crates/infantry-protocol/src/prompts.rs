@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Prompt library, tool-approval prompts and owner questions
 //! (`Prompts.kt`, `PromptFrames.kt`, `QuestionFrames.kt`, `ToolApprovalFrames.kt`).

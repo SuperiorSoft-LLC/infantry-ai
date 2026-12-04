@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Memory figures for the processes report: one process's resident set and the machine's free and total RAM, in MB.
 //! None when the OS does not answer (a process that just exited, a platform without the figure).

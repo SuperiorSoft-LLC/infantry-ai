@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Pairing secrets on the runner side: the one-time [`PairCodes`] code, the long-lived [`Bearer`] and its copyable
 //! [`BearerToken`] text (`irb1.<name>.<fp|plain>.<secret>`), as the Kotlin runner issues and reads them.

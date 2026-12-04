@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! A child in a Windows pseudo-console that can be RESIZED. `infantry_runner::pty` keeps its HPCON private (no resize), so
 //! this is the same ConPTY call sequence (flags 0: no cursor-query handshake; the child never inherits the runner's stdio)

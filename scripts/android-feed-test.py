@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 # Copyright (c) SuperiorSoft LLC
 """PHONE-UPD-1 tests: python scripts/android-feed-test.py  (needs pyyaml and cryptography)."""
 import importlib.util, hashlib, subprocess, sys, tempfile, unittest

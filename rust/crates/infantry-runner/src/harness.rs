@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The vendor-neutral harness contract. A [`Harness`] turns a [`LaunchRequest`] into a [`LaunchSpec`]: the command to run in a
 //! PTY and the [`Driver`] that runs it (a state machine stepped by [`crate::session::Session`] every tick, reading the screen,

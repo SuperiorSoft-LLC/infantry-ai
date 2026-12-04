@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! UPDATE-LIVE-1: the daemon as an app gets ready for an update and picks its work up again after it.
 //!

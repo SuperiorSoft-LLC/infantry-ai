@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The `harness_install_status` and `harness_install` frames (RUST PARITY of Kotlin `HarnessInstaller` +
 //! `NodeRuntimeInstaller`, ONBOARD-2): detect the agent CLIs on this machine and install them with npm into the app's OWN

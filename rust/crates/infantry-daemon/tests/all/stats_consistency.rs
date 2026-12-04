@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Kotlin `StatsConsistencyTest` (STATS-2), ported with its exact fixtures and expected values: one request sequence
 //! written as a Claude transcript, a pi record and an opencode database must give the numbers the Kotlin app gave.

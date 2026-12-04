@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `git status --porcelain=v1 -z` and `git diff --name-status/--numstat -z` into neutral change lists.
 //!

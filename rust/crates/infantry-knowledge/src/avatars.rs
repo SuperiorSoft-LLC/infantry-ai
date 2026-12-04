@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Worker avatars: the bundled manifest (`/avatars/index.json`), owner overrides (`<dir>/<id>.png|webp`) and the
 //! resolution override -> bundled -> generated (role colour + initials), per role and per agent.

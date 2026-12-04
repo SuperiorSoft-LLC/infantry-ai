@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The mail router: addressing (session id, agent id, `role`, `role@project`, `starter`), the cross-project guard,
 //! the pre-delivery hook, wake policy (mode, debounce, hard bound) and delivery into session turns.

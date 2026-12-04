@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The daemon side of each unit's ports: the board's [`BoardEnv`], the work half's [`SessionLauncher`] and
 //! [`WorkspaceProvider`], the mail router's directory and turn sink, the questions host, and the session observer that

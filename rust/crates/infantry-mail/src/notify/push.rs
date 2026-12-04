@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Device notifications with sound (`notify_push`): a queue every device drains (desktop, Android, web), acked per
 //! device, with built-in synthesised sounds (chime, bell, alarm) and the owner's own `.wav/.mp3/.ogg` files, quiet

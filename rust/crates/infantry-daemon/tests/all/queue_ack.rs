@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RUST-DAEMON-2: a prompt into a running turn is refused typed (`run_in_flight`, its requestId echoed), `queue_add` holds
 //! it and the daemon sends it at the turn end, and a `send:` prompt is acknowledged once (a resend = `duplicate`, not run).

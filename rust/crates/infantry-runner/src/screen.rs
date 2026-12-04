@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `pty-screen`: what a terminal program shows. Two views of the same output:
 //! - the vt100 grid ([`Screen::rows`]): the screen as a person sees it now (which menu row is selected, what dialog is up);

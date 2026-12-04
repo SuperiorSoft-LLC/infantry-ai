@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Agent mail: the model, `mailbox.json` storage, the mailbox, the router, turn rendering, the bg-job notifier,
 //! the `/mail/*` HTTP routes and the mail frames.

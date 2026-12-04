@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 # Copyright (c) SuperiorSoft LLC
 # SVC-8: stages the official plugins listed in bundled-external.json (built in the infantry-plugins repo) the way
 # stage.sh lays out the others: <out>/official/<Module>/module.json and its binary. Each module's own stage.sh builds it

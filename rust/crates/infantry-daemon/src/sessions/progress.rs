@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! PARITY-AUDIT-1 #10: a session's progress line (the `progress` field of its record, drawn on its card).
 //!

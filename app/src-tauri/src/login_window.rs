@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The login window: a window of the app that shows a harness's login page (claude.ai refuses framing, so it is a window of its
 //! own, not an iframe). The window carries no capability, so the page can call none of the app's commands. The app watches its

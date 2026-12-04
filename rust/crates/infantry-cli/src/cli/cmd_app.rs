@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! LOCAL-REPO-1: `infantry app publish <dir> [--repo <name>] [--channel <c>] [--notes <t>] [--platform <p>] [--os-home <dir>]`
 //! and `infantry app repos [--os-home <dir>]`. Local only: no daemon, no network.

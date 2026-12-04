@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 # Copyright (c) SuperiorSoft LLC
 """BOS-PUB: write a channel feed (bos-stable, bos-nightly) from a published os-app-v<version> release. Writes a file only.
 

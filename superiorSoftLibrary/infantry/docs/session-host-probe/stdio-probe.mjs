@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 // BUG-M2-11a harness probe: does a CLI keep ONE process across several turns written to an open stdin?
 // usage: node stdio-probe.mjs <config.json>

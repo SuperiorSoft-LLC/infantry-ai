@@ -1,10 +1,10 @@
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 # Copyright (c) SuperiorSoft LLC
 [package]
 name = "infantry-core"
 version.workspace = true
 edition = "2021"
-license = "MPL-2.0"
+license = "Apache-2.0"
 description = "Infantry AI platform core (L1): FrameUnit registry, event bus, db handle, settings. Names no plugin id."
 publish = false
 

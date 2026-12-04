@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Frame names (`Envelope.type` values), ported from the `Envelope` companion in `Protocol.kt`.
 //! Generated once from the Kotlin source; Kotlin is frozen, so this list is the checklist.

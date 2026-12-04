@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! TLS for the runner link (RR-3): ONE self-signed EC P-256 certificate per runner, kept in the link dir; the orchestrator
 //! trusts no CA and checks no host name, it accepts exactly the leaf whose SHA-256 equals the pin from the bearer

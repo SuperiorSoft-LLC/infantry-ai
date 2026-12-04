@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The MCP registry (Kotlin `McpService` + `McpRegistry` + `McpOwnedServers` + `McpGrants` + `McpSelection`): the
 //! servers an Infantry session may be handed, the owner's grants, and the per-session plan.

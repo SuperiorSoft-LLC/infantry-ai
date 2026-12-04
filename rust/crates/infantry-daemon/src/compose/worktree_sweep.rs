@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! A done ticket's worktree is removed once its branch is merged (setting `worktrees.removeAfterMerge`, default on),
 //! and `worktrees_stale` reports every ticket worktree without touching one.

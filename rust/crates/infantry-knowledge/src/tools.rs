@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The agent tools: `infantry_role_*` and `infantry_skill_*` (layered skills). [`descriptors`] lists them (MCP
 //! `tools/list` shape); [`call`] runs one. An agent caller may read roles and change only persona / description;

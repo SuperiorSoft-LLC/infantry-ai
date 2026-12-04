@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Milestone tickets (`infantry_notify_milestone`): a marked ticket sends ONE milestone notice to the owner when it
 //! enters done. Stored in the `notify_milestones` table; the mark is taken when the notice fires.

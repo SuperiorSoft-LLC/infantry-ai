@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! SQLite files are copied with the online backup API, never as raw bytes: a raw copy of a db that the Kotlin daemon
 //! is writing can catch half a transaction, and the WAL holds commits the main file does not have yet.

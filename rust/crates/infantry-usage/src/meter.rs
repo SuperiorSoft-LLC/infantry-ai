@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The usage meter: `usage-meter.db`, its own SQLite file (same schema as the Kotlin daemon's, so an existing file
 //! opens as is). Per model request a row, per compaction an event, per ended run a row; weekly retention rolls old

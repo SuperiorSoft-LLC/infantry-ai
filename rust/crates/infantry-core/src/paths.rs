@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! PATHS-ONE-1: the one default state dir of the Rust daemon and its CLI, so every reader resolves the same folder.
 //!

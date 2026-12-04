@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! BOS-33: phone access when Infantry AI runs inside BattalionOS (the standalone app's Settings > Daemon > Allow phone
 //! connections, without a Tauri host). The state is `<state>/launch.json` (host `0.0.0.0`, the port, `tokenFile`), which

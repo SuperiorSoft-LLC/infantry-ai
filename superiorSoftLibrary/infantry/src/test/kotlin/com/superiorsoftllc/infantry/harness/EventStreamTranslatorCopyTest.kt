@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 package com.superiorsoftllc.infantry.harness
 
@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
  */
 class EventStreamTranslatorCopyTest {
     private fun body(f: File): String = f.readText().replace("\r\n", "\n").lines()
-        // The SPDX line differs by design (LICENSE-APPLY-1: core MPL-2.0, plugins Apache-2.0).
+        // The SPDX line is not part of the code compared (it was MPL-2.0 vs Apache-2.0 until LICENSE-2).
         .filterNot { it.startsWith("package ") || it.startsWith("import ") || it.startsWith("// SPDX-License-Identifier:") }
         .joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
 

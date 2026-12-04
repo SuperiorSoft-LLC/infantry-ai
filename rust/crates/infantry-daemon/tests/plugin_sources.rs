@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! user-added plugin sources through `plugin_admin`, end to end on the composed daemon: add a local-folder source,
 //! find its plugin by search, refuse a tampered one, install, disable, enable, uninstall, remove the source. A second

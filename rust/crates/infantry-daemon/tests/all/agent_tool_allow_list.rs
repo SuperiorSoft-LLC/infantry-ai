@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! AR-8: a role's `tools` list is its sessions' MCP allow-list. `plugin_tools` for such a session lists only the named
 //! tools plus the communication family; `plugin_tool_call` of any other tool is refused daemon-side. A role with no

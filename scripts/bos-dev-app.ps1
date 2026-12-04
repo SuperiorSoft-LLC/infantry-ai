@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) SuperiorSoft LLC
 # BOS-31 / DEV-POLISH-1: develop Infantry AI inside a BattalionOS DEVELOPER build, with live reload and no package, signature, catalog or install.
 #
 #   scripts/bos-dev-app.ps1 -Os <BattalionOS checkout> [-Watch]     start (a second start while one runs says so)

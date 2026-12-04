@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Any `infantry-harness` [`Harness`](NeutralHarness) behind the daemon's seam, on the runner the session is placed on. Each daemon session
 //! gets one thread with its own small runtime that owns the session's [`HarnessDriver`]: the daemon's calls become

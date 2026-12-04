@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! MSG-DROP-1: send-to-visible latency of a session's chat replies on the daemon side, measured on a real WS server with
 //! the stub harness. A driver connection prompts; a second connection stands for the app and records when each frame

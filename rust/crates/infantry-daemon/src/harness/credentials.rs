@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The harness keys and in-app sign-ins (RUST PARITY of Kotlin `HarnessCredentials` + `HarnessLogins`, ONBOARD-1/2): every
 //! harness that declares a [`Credential`] gets a key row `harness.<id>.key` in the vault (the guided setup's Sign in step

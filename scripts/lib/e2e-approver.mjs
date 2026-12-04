@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Copyright (c) SuperiorSoft LLC
 // RR-QA: answers every tool-approval card (prompt_request kind approval) with allow_once, as the owner's app would on a click.
 //   node e2e-approver.mjs <ws-url> <token-file> [seconds]   prints one line per answered card, never the token.
 import { readFileSync } from 'node:fs';

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! STATUS-LINE-1: the `host_stats` frame behind the footer line "RAM X GB free · agents CPU Y%". Each tick the daemon
 //! reads the machine's free RAM and the CPU time of its agent session processes; CPU % is the CPU time used since the

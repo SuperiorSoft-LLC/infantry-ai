@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry worktrees stale [all]`: a read-only report of every ticket worktree (ticket, status, merged, dirty,
 //! live session, size on disk). It deletes nothing; the owner approves any cleanup. The top 20 by size are listed,

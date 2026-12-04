@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Owner questions: an agent asks the owner a multiple-choice question with a recommendation and carries on; the
 //! owner's pick (or the auto-pick after `defaultAfterMin`) arrives as mail on thread `question:<id>`.

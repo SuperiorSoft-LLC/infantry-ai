@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RUST-SESS-2: the Run tab's daemon side. Saved run commands (`commands.json` in the state dir), one pseudo-terminal per
 //! run streamed as `run_bytes` (xterm.js on the client), the bounded history of runs, and the processes list / reap.

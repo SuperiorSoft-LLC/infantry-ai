@@ -1,7 +1,6 @@
-Infantry AI is licensed per directory (Copyright (c) SuperiorSoft LLC). Most of the repository is Apache-2.0
-(the text below). The core modules superiorSoftLibrary/infantryProtocol, infantryCore, infantryRunner, infantry
-and plugins/core/ are MPL-2.0 and carry their own LICENSE file with the MPL text. The name, logo and emblem are
-trademarks (docs/legal/TRADEMARK.md). Directory map: docs/LICENSE-MAP.md; explainer: docs/wiki/licensing.md.
+Infantry AI is licensed under the Apache License 2.0 (the text below), Copyright (c) SuperiorSoft LLC.
+Third-party code keeps its own license (THIRD-PARTY-NOTICES.md). The name, logo and emblem are
+trademarks (docs/legal/TRADEMARK.md). Map: docs/LICENSE-MAP.md; explainer: docs/wiki/licensing.md.
 
 ------------------------------------------------------------------------------
 

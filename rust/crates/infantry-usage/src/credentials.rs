@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Reads the providers' local credentials, exactly where their own CLIs keep them. Values go back to the caller only:
 //! nothing here logs, stores or formats them, and a read failure is just `None`.

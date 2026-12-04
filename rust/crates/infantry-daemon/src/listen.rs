@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! DAEMON-LOCK-3/4: the daemon's listener. A port that any program already LISTENS on, on any address, is never shared:
 //! the listening table of the OS is asked first (Windows lets `127.0.0.1:P` bind beside another program's `0.0.0.0:P` when

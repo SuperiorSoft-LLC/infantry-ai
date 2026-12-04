@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! What every agent process this daemon starts is told about the daemon (Kotlin `SessionEnv` + `InfantryMcp.launch`):
 //! the session env (`INFANTRY_SESSION_ID`, the daemon's port and state dir, the project, the role, the bearer when the

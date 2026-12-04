@@ -2,7 +2,7 @@
 name = "infantry-runner-local"
 version.workspace = true
 edition = "2021"
-license = "MPL-2.0"
+license = "Apache-2.0"
 description = "Infantry AI local runner: the Runner trait on this machine (pseudo-terminals, Job Objects, screen, tail, hooks)"
 publish = false
 

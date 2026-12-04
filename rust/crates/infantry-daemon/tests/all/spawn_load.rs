@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RUST-BUG 2617b342: the spawn path under load. Many sessions are launched, prompted and removed at once from several
 //! threads while the watch tick runs; the daemon must not panic anywhere (a panic hook counts every one, and the crash

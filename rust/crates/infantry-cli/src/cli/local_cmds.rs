@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The commands answered with no daemon: `install-cli` / `uninstall-cli` (Kotlin `CliPathCli` over `CliPath` and
 //! `UserPathStore`) and `remote on|off|status` (`<stateDir>/network.properties`, Kotlin `RemoteAccess`).

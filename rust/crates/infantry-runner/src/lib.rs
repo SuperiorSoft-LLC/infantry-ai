@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The Infantry AI process runner (Rust port, RUST-SESS-1 spike of plan unit P0.3).
 //!

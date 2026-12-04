@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! PARITY-AUDIT-1 #21: `infantry submit <goal>`, `watch <podId>`, `pods`, `runs <podId>`, `logs <sessionId>`,
 //! `cancel <podId> [--force]` on the frames the daemon's pods unit serves (`pod_submit`, `pod_query`, `pod_cancel`,
