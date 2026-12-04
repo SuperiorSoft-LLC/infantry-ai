@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   createUsageStore,
   meterLines,
+  meterRows,
   nextTryLine,
   overrideLine,
   paceWords,
@@ -174,5 +175,42 @@ describe("a reading that is missing or old", () => {
       "No usage reading for this account · pacing is off meanwhile",
     );
     expect(meterLines(meter({ warning: "something else" }), [], NOW).warning).toBe("something else");
+  });
+});
+
+describe("meterRows (USAGE-ORDER-1)", () => {
+  const win = (label: string, windowMinutes: number, percent: number | null, paceDelta: number | null = null) => ({
+    provider: "claude", label, windowMinutes, percent, resetsAt: 5 * H, observedAt: 0, source: "live", paceDelta,
+  });
+  const session = win("Current session", 300, 0, -10);
+  const week = win("Current week", 10080, 7, -3);
+  const labels = (m: MeterUsage) => meterRows(m).map((r) => r.label);
+
+  it("is session then week whatever the binding window, the values or the order the readings arrived in", () => {
+    for (const binding of ["Current week", "Current session"]) {
+      for (const windows of [[session, week], [week, session]]) {
+        for (const [s, w] of [[0, 7], [90, 7], [7, 95]]) {
+          const ws = windows.map((x) => ({ ...x, percent: x.label === "Current session" ? s : w }));
+          expect(labels(meter({ window: binding, windows: ws }))).toEqual(["Current session", "Current week"]);
+        }
+      }
+    }
+  });
+
+  it("marks the binding window without moving it, and keeps the daemon's projection for it", () => {
+    const rows = meterRows(meter({ window: "Current week", projectedPercent: 93.2, windows: [week, session] }));
+    expect(rows.map((r) => r.binding)).toEqual([false, true]);
+    expect(rows[1]!.projectedPercent).toBe(93.2);
+    expect(rows[0]!.projectedPercent).toBe(0);
+  });
+
+  it("projects a non-binding window from its percent and pace", () => {
+    const rows = meterRows(meter({ window: "Current week", windows: [week, win("Current session", 300, 20, -20)] }));
+    expect(rows[0]!.projectedPercent).toBeCloseTo(50);
+  });
+
+  it("shows a meter with no window list as one row, and nothing when there is no reading at all", () => {
+    expect(meterRows(meter({ windows: [] })).map((r) => [r.label, r.percent])).toEqual([["Current week", 40]]);
+    expect(meterRows(meter({ windows: [], window: null, percent: null }))).toEqual([]);
   });
 });

@@ -342,6 +342,49 @@ export function meterLines(m: MeterUsage, limits: ProviderLimits[], now: number)
   };
 }
 
+/** One window row of a meter card: its own bar, percent, reset, pace and projection. */
+export interface UsageWindowRow {
+  label: string;
+  percent: number | null;
+  resetsAt: number | null;
+  paceDelta: number | null;
+  projectedPercent: number | null;
+  /** The window the pacing rule judges by right now (the daemon's `window`); it never moves the row. */
+  binding: boolean;
+}
+
+/** Where [percent] lands at reset at the current rate: percent over the elapsed share of the window. */
+function projectionOf(percent: number | null, paceDelta: number | null): number | null {
+  if (percent == null || paceDelta == null) return null;
+  const elapsed = percent - paceDelta;
+  return elapsed > 0 ? (percent / elapsed) * 100 : null;
+}
+
+/**
+ * The windows of [m] in a FIXED order, the same on every render: shortest window first (Current session on top,
+ * Current week below), label as the tie-break. Never ordered by value, by the binding window or by which reading arrived
+ * last (USAGE-ORDER-1: the card flipped its headline to whichever window was binding). The binding window keeps the
+ * daemon's own projection; the others get theirs from percent and pace. A meter with no window list (a typed value)
+ * shows its one reading as a single row.
+ */
+export function meterRows(m: MeterUsage): UsageWindowRow[] {
+  const rows: UsageWindowRow[] = [...m.windows]
+    .sort((a, b) => a.windowMinutes - b.windowMinutes || a.label.localeCompare(b.label))
+    .map((w) => {
+      const binding = w.label === m.window;
+      return {
+        label: w.label,
+        percent: w.percent,
+        resetsAt: w.resetsAt,
+        paceDelta: w.paceDelta,
+        projectedPercent: binding && m.projectedPercent != null ? m.projectedPercent : projectionOf(w.percent, w.paceDelta),
+        binding,
+      };
+    });
+  if (rows.length > 0 || (m.window == null && m.percent == null)) return rows;
+  return [{ label: m.window ?? "Usage", percent: m.percent, resetsAt: m.resetsAt, paceDelta: m.paceDelta, projectedPercent: m.projectedPercent, binding: true }];
+}
+
 /** The meter's display name (the plan account). */
 export function meterName(meter: string): string {
   if (meter === "claude") return "Claude";
