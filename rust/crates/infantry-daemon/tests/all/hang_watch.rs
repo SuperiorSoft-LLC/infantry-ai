@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! DAEMON-HANG-1: a frame that never answers is a hang the daemon notices on its own. The live daemon stopped answering
 //! every `plugin_tool_call` for over two hours and nothing was logged: the stuck handlers were detached and forgotten.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RR-8 runner side: a runner restarted mid-session keeps the stream sequence going above the orchestrator's cursor (nothing
 //! dropped as "already taken", nothing repeated), a process that did not survive ends with the runner's reason, and the new

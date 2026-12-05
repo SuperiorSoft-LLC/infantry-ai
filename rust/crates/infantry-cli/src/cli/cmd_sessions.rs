@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `agents`, `session rm|restart|mcp-reconnect` and `kill`, as the Kotlin CLI prints them, plus the helpers the mail and
 //! session commands share (`checkContract`, the LOCAL-TIME-1 stamp, the session list).

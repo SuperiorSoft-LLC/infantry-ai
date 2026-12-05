@@ -3,7 +3,7 @@ name: Infantry AI
 tagline: Run a whole team of coding agents from one ticket board.
 sub: Every agent works on its own git branch, and you stay in charge of the merge. On your own machine, with no third-party cloud in between.
 pitch: Infantry AI is a command post for coding agents: a ticket board, agents on their own git branches, mail, shared project knowledge, Lua scripts that automate your process, and plugins that build the app itself.
-license_line: BattalionOS, the core and shell (the daemon, protocol, runner and desktop shell), is the foundation: it is licensed MPL-2.0 to protect its integrity, so apps and plugins can rely on a stable base that does not break, with backward compatibility as the promise. Everything built on top (the SDKs, the UI core, the apps and every plugin) is free under Apache-2.0: build, fork, sell and extend it without copyleft.
+license_line: Infantry AI is free under Apache-2.0, all of it: the daemon, protocol, runner, CLI, SDKs, UI core, the apps and every plugin. Build, fork, sell and extend it without copyleft. It runs on BattalionOS, the OS core and shell, which lives in its own repository under MPL-2.0 to protect its integrity, so apps and plugins can rely on a stable base that does not break, with backward compatibility as the promise.
 license_footer: BattalionOS is a community effort; the rest is yours.
 version: 1.6.0
 platforms: Windows: desktop app (MSI and NSIS installer) + headless daemon. Android: APK (arm64). Linux and macOS: desktop app builds (best-effort, unsigned, from the release workflow). Built with Rust (Tauri 2, React).

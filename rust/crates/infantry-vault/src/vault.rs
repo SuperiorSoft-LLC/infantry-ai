@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! VAULT-REVEAL-1: the owner's window reads a stored value back (reveal, copy) or exports / imports the vault, only after
 //! the person at this computer passes the OS user check ([`crate::verify`]). The frames are owner-only, refused under a

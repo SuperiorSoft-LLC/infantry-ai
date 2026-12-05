@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! WEBUI-1: a plugin's web UI half is served by the daemon over its own port, only while the plugin is enabled, behind
 //! the same access policy as every other route (the token, no browser Origin). Enabling or disabling it pushes

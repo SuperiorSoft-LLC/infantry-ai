@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The daemon-owned keystore: AES-256-GCM sealed values in `<stateDir>/keystore.json`, the same file the Kotlin daemon
 //! wrote, so a migrated copy opens.

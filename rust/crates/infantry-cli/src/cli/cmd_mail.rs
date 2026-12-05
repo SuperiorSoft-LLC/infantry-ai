@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! COMMS-1 mail: `send`, `inbox`, `read`, `threads`, `thread`, the bare `waiting` mailbox view, and the raw
 //! `waiting on|off|show` flag command (WAITING-FLAG-1), as the Kotlin CLI prints them.

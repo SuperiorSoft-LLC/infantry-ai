@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Where the daemon is and which token to present: a port of `Cli.resolveTarget` (CliMain.kt) with the same order and the
 //! same refusals. Nothing here contacts the daemon, and no token is ever written anywhere.

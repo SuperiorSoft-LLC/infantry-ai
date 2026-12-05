@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The output scrubber: every known secret value masked as `••••` in text the daemon shows or keeps (session output,
 //! chat rows, transcripts, a terminal's screen, a tool result).

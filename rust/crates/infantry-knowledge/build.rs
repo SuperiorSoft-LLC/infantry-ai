@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Embeds the bundled avatar set (the Kotlin Infantry_Roles resources, the spec) into the crate, as the Kotlin jar
 //! bundled it on its classpath: `avatars/*`, path -> bytes. Role texts are NOT embedded (PM-ROLE-1): they come from

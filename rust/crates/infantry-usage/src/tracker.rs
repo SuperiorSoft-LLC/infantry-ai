@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Provider limit state seen on the agents' own output (a `rate_limit_event`, a quota error line, a stall), and the
 //! operator budget counted from the daemon's own runs. Exhaustion is declared only by an injected classifier or a

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The gateway's route table: each inbound frame type goes to `rust` (a ported unit answers it here) or `legacy` (it is
 //! forwarded to the Kotlin daemon). The default comes from what the Rust units own today; the setting

@@ -2,7 +2,7 @@
 name = "infantry-runner"
 version.workspace = true
 edition = "2021"
-license = "MPL-2.0"
+license = "Apache-2.0"
 description = "Infantry AI process runner: harness sessions in a PTY (screen state, transcript tail, hook channel, Job Objects)"
 publish = false
 

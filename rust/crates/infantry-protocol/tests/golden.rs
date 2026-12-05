@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Golden wire tests: each literal is what kotlinx.serialization (encodeDefaults = true) writes for the
 //! DTO, derived from the Kotlin declarations (field order, NEVER-default omission). Round trip must be

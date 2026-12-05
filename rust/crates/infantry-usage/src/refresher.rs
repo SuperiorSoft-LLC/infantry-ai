@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Re-reads every live plan meter on its own every `usage.refreshMinutes` (default 5, 0 = off) and tells the caller
 //! so it can push the new report. One read at a time; a failed read waits until the source's `retryAt`, else doubles

@@ -49,12 +49,11 @@ fn core_names_no_plugin_id() {
     assert!(hits.is_empty(), "infantry-core names a plugin id:\n  {}", hits.join("\n  "));
 }
 
-/// The licence line (licences.rs): MPL core links only the Apache API crates, an API crate links no MPL crate, every
-/// crate is MPL-2.0 or Apache-2.0. Today's crossings are on the shrinking list in licences.rs.
+/// The licence line (licences.rs, LICENSE-2): every crate in the workspace is Apache-2.0.
 #[test]
 fn licence_line_holds() {
-    let v = licences::check_crossings(&crates(), licences::CROSSINGS);
-    assert!(v.is_empty(), "licence line (docs/LICENSE-MAP.md section 1, docs/archive/rust-port/DECOUPLE-PLAN.md section 7):\n  {}", v.join("\n  "));
+    let v = licences::check_licences(&crates());
+    assert!(v.is_empty(), "licence line (docs/LICENSE-MAP.md section 1):\n  {}", v.join("\n  "));
 }
 
 /// Every `.rs` file carries the SPDX header of its crate's licence (scripts/license-headers.sh covers no `.rs` yet).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! CONTEXT-LIMIT (ef447eb8): every session carries an effective context limit with its source. No pin: the setting
 //! `limits.session.defaultContextTokens` (default 500k). A spawn's pin wins; `off` is 0; a modify changes the record and

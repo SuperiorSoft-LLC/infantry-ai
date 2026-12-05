@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Debug tool: runs a command in the runner's PTY for some seconds, prints what the terminal receives (escaped) and the screen.
 //! Cursor queries are answered. `cargo run --example pty_run -- <seconds> <program> [args...]`

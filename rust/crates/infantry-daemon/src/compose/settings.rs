@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `settings_get` / `settings_set` (Kotlin `ScopedSettings`, SETTINGS-SCOPES-1) on the SAME `settings` table: app values
 //! are the flat rows, a scoped value is the row `@scope/<scope>/<target>/<key>` (role target = `<project>/<role>`).

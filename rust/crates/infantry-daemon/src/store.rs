@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The session store: `<stateDir>/sessions.json`, the same file and shape as Kotlin's `JsonSessionStore`
 //! (`{"version":1,"sessions":[SessionRecord..]}`, pretty printed). Written to a `.tmp` sibling and moved into place;

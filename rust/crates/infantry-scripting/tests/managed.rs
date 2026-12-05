@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The managed library end to end (without the daemon): save rules, hooks that name a script by id and survive a
 //! rename, stats in the overview, and the one-time import of loose files and hooks.json.

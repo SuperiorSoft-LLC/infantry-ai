@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RUST-MIGRATE-2: `cutover` moves the live sessions from the Kotlin app to the Rust daemon.
 //!

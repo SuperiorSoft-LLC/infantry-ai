@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! CHAT-IMG-2: a plugin posts an image into a session's chat through the host API (the `frames` import sending the
 //! daemon's `chat_image` frame), with the same checks as the `infantry_chat_image` tool. A composed daemon on a scratch

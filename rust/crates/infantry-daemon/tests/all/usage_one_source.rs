@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! PACE-UNIFY-1: `usage.pacing`, `usage.manual` and `usage.overrides` have one source, the daemon settings. Before, the
 //! usage service read a private `usage-settings.json`, so `settings_set usage.pacing {maxWorkers: 1}` changed nothing:

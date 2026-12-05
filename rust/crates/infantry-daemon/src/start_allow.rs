@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! PARITY-AUDIT-1 #28: the model and role allowlists a session START is checked against (settings
 //! `limits.models.allowed`, `limits.roles.allowed`). Empty = no restriction (the default). A pattern is compared

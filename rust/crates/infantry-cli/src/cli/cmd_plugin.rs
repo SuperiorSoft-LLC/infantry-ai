@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry plugin <op> [args...] [--approve]`: the owner's plugin manager from the command line. Every word is handed
 //! to the daemon's `plugin_admin` frame (`{"args": [...]}`), which answers `{code, out, err}`; this prints `out` to

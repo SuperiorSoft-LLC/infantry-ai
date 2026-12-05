@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! PARITY-AUDIT-1 #22: `infantry event emit`, `card list|show`, `docs list|show`, `mcp list|status`, `role
 //! list|show|notes|describe|delete`, `skill ... --scope <layer>`, `memory index|show|search|delete` and `notify --title`,

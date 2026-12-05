@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The account hub (Kotlin `Infantry_Account`: `AccountService` + `Provider`), generic: it knows a provider only by the
 //! descriptor a module declares (`module.json` `account.providers`, the `describe` shape: id, name, icon, signIn

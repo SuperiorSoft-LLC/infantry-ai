@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Token usage read from an agent's JSON stdout, one line at a time, whatever the stream dialect: Claude Code
 //! `assistant` / `result` lines, pi `message_end`, opencode `step_finish`. Each turn is reported once (a later line of

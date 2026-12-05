@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! INSTALLER-1: the bootstrap seam and the live install. A daemon started with an empty plugins folder installs the plugin
 //! the bundled folder names as its bootstrap plugin (by its manifest flag, never by an id in code) and reports bootstrap

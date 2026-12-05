@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The axum server: `/ws` (the v1 WebSocket, behind [`AccessPolicy`]) and `/health`.
 

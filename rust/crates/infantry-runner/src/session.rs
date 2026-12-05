@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! One running harness session: the PTY child in its own [`Job`], the [`Screen`] its output feeds, and the harness [`Driver`]
 //! stepped every [`TICK_MS`]. Two threads per session: the PTY reader (blocking reads) and the ticker.

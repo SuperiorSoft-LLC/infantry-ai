@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The strangler gateway end to end, against the INSTALLED Kotlin build as the legacy backend (headless
 //! `DaemonMainKt`, `INFANTRY_PROVIDER=stub`, temp state, ports 18962 / 18963). Two concurrent clients: A without the

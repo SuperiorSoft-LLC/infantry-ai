@@ -4,7 +4,7 @@
 > and a lawyer's review.
 
 "Infantry AI", the Infantry AI logo and the emblem (together, the "Marks") are trademarks of SuperiorSoft LLC. The
-source code is open (MPL-2.0 for the core, Apache-2.0 for the rest), but neither license grants any right to the
+source code is open (Apache-2.0; BattalionOS is MPL-2.0), but neither license grants any right to the
 Marks (Apache-2.0 section 6, MPL-2.0 section 2.3). This policy says what you may do. In short: say what is true,
 do not suggest we made or endorse your thing, and rename your fork.
 

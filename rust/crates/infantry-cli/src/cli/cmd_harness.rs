@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry harness-status` and `infantry harness-install [id...] [--update] [--runtime]` (Kotlin `HarnessInstallCli`):
 //! the daemon's agent-CLI install report, and an install that prints the daemon's log lines until it ends. The install

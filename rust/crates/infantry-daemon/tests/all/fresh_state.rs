@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RUST-PROMPT-1: a daemon on a FRESH (empty) state dir builds the full schema, so the board answers instead of
 //! refusing with "no such table: tickets".

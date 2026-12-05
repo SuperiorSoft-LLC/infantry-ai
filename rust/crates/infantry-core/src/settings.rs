@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Read-only settings view. Writers live in the composition root; units only read.
 use std::collections::BTreeMap;

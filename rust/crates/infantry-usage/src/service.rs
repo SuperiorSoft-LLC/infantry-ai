@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! [`UsageService`]: the whole usage subsystem behind one handle. The daemon opens it once, registers
 //! [`crate::UsageUnit`] over it, feeds it session events, and calls [`UsageService::start_background`].

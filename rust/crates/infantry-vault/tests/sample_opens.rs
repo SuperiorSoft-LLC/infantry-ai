@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Manual check that a Kotlin-written keystore opens. Point `INFANTRY_VAULT_SAMPLE_DIR` at a TEMP COPY of a state dir
 //! (keystore.json + keystore.key.dpapi / keystore.key) and run with `--ignored`. Prints counts only, never a name or value.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! A FRESH state dir's database: when `infantry.db` holds no table at all, the full schema is created (tables first,
 //! then indexes, triggers and views) and stamped with its version, as the Kotlin daemon's `Schema.create` does. A

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry progress ...`, `progress --watch` and `infantry run -- <cmd...>` (Kotlin `ProgressCli`, contract 1.117.0).
 //!

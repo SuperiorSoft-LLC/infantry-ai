@@ -63,10 +63,10 @@ Generated from the SBOM: `./gradlew generateSbom --console=plain` writes `build/
   Android dependency used only for QR pairing; the Apache parts of Infantry AI do not depend on it at compile time
   outside `infantryAndroid`.
 
-## pty4j (EPL-1.0) next to MPL-2.0
+## pty4j (EPL-1.0) next to Apache-2.0
 
 - pty4j stays a separate, unmodified library (see its entry above). The EPL-1.0 applies to pty4j only; it is neither
-  relicensed nor merged into Infantry AI files. Compatibility with the MPL core is on the lawyer-review list.
+  relicensed nor merged into Infantry AI files. Compatibility with the Apache-2.0 code is on the lawyer-review list.
 
 ## Sound file of unknown origin
 

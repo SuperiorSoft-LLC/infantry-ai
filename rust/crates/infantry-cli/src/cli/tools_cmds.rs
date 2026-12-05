@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry script *`, `secret *` and `run-cmd *` (Kotlin `ScriptCli`, `SecretCli`, `RunCmdCli`): each is one plugin
 //! tool call, its text printed as the tool answered it.

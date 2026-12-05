@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The command line, parsed as the Kotlin `parseArgs` parses it: one flag table for every command, flags anywhere,
 //! the same refusal texts (`error: <message>`, exit 2). Values are kept by flag name without the dashes

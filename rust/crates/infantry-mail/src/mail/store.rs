@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Durable storage for the mailbox: `mailbox.json` (`{"version":1,"messages":[...]}`), the same file the Kotlin
 //! daemon writes, so the migrated copy reads as is.

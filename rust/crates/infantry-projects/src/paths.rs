@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Path comparison that survives Windows: `\\?\` prefixes, mixed separators and case.
 use std::path::{Path, PathBuf};

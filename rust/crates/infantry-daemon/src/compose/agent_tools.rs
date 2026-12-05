@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RUST-MIGRATE-2: the PM / worker tool set the daemon answers itself, with the Kotlin tools' names and arguments:
 //! the board tools (`infantry_board::tools`, ahead of plugins) and the agent + usage tools below. The agent and usage

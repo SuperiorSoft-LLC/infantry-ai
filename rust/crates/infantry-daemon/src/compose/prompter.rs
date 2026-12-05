@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The sessions' [`Prompter`]: a CLI's tool approval or question becomes an owner prompt card in the mail crate's
 //! [`PendingPrompts`] (`prompt_request` to every client, closed by `prompt_response` with `prompt_resolved`), and the

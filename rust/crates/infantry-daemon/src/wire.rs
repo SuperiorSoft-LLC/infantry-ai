@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Frame bodies as the Kotlin daemon writes them (field order included; `data` is double-encoded JSON).
 

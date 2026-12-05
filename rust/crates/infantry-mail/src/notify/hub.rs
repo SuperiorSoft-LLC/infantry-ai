@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The ONE notification bus. Anything that tells the owner something posts a [`Notification`]; the hub stamps it,
 //! dedupes it, keeps a bounded history (sticky ones for replay on connect), routes it by level to channels

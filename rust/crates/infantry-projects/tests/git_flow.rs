@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! End to end over a TEMP repository only: never the owner's checkout.
 use infantry_core::frames::{Envelope, EventBus, FrameCtx, Registry};

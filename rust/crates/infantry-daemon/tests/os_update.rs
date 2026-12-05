@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! UPDATE-LIVE-1: the daemon as an app gets ready for an update while an agent is busy, holds new turns, and after the
 //! restart (a new daemon on the same state dir) resumes the cut turn and sends the held message. Over the real route too.

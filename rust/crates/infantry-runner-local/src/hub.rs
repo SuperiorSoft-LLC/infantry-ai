@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! One process's event fan-out: buffered until the first subscriber (nothing is lost between spawn and `events`), then sent
 //! to every live subscriber; [`ProcEvent::Exited`] is the last event and closes every channel.

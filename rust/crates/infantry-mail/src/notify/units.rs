@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The notification-side frame units: attention, owner questions, prompts and approval rules, device notify, and
 //! the notification bus's owner clicks.

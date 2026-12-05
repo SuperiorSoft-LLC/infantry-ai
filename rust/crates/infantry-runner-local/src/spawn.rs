@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Starting a process, piped or in a pseudo-terminal, and the threads that pump it: readers publish output to the hub, a
 //! waiter publishes the exit once the output drained (or the drain grace ran out).

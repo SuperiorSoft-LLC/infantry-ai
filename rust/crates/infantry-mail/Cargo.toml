@@ -1,10 +1,10 @@
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 # Copyright (c) SuperiorSoft LLC
 [package]
 name = "infantry-mail"
 version.workspace = true
 edition = "2021"
-license = "MPL-2.0"
+license = "Apache-2.0"
 description = "Infantry AI mail and notifications (L1 platform): mailbox, router, bg-job notifier, /mail/* HTTP, notification bus, attention, owner questions, pending prompts, approval rules, notify sounds"
 publish = false
 

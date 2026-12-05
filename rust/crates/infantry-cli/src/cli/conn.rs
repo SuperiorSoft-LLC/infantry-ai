@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The CLI's daemon connection (the Kotlin `FrameStream` the commands use): a read cursor that hands each frame out once,
 //! requests correlated by `requestId` where the daemon echoes one, `requestLastOf` with a fence, and reconnect with

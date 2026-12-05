@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Pending prompts: a tool approval or a question an agent is blocked on, shown to the owner as a card
 //! (`prompt_request`) and closed by the owner's `prompt_response` (or the timer, the session's end, the daemon's

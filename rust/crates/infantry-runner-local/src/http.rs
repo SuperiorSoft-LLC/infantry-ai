@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `loopback-http` on this machine: a small HTTP/1.1 client over a loopback TCP socket (no TLS: the server is a process on
 //! this host). One connection per request (`Connection: close`); the body is streamed as it arrives, de-chunked.

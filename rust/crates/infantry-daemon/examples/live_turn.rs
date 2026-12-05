@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Live check: one session on a running daemon, end to end. Prints every frame type it sees.
 //! `cargo run --example live_turn -- ws://127.0.0.1:18961 <cwd> [model]`

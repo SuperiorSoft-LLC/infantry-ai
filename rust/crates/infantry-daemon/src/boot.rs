@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! BOOT-SPLASH-1: the boot progress seam. The daemon owns one generic state, the ordered boot steps
 //! (`core` -> `installer` -> `ui` -> `plugins` N of M) and the label of the current one, and answers it on the

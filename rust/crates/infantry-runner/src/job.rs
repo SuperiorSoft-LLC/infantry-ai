@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Process control: a Job Object per session on Windows (KILL_ON_JOB_CLOSE), so a session's whole process tree dies when the
 //! session is killed or the runner exits for any reason (the kernel closes the handle); kill by pid; the runner's own resource

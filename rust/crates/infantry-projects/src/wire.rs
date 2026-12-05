@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The payloads of the project, workspace, project-git and worktree frames (contract 1.36.0, 1.65.0, 1.74.0, 1.88.0).
 //!

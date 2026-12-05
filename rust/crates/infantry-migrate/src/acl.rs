@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! File access lists. The Kotlin daemon locks its secrets down (keystore, tokens, runner bearer, MCP config) with an
 //! owner-only, PROTECTED access list: one that does not inherit from its folder. A plain copy would inherit the new

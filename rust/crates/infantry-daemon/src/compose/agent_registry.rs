@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The agent registry read model: the role catalog, then the plugins' `agents` blocks, under the user's enable/disable
 //! overrides (`agent-overrides.json` in the state dir). One value serves the `agent_registry` frame and the

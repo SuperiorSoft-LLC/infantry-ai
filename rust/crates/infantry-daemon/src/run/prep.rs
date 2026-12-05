@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! What a run needs before its process starts (Kotlin `BranchWorktrees`, `RunManager.secretEnv` / `renderFor`):
 //! - a BRANCH command (its cwd or argv names `{worktree}` or `{branch}`) runs in that branch's checkout: the worktree it

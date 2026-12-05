@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The `providers` and `models` frames (RUST PARITY of Kotlin `HarnessModelCatalogs` + `ModelCatalogCache`): the
 //! harness list the New agent and Switch dialogs fill their dropdowns from.

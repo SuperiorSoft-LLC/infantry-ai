@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The `infantry_run_*` agent tools (Kotlin `RunCommandTools`): list, save, delete, start and stop saved run commands.
 //! A command belongs to a project; an agent reaches another project's only with `allowCrossProject`.

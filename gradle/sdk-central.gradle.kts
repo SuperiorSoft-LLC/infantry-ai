@@ -25,17 +25,15 @@ val repoRoot: File = generateSequence(project.projectDir) { it.parentFile }
     .firstOrNull { File(it, "scripts/license-paths.txt").isFile }
     ?: error("SDK-CENTRAL-1: scripts/license-paths.txt not found above ${project.projectDir}")
 
-// SDK-PUB-2 (owner 2026-11-07): every published SDK artifact is MPL-2.0; the application is licensed separately and its
-// headers / license-paths.txt are untouched. -Pinfantry.license overrides (a different id needs an entry below).
+// LICENSE-2 (owner 2026-12-04): Infantry AI is Apache-2.0 throughout, so every published SDK artifact is Apache-2.0
+// (was MPL-2.0 under SDK-PUB-2). -Pinfantry.license overrides (a different id needs an entry below and a LICENSES/ text).
 val licenseNames = mapOf(
     "Apache-2.0" to "Apache License, Version 2.0",
-    "MPL-2.0" to "Mozilla Public License 2.0",
 )
 val licenseUrls = mapOf(
     "Apache-2.0" to "https://www.apache.org/licenses/LICENSE-2.0.txt",
-    "MPL-2.0" to "https://www.mozilla.org/MPL/2.0/",
 )
-val licenseId = (findProperty("infantry.license") ?: "MPL-2.0").toString()
+val licenseId = (findProperty("infantry.license") ?: "Apache-2.0").toString()
 val licenseUrl = licenseUrls[licenseId]
     ?: error("SDK-CENTRAL-1: no licence URL for '$licenseId' (${project.path}); add it to licenseUrls in gradle/sdk-central.gradle.kts")
 val licenseFile = File(repoRoot, "LICENSES/$licenseId.txt")

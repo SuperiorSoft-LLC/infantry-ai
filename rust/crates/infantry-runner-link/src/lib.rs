@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The runner link (RUST-LINK-1): the `runner_link_*` frames (contract 1.11.0) over a WebSocket, byte-compatible with the
 //! Kotlin link, so a Rust orchestrator drives a Kotlin runner and the other way round.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! DECOUPLE-1 (#45, EPIC #41): the daemon with NO orchestrator installed.
 //!

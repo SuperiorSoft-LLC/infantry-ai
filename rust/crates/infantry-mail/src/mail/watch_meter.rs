@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! What the job watcher, its heartbeat and the stall nudges did, as COUNTS only (Kotlin STALL-1/2 `WatchMeter`). None of
 //! them calls a model: they read files and pids and send mail; a token is spent only by the turn a delivered notice

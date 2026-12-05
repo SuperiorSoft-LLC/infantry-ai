@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! End to end over real sockets: a runner served on a loopback port, an orchestrator client pairing with a code, ping/pong,
 //! then the [`RemoteRunner`] driving processes there. Plus the frames a real Kotlin runner answered (tests/fixtures/kotlin)

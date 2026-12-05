@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! ASK-GLOBAL-1: what reaches the owner must never end in a channel the owner does not see. Mail is the owner's channel;
 //! each new mail to the owner (and each owner question, `questions::question_notice`) is also a bus notice routed to

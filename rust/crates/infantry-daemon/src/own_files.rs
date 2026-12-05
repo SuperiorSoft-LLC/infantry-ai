@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Where this program's own files are. Under BattalionOS the daemon is a library run by the OS's worker, so
 //! `current_exe()` is the OS's program, not ours: nothing may use it for its own files. Every such place goes through

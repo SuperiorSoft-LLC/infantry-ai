@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! ef60c402: a runner daemon reads its own settings (e.g. `limits.runners.orphanGraceSec`) in-process through
 //! `Composed::request`. The frame that answers a setting by key is `settings_get`; the reply frame `settings` is served by no unit.

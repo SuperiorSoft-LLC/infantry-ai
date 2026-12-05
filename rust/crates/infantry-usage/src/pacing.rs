@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The pacing judge: how many ticket workers may run on a plan meter, read from how much of the plan window is used
 //! and where the burn lands at the window's reset. Unknown usage FAILS OPEN (no pacing, a warning in the report): a

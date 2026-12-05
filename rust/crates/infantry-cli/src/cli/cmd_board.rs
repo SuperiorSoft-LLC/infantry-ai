@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry board` and `infantry tickets` (RUST-CLI-1), with the Kotlin text: `BoardLines`, `SessionText`, `ProgressText`,
 //! `printTicketRows`, plus the board helpers every ticket command shares (`checkContract`, `fetchBoard`, `resolveTicket`,

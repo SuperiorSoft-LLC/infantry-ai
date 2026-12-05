@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Which notices WAKE a session (inject a prompt, i.e. cost a model turn) and which only land in the inbox
 //! (the attention list) to be read on the next real turn. Every notice source names a kind (a dotted string such as

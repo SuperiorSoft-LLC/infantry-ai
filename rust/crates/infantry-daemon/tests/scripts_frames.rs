@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The managed script library through the composed daemon: the bundled scripts are seeded with a title and a
 //! description, `infantry_script_save` refuses a missing title or description, and the Scripts view's frames list,

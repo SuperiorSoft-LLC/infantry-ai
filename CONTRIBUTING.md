@@ -5,7 +5,7 @@ Thank you for wanting to help. Please read this page before you open an issue or
 **Contributions are open; sign the CLA.** Before we can merge a pull request you sign the
 [Contributor License Agreement](docs/legal/CLA.md). A bot comments on your first pull request; reply with the sentence it
 shows. Companies sign the corporate part. You keep your copyright; the CLA lets SuperiorSoft LLC relicense a file when it
-moves between the MPL-2.0 core and the Apache-2.0 rest (see [LICENSE](LICENSE) and [docs/LICENSE-MAP.md](docs/LICENSE-MAP.md)).
+changes license, as when the core moved from MPL-2.0 to Apache-2.0 (LICENSE-2; see [LICENSE](LICENSE) and [docs/LICENSE-MAP.md](docs/LICENSE-MAP.md)).
 Every source file carries an SPDX header that `LicenseMapGuardTest` checks; `scripts/license-headers.sh` adds it.
 
 Everyone who takes part follows the [Code of Conduct](CODE_OF_CONDUCT.md).

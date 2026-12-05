@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 # Copyright (c) SuperiorSoft LLC
 """BOS-9 tests: python scripts/bos-package-test.py  (needs pyyaml and cryptography)."""
 import base64, hashlib, json, subprocess, sys, tempfile, unittest, zipfile

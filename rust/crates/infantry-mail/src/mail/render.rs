@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! How a message reads when it is injected as a turn: the COMMS header, the checkpoint block, the answer footer
 //! (or the do-not-answer footer for automation), the compact/notify/truncate delivery modes, and its origin.

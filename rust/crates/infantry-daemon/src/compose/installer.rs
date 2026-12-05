@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! INSTALLER-1: the install seam. Core's generic way to put a plugin on disk and into the running daemon, and to name
 //! the one plugin that does the installing when nothing else is installed.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `hook-channel`: how a harness CLI's hooks reach the runner. Two generic halves, no vendor names:
 //! - an **events file**: a command hook appends one event word per line ([`event_command`]); [`EventsFile`] tails it and reads each

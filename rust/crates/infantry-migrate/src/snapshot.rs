@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `snapshot`: a fresh copy of a state dir, built beside the destination and swapped in at the end.
 //!

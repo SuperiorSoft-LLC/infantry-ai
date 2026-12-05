@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Both sides' pairing state, in one folder (`<state>/runner-link/`): this machine's link id, the ONE orchestrator a runner
 //! is paired with (only the credential's SHA-256 is kept), and the runners an orchestrator is paired with (it holds their

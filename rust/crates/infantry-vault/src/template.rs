@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! SECRET-RENDER-1: the ONE placeholder syntax and the renders built on it. `{{secret:NAME}}` is secret NAME's single
 //! value (or its only field); `{{secret:NAME#FIELD}}` one field. `{{!secret:NAME}}` is the escape and stays as written.

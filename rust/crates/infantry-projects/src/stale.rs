@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Ticket worktrees that outlived their ticket: find them (read-only) and remove one that is safe to remove.
 //!

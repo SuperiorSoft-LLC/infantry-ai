@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! ASSISTANT-1 (#115): the `assistant` frame makes the installation's ONE Assistant. It is a global (`global: true`),
 //! project-less session at rest in its own folder under the state dir; every later ask, from any client, returns the same

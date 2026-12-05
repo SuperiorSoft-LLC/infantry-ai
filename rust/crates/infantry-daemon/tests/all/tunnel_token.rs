@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RR-6b: a connection through the runner loopback tunnel is never trusted as loopback/owner. The tunnel listener answers
 //! only with a per-session token (401 without one), and a token reaches only its own session's tool surface (403 otherwise).

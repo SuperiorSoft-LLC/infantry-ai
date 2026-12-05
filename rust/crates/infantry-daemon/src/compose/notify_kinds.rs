@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The Notifications settings card's data: the kinds senders declare, the wake policy resolved for a target, and the
 //! per-kind counters (checks run vs turns spent). `notify_kinds` -> `notify_kinds_list`; `notify_kind_set` writes the

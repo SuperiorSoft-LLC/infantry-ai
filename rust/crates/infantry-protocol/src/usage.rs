@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Usage, pace and limits (`Usage.kt`, `Limits.kt`, `daemon/api/usage/UsageModel.kt`).
 use crate::dto;

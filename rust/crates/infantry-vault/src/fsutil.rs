@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Owner-only files: 0600 on Unix. On Windows a file under the user's profile already inherits an owner-only ACL from
 //! `%LOCALAPPDATA%`; a render output elsewhere gets an explicit owner-only DACL ([`write_private`]).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry issue list | show | open | attempt | fix | precheck` (Kotlin `CliMain.issue`): the project's issue log.
 //! Every subcommand needs a project (`--project`, else `INFANTRY_PROJECT_ID`). The writes are never re-sent.

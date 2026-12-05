@@ -1,68 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
-//! The licence line (docs/LICENSE-MAP.md section 1; docs/archive/rust-port/DECOUPLE-PLAN.md section 7): the Rust port of the
-//! Kotlin `DaemonCoreGuardTest`, `HarnessCoreGuardTest` and `LicenseMapGuardTest`.
+//! The licence line (docs/LICENSE-MAP.md section 1): the Rust port of the Kotlin `LicenseMapGuardTest`.
 //!
-//! Core is MPL-2.0; the SDK, the APIs, the features and the plugins are Apache-2.0. On normal and build dependencies
-//! (dev-dependencies never ship):
-//! 1. an MPL crate depends on no Apache crate except the API crates ([`API_CRATES`]): core never holds a feature, a
-//!    concrete harness or plugin code;
-//! 2. an API crate depends on no MPL crate: whoever builds against the SDK is never pulled onto MPL terms.
-//!
-//! An Apache feature or tool crate may use MPL core: MPL is file-level (LICENSE-MAP section 1). Every crate is MPL-2.0
-//! or Apache-2.0, and every `.rs` file carries the SPDX header of its crate's licence.
-//!
-//! Today's exceptions are listed below, each with the move that removes it. The lists only shrink: a new crossing or a
-//! new header-less file fails, and so does an entry that no longer applies (the move that fixes it deletes the entry).
+//! LICENSE-2 (owner 2026-12-04): all SuperiorSoft code in Infantry AI is Apache-2.0. Every crate's Cargo.toml says
+//! `Apache-2.0`, and every `.rs` file carries the SPDX header of its crate's licence. (BattalionOS, the OS the app runs
+//! on, is MPL-2.0 in its own repository; nothing here is MPL any more, so the old MPL/Apache crossing rules are gone.)
+//! The core/feature line is architecture, not licensing: features.rs and the core guards keep it.
 use std::path::Path;
 
 use crate::check::{crate_dir, rel_path, Crate};
 
-pub const MPL: &str = "MPL-2.0";
+/// The one licence of every crate in this workspace.
 pub const APACHE: &str = "Apache-2.0";
 
-/// The Apache crates an MPL crate may depend on: the contracts that plugins, harnesses and orchestrators build against.
-pub const API_CRATES: &[&str] = &["infantry-plugin-wit", "infantry-plugin-sdk", "infantry-harness", "infantry-orchestrator-api", "infantry-runner-api", "infantry-runner-source"];
-
-/// Tolerated crossings, `(from, to, the move that removes it)`. The LIC-N moves are in DECOUPLE-PLAN.md section 7a.
-/// Shrinks to zero.
-pub const CROSSINGS: &[(&str, &str, &str)] = &[
-    // Rule 1: core links a feature or a concrete harness.
-    ("infantry-daemon", "infantry-board", "LIC-6 to LIC-10: the board wiring becomes a module in its own Apache crate, registered by the distribution"),
-];
-
-/// `.rs` files with no SPDX header, `(path from rust/, the move that adds it)`.
+/// `.rs` files with no SPDX header, `(path from rust/, the move that adds it)`. Shrinks only.
 pub const HEADERLESS: &[(&str, &str)] = &[];
 
-/// Every licence-line violation as a human-readable line (empty = clean), against `allowed` crossings.
-pub fn check_crossings(crates: &[Crate], allowed: &[(&str, &str, &str)]) -> Vec<String> {
-    let mut out = Vec::new();
-    let licence = |name: &str| crates.iter().find(|c| c.name == name).map(|c| c.license.as_str()).unwrap_or_default();
-    for c in crates {
-        if c.license != MPL && c.license != APACHE {
-            out.push(format!("`{}` has licence `{}`: a crate is {MPL} (core) or {APACHE} (everything else)", c.name, c.license));
-        }
-    }
-    let mut seen = Vec::new();
-    for c in crates {
-        for dep in &c.deps {
-            let rule = match (c.license.as_str(), licence(dep)) {
-                (MPL, APACHE) if !API_CRATES.contains(&dep.as_str()) => "an MPL crate depends on an Apache crate that is not an API crate",
-                (APACHE, MPL) if API_CRATES.contains(&c.name.as_str()) => "an Apache API crate depends on an MPL crate",
-                _ => continue,
-            };
-            seen.push((c.name.as_str(), dep.as_str()));
-            if !allowed.iter().any(|(f, t, _)| *f == c.name && t == dep) {
-                out.push(format!("`{}` ({}) -> `{dep}` ({}): {rule}", c.name, c.license, licence(dep)));
-            }
-        }
-    }
-    for (f, t, why) in allowed {
-        if !seen.contains(&(*f, *t)) {
-            out.push(format!("stale crossing `{f}` -> `{t}` ({why}): the edge is gone, delete the entry in licences.rs"));
-        }
-    }
-    out
+/// Every crate whose licence is not [`APACHE`], as a human-readable line (empty = clean).
+pub fn check_licences(crates: &[Crate]) -> Vec<String> {
+    crates
+        .iter()
+        .filter(|c| c.license != APACHE)
+        .map(|c| format!("`{}` has licence `{}`: every crate in Infantry AI is {APACHE} (LICENSE-2)", c.name, c.license))
+        .collect()
 }
 
 /// The SPDX id of a source text's header (in its first lines), if any.
@@ -122,64 +82,25 @@ fn rs_files(root: &Path, dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 mod tests {
     use super::*;
 
-    fn krate(name: &str, license: &str, deps: &[&str]) -> Crate {
-        Crate { name: name.into(), manifest_path: format!("/ws/{name}/Cargo.toml"), license: license.into(), deps: deps.iter().map(|d| d.to_string()).collect() }
-    }
-
-    fn clean() -> Vec<Crate> {
-        vec![
-            krate("infantry-protocol", MPL, &[]),
-            krate("infantry-core", MPL, &["infantry-protocol"]),
-            krate("infantry-plugin-wit", APACHE, &[]),
-            krate("infantry-plugin-sdk", APACHE, &["infantry-plugin-wit"]),
-            krate("infantry-daemon", MPL, &["infantry-core", "infantry-plugin-wit"]),
-            // An Apache feature may use MPL core.
-            krate("infantry-board", APACHE, &["infantry-core", "infantry-protocol"]),
-        ]
+    fn krate(name: &str, license: &str) -> Crate {
+        Crate { name: name.into(), manifest_path: format!("/ws/{name}/Cargo.toml"), license: license.into(), deps: Vec::new() }
     }
 
     #[test]
-    fn clean_line_passes() {
-        assert_eq!(check_crossings(&clean(), &[]), Vec::<String>::new());
+    fn all_apache_passes() {
+        let g = vec![krate("infantry-core", APACHE), krate("infantry-board", APACHE)];
+        assert_eq!(check_licences(&g), Vec::<String>::new());
     }
 
     #[test]
-    fn core_linking_a_feature_fails() {
-        let mut g = clean();
-        g[4].deps.push("infantry-board".into());
-        let v = check_crossings(&g, &[]);
-        assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("`infantry-daemon` (MPL-2.0) -> `infantry-board` (Apache-2.0)"), "{v:?}");
-    }
-
-    #[test]
-    fn an_api_crate_using_mpl_fails() {
-        let mut g = clean();
-        g[3].deps.push("infantry-core".into());
-        let v = check_crossings(&g, &[]);
-        assert!(v.len() == 1 && v[0].contains("an Apache API crate depends on an MPL crate"), "{v:?}");
-    }
-
-    #[test]
-    fn an_allowed_crossing_passes_and_a_stale_one_fails() {
-        let mut g = clean();
-        g[4].deps.push("infantry-board".into());
-        assert_eq!(check_crossings(&g, &[("infantry-daemon", "infantry-board", "a move")]), Vec::<String>::new());
-        let v = check_crossings(&clean(), &[("infantry-daemon", "infantry-board", "a move")]);
-        assert!(v.len() == 1 && v[0].starts_with("stale crossing"), "{v:?}");
-    }
-
-    #[test]
-    fn an_unknown_licence_fails() {
-        let mut g = clean();
-        g[5].license = "MIT".into();
-        let v = check_crossings(&g, &[]);
-        assert!(v.iter().any(|l| l.contains("has licence `MIT`")), "{v:?}");
+    fn an_mpl_crate_fails() {
+        let v = check_licences(&[krate("infantry-core", "MPL-2.0"), krate("infantry-board", APACHE)]);
+        assert!(v.len() == 1 && v[0].contains("`infantry-core` has licence `MPL-2.0`"), "{v:?}");
     }
 
     #[test]
     fn spdx_header_is_read_from_the_first_lines() {
-        assert_eq!(spdx_of("// SPDX-License-Identifier: MPL-2.0\n// Copyright"), Some("MPL-2.0"));
+        assert_eq!(spdx_of("// SPDX-License-Identifier: Apache-2.0\n// Copyright"), Some("Apache-2.0"));
         assert_eq!(spdx_of("#![allow(x)]\nfn main() {}"), None);
     }
 }

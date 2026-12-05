@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The runner link wire: the `runner_link_*` frame family, contract 1.11.0, byte for byte what the Kotlin link speaks.
 //!

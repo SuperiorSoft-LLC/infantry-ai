@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! SESSION-NAME-1: a session's display name renames how it shows, persists across a restart, and never changes its role.
 use infantry_daemon::harness::stub::Stub;

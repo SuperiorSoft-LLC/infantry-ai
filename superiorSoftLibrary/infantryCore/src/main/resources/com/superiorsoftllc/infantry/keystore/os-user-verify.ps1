@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 # Copyright (c) SuperiorSoft LLC
 #
 # VAULT-REVEAL-1: asks the signed-in Windows user to prove it is them, for OsUserVerifiers.Windows.

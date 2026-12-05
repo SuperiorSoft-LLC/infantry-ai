@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! PARITY-AUDIT-1 #21: `infantry epics`, `processes [--all] | reap <pid> | reap --all`, `harnesses`, `archive ...` and
 //! `agent queue|switch ...`, native on what the daemon already serves: the `epic_list`, `archive_query/apply`,

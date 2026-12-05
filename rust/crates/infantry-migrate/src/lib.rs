@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RUST-MIGRATE-1: `infantry-migrate` copies the live Kotlin state dir into a state dir for the Rust daemon, without
 //! ever writing to the source. `snapshot` makes the copy (SQLite through the backup API, protected access lists

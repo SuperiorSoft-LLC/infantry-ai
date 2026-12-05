@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Projects and workspaces: the stores that own them and mint their ids, write-through to a [`Persistence`].
 //!

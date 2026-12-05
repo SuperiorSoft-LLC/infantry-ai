@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `migration.json`, written at the root of every snapshot: where it came from, when, and what it holds (each file's
 //! size and SHA-256, each db's row counts). `verify` and `status` read it; the Rust daemon reads `source` and

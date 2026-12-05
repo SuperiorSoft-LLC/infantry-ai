@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The managed script library: scripts live in the daemon database (not loose files) with a title, a description,
 //! tags, an author, a version history, an enabled flag and run stats; hooks live there too and name a script by id.

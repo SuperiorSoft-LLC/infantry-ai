@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! SCRIPT-CHAT-1 / CHAT-IMAGE-1: `infantry_chat_note` and `infantry_chat_image` (script aliases `chat_note`, `chat_image`).
 //! A note is one automation card in a session's chat: kept in the run log (a reload shows it again) and pushed to every

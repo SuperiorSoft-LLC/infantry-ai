@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry health [--json]` (Kotlin `HealthCli`): the daemon's `health` report, or, when it does not answer, the
 //! report read from the state dir's journal (`health/status.json`, `health/events.jsonl`: Kotlin `OfflineHealth`).

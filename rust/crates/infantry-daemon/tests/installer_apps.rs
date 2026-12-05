@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! APPS-ROOT-1: the pure rules of apps. An app's manifest lists `core` and `optional` members; installing it brings the
 //! core set first (the app last); removing it takes its members away unless another app lists them or a module that stays

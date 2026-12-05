@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Sessions: the lifecycle the v1 sessions frames drive (`prompt`, `interrupt`, `kill`, `session_delete`, `sessions`),
 //! the frames it pushes, and the store. Vendor-neutral: a provider is a [`Harness`] behind the trait.

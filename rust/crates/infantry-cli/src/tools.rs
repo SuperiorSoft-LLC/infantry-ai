@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The tools: the one tool the bridge serves itself (`infantry_watch_file`) and the daemon's plugin tools, relayed over
 //! `plugin_tools` / `plugin_tool_call` exactly as `McpTools` + `McpPluginTools` + `McpWatchTools` relay them.

@@ -24,7 +24,7 @@ yet, `-Pinfantry.sdk.githubPackages=true` also reads GitHub Packages; that needs
 public packages.** The CI workflows here already pass `-Pinfantry.sdk.githubPackages=true` with the workflow `GITHUB_TOKEN`
 (the repository must be allowed to read the package: package settings > Manage Actions access). Locally, create a classic
 token with `read:packages` and put `gpr.user=<you>` and `gpr.key=<token>` in `~/.gradle/gradle.properties`, then build with
-`./gradlew build -Pinfantry.sdk.githubPackages=true`. The SDK artifacts are MPL-2.0.
+`./gradlew build -Pinfantry.sdk.githubPackages=true`. The SDK artifacts are Apache-2.0.
 
 ## Install locally
 

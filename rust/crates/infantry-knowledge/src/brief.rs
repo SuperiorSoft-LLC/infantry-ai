@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The start-brief sections this crate feeds: the role's instructions (persona + preferred tools/cards), its traits,
 //! the project knowledge and role notes (from a [`KnowledgeSource`], the Notes plugin), the skills and the layered

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The usage frames on the [`FrameUnit`] contract. `usage_get`, `limits` (when the cache is old) and
 //! `usage_meter_get` may block on I/O (a live read is at most 12 s per source): the daemon dispatches them on a

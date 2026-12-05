@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The frozen FrameUnit contract (RUST-PARALLEL-COMMON) plus the [`Registry`] that maps a
 //! frame type to the one unit that owns it.

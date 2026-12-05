@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! One plugin tool call from the CLI (Kotlin `McpPluginTools.call`): `plugin_tool_call {name, arguments, client}`,
 //! answered by `plugin_tool_result {text, isError}`. The wait is the tool's declared `timeoutMs` (from `plugin_tools`),

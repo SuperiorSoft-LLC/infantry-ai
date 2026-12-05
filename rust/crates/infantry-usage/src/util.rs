@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Small shared helpers: clock, number and time formatting, lenient JSON readers.
 use serde_json::Value;

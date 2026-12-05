@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The mailbox data model: one [`Message`] is both the stored row (`mailbox.json`) and the wire record (`mail`,
 //! `mails`). Field order and names match the Kotlin `Message` byte for byte, so the migrated `mailbox.json` reads as is.

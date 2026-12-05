@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! BOS-7: the daemon as an app of BattalionOS (app contract v1). Opt-in: nothing here runs unless the OS started the
 //! daemon with `BATTALION_CONTRACT` set; without it the daemon behaves exactly as before.

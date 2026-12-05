@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The keystore frames (SECRETS-1/2/2b, Kotlin `KeystoreHandler`): `secret_status` / `secret_set` / `secret_clear` /
 //! `secret_import` for the built-in single-value secrets, `secret_field_set` / `secret_field_delete` / `secret_delete` /

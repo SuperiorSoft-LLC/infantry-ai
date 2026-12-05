@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The migration on a synthetic state dir: a live WAL db with a writer running through the snapshot, a quiet db,
 //! JSON stores, a protected secret, runtime files that must be skipped; then verify, re-run (.prev) and refusals.

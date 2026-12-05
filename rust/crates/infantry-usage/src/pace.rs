@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The Pace history and forecast: every plan-window reading sampled into `samples.jsonl` (one JSON line per sample,
 //! the same line format the Kotlin Pace plugin wrote), then turned into the `pace_report` answer: per provider window

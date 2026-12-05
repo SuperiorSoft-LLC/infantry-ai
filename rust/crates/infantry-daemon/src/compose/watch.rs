@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RUST-SESS-2: the watchdog's ports (mail waiting-on, attention items, nudges) and the done-worker reaper's trigger
 //! (a `ticket` push in the done column, for a project with `autoRemoveDoneWorkers` on).

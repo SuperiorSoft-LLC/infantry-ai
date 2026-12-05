@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The ORCHESTRATOR side: pair with a runner (code or bearer secret -> credential), then typed calls over the link.
 //! [`LinkClient::ping`] is the liveness check: hello (contract check) then health, timed.

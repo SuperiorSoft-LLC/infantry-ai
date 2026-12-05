@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RR-6b: the tunnel listener's gate. A remote runner's session reaches this daemon through a loopback forward (RR-5): the
 //! runner host accepts a connection and the link mirrors it to a port HERE. To this daemon those bytes look like a local

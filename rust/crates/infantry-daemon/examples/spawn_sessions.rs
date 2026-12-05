@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! PERF helper: start N sessions (one turn each) on a daemon and leave them listed, for an RSS reading.
 //! `cargo run --example spawn_sessions -- ws://127.0.0.1:18961 5 [token]`

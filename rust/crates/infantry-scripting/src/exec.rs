@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The process bridge (`infantry_exec`, `infantry_exec_status`; Lua `ih.exec` / `ih.cli`).
 //!

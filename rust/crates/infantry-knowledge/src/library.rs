@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The db-backed libraries: prompts, skills, traits, role -> traits and role -> model pins, plus the layered skills
 //! (global / project / role) kept in the `settings` table. Same tables and same rows as the Kotlin daemon.

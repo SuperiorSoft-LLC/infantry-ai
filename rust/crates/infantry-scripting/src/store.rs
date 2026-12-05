@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Named scripts: per project (`<project>/.infantry/scripts/<name>.<ext>`), app-wide (the Script Arsenal,
 //! `<state>/global-scripts/`), and the ones loaded plugins ship. Lookup order: project, global, plugin.

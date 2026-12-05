@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry usage` (Kotlin `UsageCli`: show, set, clear, override, rule, history) and `infantry settings`
 //! (`SettingsCli`: get, set, explain, limits). The usage text is the daemon's own renderer (infantry-usage).

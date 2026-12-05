@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! HOP-1: a slow unit frame (a harness probe, a git status) must not hold up the frames behind it on its connection.
 //! The board's `ticket_list` waited 5 s behind a `harness_install_status` probe in the desktop window; the connection

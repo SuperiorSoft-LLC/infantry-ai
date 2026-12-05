@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! A BUSY turn silent past the limit is flagged stalled on the card; its child is hung, so the next turn kills that child
 //! by pid and starts a new one (a new pid), never attaching to the old process.

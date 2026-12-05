@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The MCP stdio server: one JSON-RPC 2.0 message per line in, one per line out; stdout carries the protocol only.
 //! A port of `McpServer`: the same methods, answers, error codes and texts, the same key order, and the same tools

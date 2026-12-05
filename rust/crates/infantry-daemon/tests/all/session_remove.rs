@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! BUG-PARK-HOOK-1: `infantry_session_remove` is idempotent. An unknown session id answers OK with outcome
 //! `already-removed` (so a park hook whose first action is the remove runs its later actions), while the real

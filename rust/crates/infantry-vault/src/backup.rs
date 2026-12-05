@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The vault backup file (VAULT-REVEAL-1), the same format the Kotlin daemon wrote: every secret sealed under a key
 //! derived from a passphrase (PBKDF2-HMAC-SHA256, the count recorded in the file) with AES-256-GCM; the AAD is the header

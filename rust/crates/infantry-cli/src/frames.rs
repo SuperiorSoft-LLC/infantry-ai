@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The daemon connection: a port of the parts of the Kotlin `FrameStream` the MCP bridge uses (open with the bearer and
 //! session headers, one retry on a stall, `request` with the error grace window, reconnect with backoff, and the refusal

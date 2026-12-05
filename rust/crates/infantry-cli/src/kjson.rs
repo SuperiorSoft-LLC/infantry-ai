@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! JSON text as kotlinx.serialization 1.10 `Json.encodeToString(JsonObject.serializer(), ...)` writes it. Strings,
 //! objects and arrays encode as serde_json writes them; an unquoted literal (a number) does NOT keep its text:

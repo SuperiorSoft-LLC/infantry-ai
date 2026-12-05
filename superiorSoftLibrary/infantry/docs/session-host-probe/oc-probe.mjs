@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 // BUG-M2-11a probe: opencode serve, several turns + an abort on ONE server process, then stdin-close behaviour.
 // usage: OPENCODE_EXE=<path to opencode.exe> node oc-probe.mjs <cwd> <modelID>

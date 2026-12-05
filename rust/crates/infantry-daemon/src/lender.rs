@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! RR-6 what a remote start lends: the harness key, the project's secrets and a git token, resolved at each spawn from
 //! `infantry-vault` and the harness's own key setting. A value is read here and handed to the runner with the start; it is

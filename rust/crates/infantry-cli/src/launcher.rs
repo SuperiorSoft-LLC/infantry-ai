@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Runs a command of the full (JVM) `infantry` CLI for the few things this bridge does not do itself. The launcher is
 //! the one the session already names in `INFANTRY_BIN`, else the one beside this binary, else `infantry` on the PATH.

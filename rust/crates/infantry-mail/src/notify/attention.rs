@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The attention list: things the owner must look at (a trigger tripped, a deadline passed, a session failed...).
 //! Stored in the `attention` table; every change is broadcast as an `attention` frame. The owner acknowledges an

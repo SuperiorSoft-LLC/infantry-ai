@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! OWNER-PRIO-1: input the owner typed goes before mail. A mail wake held for a busy session never runs in front of an
 //! owner prompt queued behind it, and a mail wake into a session at rest with an owner prompt waiting joins the queue

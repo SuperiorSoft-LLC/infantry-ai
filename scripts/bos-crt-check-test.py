@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 # Copyright (c) SuperiorSoft LLC
 """Tests for scripts/bos-crt-check.py: synthetic PE files, a folder and a zip. Run: python scripts/bos-crt-check-test.py"""
 import struct, subprocess, sys, tempfile, unittest, zipfile

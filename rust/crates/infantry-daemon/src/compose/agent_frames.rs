@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The Agents surface's edit and live frames (RUST PARITY of Kotlin `agent_save`, `agent_delete`, `agent_swap`,
 //! `agent_roster`): the profile store in `infantry.db` (written here), the swap of one agent onto another executor and

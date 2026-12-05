@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `project_files` `{op, projectId, path, ...}` -> `project_files`: a plugin's files under `<project>/.infantry/`
 //! (Kotlin `ProjectFiles`, DP-10a), so a WASM guest without a files import still reads and writes them. `path` is

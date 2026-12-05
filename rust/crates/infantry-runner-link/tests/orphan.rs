@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! ORPHAN-1: a runner process no orchestrator asks after is ended after the grace period; one that is asked after lives on.
 

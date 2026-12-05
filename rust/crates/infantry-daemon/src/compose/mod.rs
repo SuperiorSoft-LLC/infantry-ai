@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The composition root (RUST-WIRE-1): every unit built for the port, registered in one infantry-core [`Registry`]
 //! with its real dependencies. The daemon's session manager stays the owner of the sessions frames; everything else

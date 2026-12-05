@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The RUNNER side of the link, with no transport: one request in, one answer out ([`LinkServer::handle`]).
 //!

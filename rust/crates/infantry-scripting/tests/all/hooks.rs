@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Light proof: a lane hook stored in a project's hooks.json runs its script on the matching event.
 use infantry_scripting::dispatcher::ScriptDispatcher;

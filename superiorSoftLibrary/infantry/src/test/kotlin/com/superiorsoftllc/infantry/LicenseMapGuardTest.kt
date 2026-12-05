@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 package com.superiorsoftllc.infantry
 
@@ -30,13 +30,15 @@ class LicenseMapGuardTest {
         var seen = 0
         root.walkTopDown().onEnter { it.name !in skipDirs }.filter { it.isFile && it.extension in extensions }.forEach { f ->
             val path = f.relativeTo(root).path.replace(File.separatorChar, '/')
-            if (path.startsWith("gradle/wrapper/")) return@forEach
+            // app/src-tauri/gen/ is written by `tauri android init` (generated, skipped like scripts/license-headers.sh does).
+            if (path.startsWith("gradle/wrapper/") || path.startsWith("app/src-tauri/gen/")) return@forEach
             seen++
             val head = f.useLines { it.take(6).toList() }
             val id = head.firstNotNullOfOrNull { Regex("""SPDX-License-Identifier:\s*(\S+)""").find(it)?.groupValues?.get(1) }
             val want = expected(path)
             if (id != want) bad += "$path: has ${id ?: "no header"}, map says $want"
-            else if (head.none { "Copyright (c) SuperiorSoft LLC" in it }) bad += "$path: no copyright line"
+            // Third-party paths (any id other than the default) keep their own copyright; never stamp ours on them.
+            else if (want == "Apache-2.0" && head.none { "Copyright (c) SuperiorSoft LLC" in it }) bad += "$path: no copyright line"
         }
         assertTrue(seen > 0, "no source files found under $root")
         assertTrue(bad.isEmpty(), "Run scripts/license-headers.sh. ${bad.size} file(s) off the license map:\n" + bad.take(40).joinToString("\n"))
@@ -44,6 +46,16 @@ class LicenseMapGuardTest {
 
     @Test
     fun licenseTextsExist() {
-        for (n in listOf("LICENSES/MPL-2.0.txt", "LICENSES/Apache-2.0.txt")) assertTrue(File(root, n).length() > 10_000, "$n missing")
+        assertTrue(File(root, "LICENSES/Apache-2.0.txt").length() > 10_000, "LICENSES/Apache-2.0.txt missing")
+        assertTrue("Apache License" in File(root, "LICENSE").readText(), "the root LICENSE is not the Apache-2.0 text")
+    }
+
+    /** LICENSE-2 (owner 2026-12-04): Infantry AI is Apache-2.0 throughout; no directory carries an MPL LICENSE again. */
+    @Test
+    fun noDirectoryCarriesAnMplLicense() {
+        val mpl = root.walkTopDown().onEnter { it.name !in skipDirs }
+            .filter { it.isFile && it.name == "LICENSE" && "Mozilla Public License" in it.readText() }
+            .map { it.relativeTo(root).path.replace(File.separatorChar, '/') }.toList()
+        assertTrue(mpl.isEmpty(), "MPL LICENSE file(s) in an Apache-2.0 repo: $mpl")
     }
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! A session whose agent CLI keeps a background task running past the turn end: the start and the end are chat-log lines
 //! ("started background: ...", "turn ended, 1 background task still running: ...", "background finished: ..."), the

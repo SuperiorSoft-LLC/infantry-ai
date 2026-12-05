@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The strangler gateway (docs/rust-port/PLAN.md section 1.6). The Rust daemon is the front door: it answers the frame
 //! types a ported unit owns ([routes::RouteTable]) and forwards every other frame, unchanged, to a headless Kotlin

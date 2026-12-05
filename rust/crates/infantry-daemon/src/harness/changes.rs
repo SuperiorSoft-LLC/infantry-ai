@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! File changes of a CLI that reports only a summary (CHANGES-CODEX-1). Codex's `file_change` item lists `<kind> <path>`
 //! with no text, so the diff is read from the working folder afterwards: a new file's content, or `git diff HEAD` of the

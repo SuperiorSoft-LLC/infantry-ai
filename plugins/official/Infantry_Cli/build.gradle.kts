@@ -7,7 +7,7 @@
 //    when -Pihq.keystore / -Pihq.alias are given (password in env IHQ_STOREPASS), as for a .ihq; OfficialTrust then checks
 //    it against the certificates in trusted-keys. Dev runs from the repo pass -Dinfantry.plugins.devTrust=true instead.
 //  - web and Android: compiled in by :infantryAppUi from the generated module list (wasmJsMain / androidMain only).
-// Not MPL-2.0 (D12): official plugins are not the core glue.
+// Official plugins are not the core glue (D12).
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.androidKotlinMultiplatformLibrary)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! Where the keystore's master key lives in the OS. Windows: the key wrapped by DPAPI (current-user scope, no entropy, the
 //! same blob the Kotlin daemon wrote through .NET `ProtectedData`) in `<stateDir>/keystore.key.dpapi`, base64. macOS
