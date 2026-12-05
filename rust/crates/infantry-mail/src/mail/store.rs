@@ -147,7 +147,8 @@ impl MailStore for JsonMailStore {
         if let Some(parent) = self.file.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(&self.tmp, &buf)?;
+        // RESUME-FALLBACK-1: flushed before the rename, so a power loss never leaves the mailbox zeroed.
+        infantry_core::durable::write_synced(&self.tmp, &buf)?;
         self.replace_into_place()
     }
 }

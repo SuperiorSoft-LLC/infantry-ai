@@ -140,6 +140,14 @@ pub trait Harness: Send + Sync {
     fn commands(&self) -> Vec<infantry_harness::HarnessCommand> {
         Vec::new()
     }
+    /// RESUME-FALLBACK-1: why provider session `id` (started in `cwd`) can not be resumed; None = it can, or unknown.
+    fn resume_problem(&self, _cwd: &std::path::Path, _id: &str) -> Option<String> {
+        None
+    }
+    /// RESUME-FALLBACK-1: whether `output` of a failed resume says the CLI does not know the session.
+    fn resume_refused(&self, _output: &str) -> bool {
+        false
+    }
 }
 
 /// One daemon session's harness side. Methods never block for long; output arrives through the [`EventSink`].

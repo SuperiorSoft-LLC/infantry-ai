@@ -118,14 +118,29 @@ impl ClaudeHarness {
     }
 
     /// The session id and whether claude is to resume it. G2: a resume id whose transcript is gone starts a fresh
-    /// conversation under the same id (claude refuses `--resume` of an unknown id).
+    /// conversation under the same id (claude refuses `--resume` of an unknown id). RESUME-FALLBACK-1: a transcript that
+    /// is there but unreadable (zeroed by a power loss, empty, no record parses) starts a fresh conversation under a NEW
+    /// id: claude refuses that `--resume` too, and the broken file still holds the old id.
     fn session(&self, req: &LaunchRequest) -> (String, bool) {
         match req.resume.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
-            Some(id) => {
-                let known = self.transcript_path(&req.cwd, id).is_none_or(|p| self.probe.exists(&p));
-                (id.to_string(), known)
-            }
+            Some(id) => match self.transcript_state(&req.cwd, id) {
+                TranscriptState::Usable => (id.to_string(), true),
+                TranscriptState::Missing => (id.to_string(), false),
+                TranscriptState::Broken(_) => (uuid::Uuid::new_v4().to_string(), false),
+            },
             None => (uuid::Uuid::new_v4().to_string(), false),
+        }
+    }
+
+    /// What claude's transcript of session `id` (started in `cwd`) holds; Usable when the config dir is unknown.
+    pub fn transcript_state(&self, cwd: &Path, id: &str) -> TranscriptState {
+        let Some(p) = self.transcript_path(cwd, id) else { return TranscriptState::Usable };
+        if !self.probe.exists(&p) {
+            return TranscriptState::Missing;
+        }
+        match self.probe.read_to_string(&p) {
+            Some(text) => transcript_problem(&text).map_or(TranscriptState::Usable, TranscriptState::Broken),
+            None => TranscriptState::Broken(format!("its transcript {} cannot be read as text", p.display())),
         }
     }
 
@@ -184,6 +199,35 @@ pub fn permission_mode(a: ApprovalMode) -> &'static str {
 }
 
 /// claude's config dir: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+/// What a resume id's transcript holds (RESUME-FALLBACK-1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TranscriptState {
+    /// At least one record parses: `--resume` works.
+    Usable,
+    /// No file: claude never wrote one (G2).
+    Missing,
+    /// A file claude cannot load; the text says why.
+    Broken(String),
+}
+
+/// Why a transcript's text cannot be resumed: empty, all NUL bytes (a power loss zeroes a file it was writing), or not
+/// one JSON record in it. None = some record parses (a cut last line alone is normal and fine).
+pub fn transcript_problem(text: &str) -> Option<String> {
+    if text.trim().is_empty() {
+        return Some("its transcript is empty".into());
+    }
+    if text.chars().all(|c| c == '\0' || c.is_whitespace()) {
+        return Some(format!("its transcript is all NUL bytes ({} bytes; zeroed, likely by a power loss)", text.len()));
+    }
+    let parses = text.lines().map(|l| l.trim_matches(|c: char| c == '\0' || c.is_whitespace())).filter(|l| !l.is_empty()).any(|l| {
+        serde_json::from_str::<serde_json::Value>(l).is_ok_and(|v| v.is_object())
+    });
+    (!parses).then(|| "no record in its transcript parses".to_string())
+}
+
+/// The words claude prints when it does not know a `--resume` id.
+pub const NO_CONVERSATION: &str = "No conversation found";
+
 pub fn config_dir(probe: &dyn Probe) -> Option<PathBuf> {
     probe.env(CONFIG_DIR_ENV).map(PathBuf::from).or_else(|| probe.home().map(|h| h.join(".claude")))
 }
@@ -230,6 +274,18 @@ impl Harness for ClaudeHarness {
             Some(t) if !t.trim().is_empty() => None,
             _ => Some(interactive::NOT_SIGNED_IN.into()),
         }
+    }
+
+    fn resume_problem(&self, cwd: &Path, id: &str) -> Option<String> {
+        match self.transcript_state(cwd, id) {
+            TranscriptState::Broken(why) => Some(format!("claude cannot resume conversation {id}: {why}")),
+            TranscriptState::Missing => Some(format!("claude has no transcript for conversation {id}")),
+            TranscriptState::Usable => None,
+        }
+    }
+
+    fn resume_refused(&self, output: &str) -> bool {
+        output.contains(NO_CONVERSATION)
     }
 
     fn launch(&self, req: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {

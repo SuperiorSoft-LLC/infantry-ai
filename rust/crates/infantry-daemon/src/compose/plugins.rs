@@ -52,7 +52,7 @@ pub struct Admin {
 impl Admin {
     fn save_disabled(&self, set: &BTreeSet<String>) -> Result<(), String> {
         let path = self.state_dir.join(DISABLED_FILE);
-        std::fs::write(&path, serde_json::to_string_pretty(set).unwrap_or_default()).map_err(|e| format!("{}: {e}", path.display()))
+        infantry_core::durable::write_atomic(&path, serde_json::to_string_pretty(set).unwrap_or_default()).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// One `plugin_admin` command: (exit code, out, err).
@@ -168,7 +168,7 @@ impl DaemonServices {
 
     fn save_settings(&self, s: &BTreeMap<String, String>) -> Result<(), String> {
         let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-        std::fs::write(self.state_dir.join(SETTINGS_FILE), text).map_err(|e| e.to_string())
+        infantry_core::durable::write_atomic(&self.state_dir.join(SETTINGS_FILE), text).map_err(|e| e.to_string())
     }
 }
 

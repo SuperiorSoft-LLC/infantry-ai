@@ -61,7 +61,8 @@ impl JsonSessionStore {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         let tmp = self.file.with_file_name(format!("{FILE}.tmp"));
-        std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
+        // RESUME-FALLBACK-1: flushed before the rename, so a power loss never leaves the store zeroed.
+        infantry_core::durable::write_synced(&tmp, body).map_err(|e| e.to_string())?;
         let start = Instant::now();
         loop {
             // std's rename is MoveFileExW(MOVEFILE_REPLACE_EXISTING) on Windows: one atomic replace.

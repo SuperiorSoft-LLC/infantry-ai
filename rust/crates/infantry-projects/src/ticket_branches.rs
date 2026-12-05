@@ -8,7 +8,9 @@
 //! - A ticket that already holds a branch REUSES it (re-attaching the worktree when its directory is gone); it never
 //!   cuts a second branch.
 //! - A base that does not resolve is refused; an existing branch under the ticket's name with no record on the
-//!   ticket is refused rather than adopted (its base is unknown).
+//!   ticket is refused rather than adopted (its base is unknown), UNLESS it is checked out in the ticket's own worktree
+//!   (`<repo>/.worktrees/<branch>`): a start after a failed worker that lost the record re-adopts it, with the base
+//!   where the branch left the base ref (RESUME-FALLBACK-1).
 //!
 //! Nothing here pushes or merges. The orchestrator calls into this; this never calls the orchestrator.
 use crate::git::{self, SharedGit};
@@ -100,6 +102,9 @@ impl TicketBranches {
         };
         let branch = branch_for(&req.ticket_id, &req.title);
         if self.branch_exists(&root, &branch) {
+            if let Some(ready) = self.readopt(&root, &branch, &base) {
+                return ready;
+            }
             return TicketBranchOutcome::Refused(format!(
                 "branch '{branch}' already exists but the ticket has no record of it; not adopting a branch of unknown base"
             ));
@@ -116,6 +121,24 @@ impl TicketBranches {
         let note = Some(format!("cut from {} {}", req.base_branch, &base[..base.len().min(SHORT_SHA)]));
         let warning = self.provision(&root, &path);
         TicketBranchOutcome::Ready { worktree: TicketWorktree { branch, base, path: p, repo_root: root.to_string_lossy().into_owned() }, note, warning }
+    }
+
+    /// RESUME-FALLBACK-1: the ticket's own worktree, still on its branch, after the ticket lost its record (a failed
+    /// worker): adopted again, its base the merge base with `base` (where the branch left it). None = not that case.
+    fn readopt(&self, root: &Path, branch: &str, base: &str) -> Option<TicketBranchOutcome> {
+        let path = self.path_for(root, branch);
+        if !path.join(".git").exists() || git::current_branch(&*self.git, &path).as_deref() != Some(branch) {
+            return None;
+        }
+        let r = git::run(&*self.git, root, &["merge-base", base, branch]);
+        let fork = r.ok().then(|| r.out().trim().to_string()).filter(|s| !s.is_empty())?;
+        let p = path.to_string_lossy().into_owned();
+        let note = Some(format!("re-adopted the ticket's own worktree {p} (the ticket had lost its record); base {}", &fork[..fork.len().min(SHORT_SHA)]));
+        Some(TicketBranchOutcome::Ready {
+            worktree: TicketWorktree { branch: branch.to_string(), base: fork, path: p, repo_root: root.to_string_lossy().into_owned() },
+            note,
+            warning: None,
+        })
     }
 
     fn reattach(&self, root: &Path, branch: &str, recorded_base: Option<&str>) -> TicketBranchOutcome {
