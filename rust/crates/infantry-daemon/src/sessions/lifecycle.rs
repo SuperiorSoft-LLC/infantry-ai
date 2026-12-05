@@ -114,11 +114,8 @@ impl Stats {
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let tmp = p.with_extension("json.tmp");
         if let Ok(s) = serde_json::to_string(self) {
-            if std::fs::write(&tmp, s).is_ok() {
-                let _ = std::fs::rename(&tmp, &p);
-            }
+            let _ = infantry_core::durable::write_atomic(&p, s);
         }
     }
 

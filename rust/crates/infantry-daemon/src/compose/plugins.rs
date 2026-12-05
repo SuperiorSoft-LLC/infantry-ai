@@ -63,7 +63,7 @@ impl Disabled {
         } else {
             next.remove(id);
         }
-        std::fs::write(&self.path, serde_json::to_string_pretty(&next).unwrap_or_default()).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        infantry_core::durable::write_atomic(&self.path, serde_json::to_string_pretty(&next).unwrap_or_default()).map_err(|e| format!("{}: {e}", self.path.display()))?;
         *guard = next;
         Ok(())
     }
@@ -596,7 +596,7 @@ impl DaemonServices {
 
     fn save_settings(&self, s: &BTreeMap<String, String>) -> Result<(), String> {
         let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-        std::fs::write(self.state_dir.join(SETTINGS_FILE), text).map_err(|e| e.to_string())
+        infantry_core::durable::write_atomic(&self.state_dir.join(SETTINGS_FILE), text).map_err(|e| e.to_string())
     }
 }
 

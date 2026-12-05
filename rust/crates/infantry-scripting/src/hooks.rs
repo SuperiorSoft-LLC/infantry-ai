@@ -29,6 +29,10 @@ pub const INCOMING_EVENT: &str = "mail.incoming";
 pub const BUILTIN_SCOPE: &str = "builtin";
 pub const TIMER_EVENT: &str = "timer.tick";
 pub const HOOKS_PATH: &str = "scripts/hooks.json";
+/// The ticket comment `(kind, state)` a hook failure is reported as (loud: an open issue).
+pub const FAILURE_KIND: (&str, &str) = ("issue", "open");
+/// The ticket comment `(kind, state)` a guard refusal (loop or rate limit) is reported as: a resolved note.
+pub const REFUSAL_KIND: (&str, &str) = ("note", "resolved");
 
 fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pat).unwrap())
@@ -1328,17 +1332,25 @@ impl ScriptHooks {
             }
             rep.insert(key, now);
         }
-        self.report(project, hook, ticket_id, text);
+        // RESUME-FALLBACK-1: a guard refusal (once per window) is a resolved note, not an open issue: a burst of
+        // comments tripping a hook must not page the PM as if someone raised an issue.
+        self.report_as(project, hook, ticket_id, text, REFUSAL_KIND);
     }
 
     /// A failure is never silent: a comment on the triggering ticket; mail to the hook's owner when mail_failures is on.
     fn report(&self, project: &str, hook: &Hook, ticket_id: Option<&str>, text: &str) {
+        self.report_as(project, hook, ticket_id, text, FAILURE_KIND);
+    }
+
+    /// [`Self::report`] with the comment's `(kind, state)`.
+    fn report_as(&self, project: &str, hook: &Hook, ticket_id: Option<&str>, text: &str, (kind, state): (&str, &str)) {
         let sys = ToolInvoker::automation(Some(project), "script-hooks");
         let host = self.dispatcher.host();
         if let Some(t) = ticket_id {
             let mut a = Map::new();
             a.insert("ticketId".into(), json!(t));
-            a.insert("kind".into(), json!("issue"));
+            a.insert("kind".into(), json!(kind));
+            a.insert("state".into(), json!(state));
             a.insert("body".into(), json!(text));
             if !host.invoke("infantry_ticket_comment", &a, &sys).is_error {
                 return;

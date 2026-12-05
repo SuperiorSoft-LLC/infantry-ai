@@ -28,6 +28,7 @@ mod lifecycle;
 pub use workspace::{WorkspaceSpec, KEEP_KEY as WORKSPACE_KEEP_KEY, ROOT_KEY as WORKSPACE_ROOT_KEY};
 pub use assistant::{AssistantSpec, DIR as ASSISTANT_DIR, ROLE as ASSISTANT_ROLE, ROLE_KEY as ASSISTANT_ROLE_KEY};
 pub use lifecycle::{waiting_line, evaluate, apply_blocked, Pending, Stats, WatchConfig, WatchPorts, CARRY_MAX_CHARS};
+mod recovery;
 use infantry_protocol::frames as pf;
 
 /// The inbound frame types this unit serves; the strangler gateway routes these here (with `agent_list`, read from the
@@ -261,6 +262,11 @@ struct Entry {
     bg_done_held: bool,
     /// The watchdog saw this turn silent past `session.hungKillMinutes`: the child is hung (cleared by any output).
     hung: bool,
+    /// RESUME-FALLBACK-1: the running turn resumes a provider conversation: (its text, the frame sequence it began
+    /// after). A failure the harness reads as "unknown conversation" restarts it fresh.
+    resume_turn: Option<(String, i64)>,
+    /// Harness sessions opened so far; events of an earlier (replaced) one are dropped.
+    opens: u64,
 }
 
 impl Entry {
@@ -281,6 +287,8 @@ impl Entry {
             reap_pending: false,
             bg_done_held: false,
             hung: false,
+            resume_turn: None,
+            opens: 0,
         }
     }
 }
@@ -1200,6 +1208,16 @@ impl Daemon {
             e.rec.is_process_alive = false;
             warm = false;
         }
+        // RESUME-FALLBACK-1: a conversation the harness can tell is gone (zeroed or missing record) is never resumed.
+        let mut text = text;
+        if resumed && !warm {
+            let problem = e.rec.provider_session_id.clone().and_then(|p| {
+                self.harness_for(Some(&provider)).and_then(|h| h.resume_problem(std::path::Path::new(&e.rec.working_dir), &p))
+            });
+            if let Some(why) = problem {
+                text = self.go_fresh(e, &why, text);
+            }
+        }
         if resumed && !warm {
             let id = e.rec.id.clone();
             self.emit(e, wire::STATUS, wire::status_activity(&provider, &format!("Resuming session {id}...")));
@@ -1213,6 +1231,7 @@ impl Daemon {
         }
         self.resolve_stored_limit(e);
         if e.hs.is_none() {
+            e.opens += 1;
             match self.open(e) {
                 Ok(hs) => e.hs = Some(hs),
                 Err(err) => return self.fail_start(e, err),
@@ -1230,6 +1249,11 @@ impl Daemon {
         let prompt = [brief, carry, Some(text)].into_iter().flatten().collect::<Vec<_>>().join("
 
 ");
+        if e.rec.run_count == 0 {
+            recovery::keep(&self.cfg.state_dir, &e.rec.id, &prompt);
+        }
+        let resuming = e.rec.provider_session_id.is_some() && !warm;
+        e.resume_turn = resuming.then(|| (prompt.clone(), e.seq));
         let turn = Turn { prompt, resume: e.rec.provider_session_id.clone() };
         match e.hs.as_mut().unwrap().send_turn(turn) {
             Ok(start) => {
@@ -1484,10 +1508,10 @@ impl Daemon {
         };
         let harness = self.harness_for(Some(&e.rec.provider)).ok_or_else(|| format!("no harness named `{}` on this daemon", e.rec.provider))?;
         let hs = harness.open(req, EventSink(tx))?;
-        let (d, id) = (self.clone(), e.rec.id.clone());
+        let (d, id, n) = (self.clone(), e.rec.id.clone(), e.opens);
         crate::sessions::spawn_bg(async move {
             while let Some(ev) = rx.recv().await {
-                d.on_event(&id, ev);
+                d.on_event(&id, n, ev);
             }
         });
         Ok(hs)
@@ -1666,6 +1690,30 @@ impl Daemon {
         self.end_turn(&mut e, end, code, why, false);
     }
 
+    /// RESUME-FALLBACK-1: drops the conversation that can not be resumed (the next launch is a new one in the same
+    /// folder), says so in the session's log, and returns the turn the fresh conversation gets.
+    fn go_fresh(&self, e: &mut Entry, why: &str, text: String) -> String {
+        let lost = e.rec.provider_session_id.take().unwrap_or_else(|| "?".into());
+        if let Some(mut hs) = e.hs.take() {
+            hs.close(true);
+        }
+        e.carry = None;
+        e.rec.last_action = Some(format!("fresh conversation: {lost} could not be resumed"));
+        let line = recovery::notice(&lost, why, &e.rec.working_dir);
+        self.emit(e, wire::STDERR, line);
+        let first = recovery::saved(&self.cfg.state_dir, &e.rec.id);
+        recovery::prompt(first.as_deref(), why, &text)
+    }
+
+    /// Whether the failed resume turn's output (the frames after `from`, and its reason) says the CLI does not know
+    /// the conversation.
+    fn resume_refused(&self, e: &Entry, from: i64, reason: Option<&str>) -> bool {
+        let Some(h) = self.harness_for(Some(&e.rec.provider)) else { return false };
+        let mut out: String = e.history.iter().filter(|(s, _)| *s > from).map(|(_, f)| f.as_str()).collect::<Vec<_>>().join("\n");
+        out.push_str(reason.unwrap_or(""));
+        h.resume_refused(&out)
+    }
+
     fn fail_start(&self, e: &mut Entry, err: String) {
         e.turn_active = false;
         eprintln!("[infantry] session {} ({} on runner {}) start FAILED: {}", e.rec.id, e.rec.provider, e.rec.runner, err);
@@ -1679,10 +1727,11 @@ impl Daemon {
         self.notify(|o| o.on_turn_end(&e.rec, "FAILED", &err));
     }
 
-    fn on_event(self: &Arc<Self>, id: &str, ev: HarnessEvent) {
+    fn on_event(self: &Arc<Self>, id: &str, opened: u64, ev: HarnessEvent) {
         let Some(entry) = self.find(id) else { return };
         let mut e = entry.lock().unwrap();
-        if e.removed {
+        // A harness session the daemon replaced (RESUME-FALLBACK-1) may still report its exit: not this one's.
+        if e.removed || e.opens != opened {
             return;
         }
         match ev {
@@ -1760,6 +1809,20 @@ impl Daemon {
     }
 
     fn end_turn(self: &Arc<Self>, e: &mut Entry, end: TurnEnd, code: Option<i32>, reason: Option<String>, mut alive: bool) {
+        // RESUME-FALLBACK-1: a resume the CLI refused ("no such conversation") is not retried: the same turn starts a
+        // fresh conversation now.
+        if let Some((text, from)) = e.resume_turn.take() {
+            if end == TurnEnd::Failed && self.resume_refused(e, from, reason.as_deref()) {
+                if let Some(mut hs) = e.hs.take() {
+                    hs.close(true);
+                }
+                e.rec.is_process_alive = false;
+                e.rec.child_pid = None;
+                let why = "the CLI does not know the conversation (its record is gone or unreadable)";
+                let prompt = self.go_fresh(e, why, text);
+                return self.run(e, prompt);
+            }
+        }
         e.turn_active = false;
         // A failed session ends its process (a failed start left claude running, FAIL-3). The next prompt opens it again and
         // resumes the provider session, so nothing is lost; a process that already exited has no handle to close.
@@ -1974,6 +2037,7 @@ impl Daemon {
         self.drop_own_folder(&wd, sid);
         Stats::remove(&self.cfg.state_dir, sid);
         crate::frame_log::remove(&self.cfg.state_dir, sid);
+        recovery::remove(&self.cfg.state_dir, sid);
         self.dirty.store(true, Ordering::SeqCst);
         self.broadcast(wire::SESSIONS, self.sessions_json());
         Ok(())

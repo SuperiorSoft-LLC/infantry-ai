@@ -63,6 +63,14 @@ impl Harness for Driven {
         self.harness.context_window(probe, model)
     }
 
+    fn resume_problem(&self, cwd: &std::path::Path, id: &str) -> Option<String> {
+        self.harness.resume_problem(cwd, id)
+    }
+
+    fn resume_refused(&self, output: &str) -> bool {
+        self.harness.resume_refused(output)
+    }
+
     fn capabilities(&self) -> Capabilities {
         let c = self.harness.capabilities();
         Capabilities {

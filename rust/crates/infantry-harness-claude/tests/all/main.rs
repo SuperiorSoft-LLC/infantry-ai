@@ -6,4 +6,5 @@ mod common;
 mod launch;
 mod live;
 mod live_trust;
+mod resume;
 mod translator;

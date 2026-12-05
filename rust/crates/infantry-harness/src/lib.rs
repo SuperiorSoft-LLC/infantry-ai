@@ -524,6 +524,18 @@ pub trait Harness: Send + Sync {
     fn usage_note(&self) -> Option<String> {
         None
     }
+
+    /// RESUME-FALLBACK-1: why provider session `id` (started in `cwd`) can NOT be resumed (its conversation record is
+    /// unreadable: zeroed by a power loss, truncated...), or None when it can or the harness cannot tell. A session with a
+    /// problem is started fresh by the daemon instead of failing its resume on every turn.
+    fn resume_problem(&self, _cwd: &Path, _id: &str) -> Option<String> {
+        None
+    }
+    /// RESUME-FALLBACK-1: true when `output` (what a failed resume printed) says the CLI does not know the session, so a
+    /// retry of the resume can never work.
+    fn resume_refused(&self, _output: &str) -> bool {
+        false
+    }
 }
 
 /// The sign-in a harness declares ([`Harness::credential`]).

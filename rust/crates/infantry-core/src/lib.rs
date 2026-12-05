@@ -7,6 +7,7 @@
 //! This crate never names a plugin id; infantry-guards enforces that.
 pub mod bus;
 pub mod db;
+pub mod durable;
 pub mod frames;
 pub mod settings;
 
