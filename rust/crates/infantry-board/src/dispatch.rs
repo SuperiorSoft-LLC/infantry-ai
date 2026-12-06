@@ -1081,7 +1081,7 @@ impl Dispatcher {
 
     /// WAKE-2: a comment that notifies under `wake` = (kind, key) instead of `comment.<kind>` and its own id.
     fn comment_waking(&self, ticket_id: &str, body: &str, kind: &str, author: CommentAuthor, wake: Option<(String, String)>) -> Result<infantry_orchestrator_api::Comment, OrchError> {
-        let c = self.board.comment_add(CommentAdd {
+        let (c, stored) = self.board.comment_add_once(CommentAdd {
             ticket_id: ticket_id.to_string(),
             body: body.to_string(),
             kind: Some(kind.to_string()),
@@ -1090,7 +1090,9 @@ impl Dispatcher {
             wake_kind: wake.as_ref().map(|w| w.0.clone()),
             wake_key: wake.map(|w| w.1),
         })?;
-        crate::local::emit_commented(&self.bus, &c);
+        if stored {
+            crate::local::emit_commented(&self.bus, &c);
+        }
         Ok(c)
     }
 

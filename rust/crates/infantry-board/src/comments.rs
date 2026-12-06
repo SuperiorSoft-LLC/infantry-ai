@@ -457,6 +457,20 @@ impl Comments {
         })
     }
 
+    /// DAEMON-AUTHOR-1: the newest comment on `ticket_id` by the same author kind (and session) with the same kind and
+    /// body, made at or after `since_ms`; None when there is none.
+    pub fn repeat_of(&self, ticket_id: &str, author: &CommentAuthor, kind: &str, body: &str, since_ms: i64) -> Result<Option<Comment>, OrchError> {
+        self.db
+            .read(|c| {
+                c.prepare_cached(
+                    "SELECT * FROM infantry_board_comments WHERE ticket_id = ?1 AND author_kind = ?2 AND coalesce(author_session, '') = ?3                      AND kind = ?4 AND body = ?5 AND created_at >= ?6 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                )?
+                .query_row(params![ticket_id, author.kind, author.session_id.clone().unwrap_or_default(), kind, body, since_ms], comment_of)
+                .optional()
+            })
+            .map_err(failed)
+    }
+
     /// Did `session_id` comment on `ticket_id` at or after `since_ms`?
     pub fn commented_since(&self, ticket_id: &str, session_id: &str, since_ms: i64) -> Result<bool, OrchError> {
         self.db

@@ -108,8 +108,10 @@ impl Orchestrator for LocalOrchestrator {
 
     fn comment_add(&self, request: CommentAdd) -> BoxFuture<'_, OrchResult<Comment>> {
         Box::pin(async move {
-            let c = self.board.comment_add(request)?;
-            emit_commented(&self.bus, &c);
+            let (c, stored) = self.board.comment_add_once(request)?;
+            if stored {
+                emit_commented(&self.bus, &c);
+            }
             Ok(c)
         })
     }

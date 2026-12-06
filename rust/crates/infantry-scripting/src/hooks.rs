@@ -1380,6 +1380,8 @@ impl ScriptHooks {
             role: hook.owner_role.clone(),
             project_id: Some(project.into()),
             label,
+            // A mail hook acting for the owner is still the daemon running a script, not the owner typing.
+            system: owner && hook.owner_session.is_none(),
         }
     }
 

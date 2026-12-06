@@ -22,12 +22,15 @@ pub struct ToolInvoker {
     pub project_id: Option<String>,
     /// Audit label, e.g. `script:on-done`.
     pub label: String,
+    /// DAEMON-AUTHOR-1: the call is the daemon's own (a hook, a timer, a guard refusal), not the human owner. Owner
+    /// permissions stay; what it writes (a ticket comment) is authored `daemon`, never `owner`.
+    pub system: bool,
 }
 
 impl ToolInvoker {
     /// The automation identity of a project (owner permissions, no session).
     pub fn automation(project: Option<&str>, label: impl Into<String>) -> Self {
-        ToolInvoker { owner: true, project_id: project.map(str::to_string), label: label.into(), ..Default::default() }
+        ToolInvoker { owner: true, system: true, project_id: project.map(str::to_string), label: label.into(), ..Default::default() }
     }
 
     /// An agent session's identity.
@@ -40,6 +43,7 @@ impl ToolInvoker {
             role: Some(role.to_string()),
             project_id: project.map(str::to_string),
             label: label.into(),
+            system: false,
         }
     }
 }

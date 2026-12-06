@@ -684,6 +684,10 @@ fn new_id(env: &dyn BoardEnv, s: &Snapshot) -> rules::Rule<String> {
 }
 
 /// What the comment calls answer when the comment store could not start (Kotlin `CommentsWiring.UNAVAILABLE`).
+/// DAEMON-AUTHOR-1: setting naming the hours a repeated daemon comment is folded into the earlier one (0 = off).
+pub const COMMENT_DEDUPE_HOURS: &str = "board.comments.dedupeHours";
+/// Default of [`COMMENT_DEDUPE_HOURS`]: a daemon restart or a periodic sweep repeats its notes well inside a day.
+pub const DEFAULT_COMMENT_DEDUPE_HOURS: i64 = 24;
 pub const COMMENTS_UNAVAILABLE: &str =
     "ticket comments are unavailable: the comment store did not start (see the daemon log 'ticket comments unavailable')";
 
@@ -874,6 +878,22 @@ impl Board {
     }
 
     pub fn comment_add(&self, req: CommentAdd) -> Result<Comment, OrchError> {
+        self.comment_add_once(req).map(|(c, _)| c)
+    }
+
+    /// DAEMON-AUTHOR-1: the window (`board.comments.dedupeHours`, default [`DEFAULT_COMMENT_DEDUPE_HOURS`], 0 = off)
+    /// in which a daemon comment that repeats one already on the ticket is not stored again.
+    fn comment_dedupe_ms(&self) -> i64 {
+        let raw = self.db.read(|c| store::setting(c, COMMENT_DEDUPE_HOURS)).ok().flatten().unwrap_or_default();
+        let hours = raw.trim().trim_matches('"').parse::<i64>().ok().filter(|h| *h >= 0).unwrap_or(DEFAULT_COMMENT_DEDUPE_HOURS);
+        hours.saturating_mul(3_600_000)
+    }
+
+    /// [`Self::comment_add`], and whether the comment was stored (`false`: a daemon comment with the same kind and body
+    /// is already on the ticket within the dedupe window; that comment is answered, nobody is notified again and the
+    /// caller publishes no `ticket.commented`). Only daemon-authored comments are folded: a person or an agent repeating
+    /// themselves means it.
+    pub fn comment_add_once(&self, req: CommentAdd) -> Result<(Comment, bool), OrchError> {
         let store = self.comment_store()?;
         let t = self.find(&req.ticket_id)?;
         if req.body.trim().is_empty() {
@@ -883,7 +903,15 @@ impl Board {
         let state =
             req.state.as_deref().map(|k| k.trim().to_lowercase()).filter(|k| !k.is_empty()).unwrap_or_else(|| crate::comments::OPEN.into());
         let wake = req.wake_kind.clone().filter(|k| !k.trim().is_empty()).map(|k| (k, req.wake_key.clone().unwrap_or_default()));
-        store.add(&t.id, t.project_id.as_deref(), &t.title, &req.author, &kind, &state, &req.body, wake)
+        if req.author.kind == CommentAuthor::DAEMON {
+            let window = self.comment_dedupe_ms();
+            if window > 0 {
+                if let Some(earlier) = store.repeat_of(&t.id, &req.author, &kind, &req.body, self.env.now_ms().saturating_sub(window))? {
+                    return Ok((earlier, false));
+                }
+            }
+        }
+        store.add(&t.id, t.project_id.as_deref(), &t.title, &req.author, &kind, &state, &req.body, wake).map(|c| (c, true))
     }
 
     pub fn comment_resolve(&self, id: &str, by: &CommentAuthor) -> Result<Comment, OrchError> {
