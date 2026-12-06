@@ -494,9 +494,9 @@ mod tests {
     #[test]
     fn a_code_cannot_move_a_paired_runner_but_a_bearer_can() {
         let dir = std::env::temp_dir().join(format!("link-srv-{}", uuid::Uuid::new_v4()));
-        let b = Bearer::of(&dir);
+        let b = Bearer::with_key_file(&dir);
         let v = b.ensure(Some("box"), false).unwrap();
-        let s = LinkServer::new(LinkStore::in_memory(), Some(PairCodes::new(60_000, 10)), Some(Bearer::of(&dir)), Box::new(InfoOnly), None).with_log(|_| {});
+        let s = LinkServer::new(LinkStore::in_memory(), Some(PairCodes::new(60_000, 10)), Some(Bearer::with_key_file(&dir)), Box::new(InfoOnly), None).with_log(|_| {});
         assert!(pair(&s, &v.secret, "inf-a").ok());
         let code = s.issue_code("box").unwrap();
         assert!(pair(&s, &code, "inf-b").data.contains("a one-time code cannot move it"));
@@ -527,8 +527,8 @@ mod tests {
     #[test]
     fn the_code_attempt_limit_does_not_throttle_the_bearer() {
         let dir = std::env::temp_dir().join(format!("link-srv-{}", uuid::Uuid::new_v4()));
-        let v = Bearer::of(&dir).ensure(Some("box"), false).unwrap();
-        let s = LinkServer::new(LinkStore::in_memory(), Some(PairCodes::new(60_000, 10)), Some(Bearer::of(&dir)), Box::new(InfoOnly), None).with_log(|_| {});
+        let v = Bearer::with_key_file(&dir).ensure(Some("box"), false).unwrap();
+        let s = LinkServer::new(LinkStore::in_memory(), Some(PairCodes::new(60_000, 10)), Some(Bearer::with_key_file(&dir)), Box::new(InfoOnly), None).with_log(|_| {});
         s.issue_code("box").unwrap();
         for _ in 0..12 {
             assert!(!pair(&s, "AAAA-BBBB-CCCC-DDDD", "inf-x").ok());

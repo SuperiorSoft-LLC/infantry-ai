@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! The runner side of the plugin (RR-2): a daemon in `--mode runner` serves the runner link on one port from the start,
-//! with the backend the composition root passes (a `ProcessBackend` over the daemon's LocalRunner). The bearer lives in
-//! `<state>/runner-link/bearer` and is printed in an `==== INFANTRY RUNNER <name> ====` block on every start, rotation,
+//! with the backend the composition root passes (a `ProcessBackend` over the daemon's LocalRunner). The bearer's name lives in
+//! `<state>/runner-link/bearer`, its secret sealed in that folder's keystore (CRYPTO-HYGIENE-1), and it is printed in an `==== INFANTRY RUNNER <name> ====` block on every start, rotation,
 //! rename and pair. A PAIR carrying the live bearer from another orchestrator takes the runner over (the link server
 //! audits `runner_link_pair_takeover`); a one-time code never moves a paired runner. `infantry runner pair` (runner_admin
 //! `pair`) issues one such code on this side; `pair_status` says whether it was used.

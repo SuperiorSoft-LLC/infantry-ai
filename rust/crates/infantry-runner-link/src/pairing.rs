@@ -3,6 +3,8 @@
 //! Pairing secrets on the runner side: the one-time [`PairCodes`] code, the long-lived [`Bearer`] and its copyable
 //! [`BearerToken`] text (`irb1.<name>.<fp|plain>.<secret>`), as the Kotlin runner issues and reads them.
 
+use infantry_vault::limits::Limits;
+use infantry_vault::Keystore;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -121,10 +123,22 @@ impl PairCodes {
     }
 }
 
-/// The runner's long-lived bearer (name + secret), kept in `<state>/runner-link/bearer` (`name\nsecret\n`, the Kotlin
-/// layout). Valid until rotated.
+/// The runner's long-lived bearer (name + secret). The name is in `<state>/runner-link/bearer`; the secret is sealed in
+/// that folder's keystore (`keystore.json`, the one the CLI's link store uses) under [`BEARER_KEY`] (CRYPTO-HYGIENE-1 R12).
+/// A `bearer` file in the old plaintext layout (a second line with the secret, the Kotlin one) is moved into the keystore
+/// when read.
+/// Valid until rotated.
 pub struct Bearer {
     file: PathBuf,
+    keys: Keystore,
+}
+
+/// The keystore name (field [`BEARER_FIELD`]) of the runner's own bearer secret.
+pub const BEARER_KEY: &str = "runner-link.bearer";
+pub const BEARER_FIELD: &str = "secret";
+
+fn vault_io(e: infantry_vault::VaultError) -> std::io::Error {
+    std::io::Error::other(format!("the runner bearer keystore: {e}"))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -141,15 +155,44 @@ impl std::fmt::Debug for BearerValue {
 
 impl Bearer {
     pub fn of(link_dir: &Path) -> Self {
-        Bearer { file: link_dir.join("bearer") }
+        Self::with_keystore(link_dir, Keystore::open(link_dir, Limits::default()))
+    }
+
+    /// Sealed with a `keystore.key` file in `link_dir` only: no OS vault, no environment (tests, sandboxes).
+    pub fn with_key_file(link_dir: &Path) -> Self {
+        Self::with_keystore(link_dir, Keystore::with(link_dir, std::sync::Arc::new(|_| None), None, Limits::default()))
+    }
+
+    /// With this keystore over `link_dir`.
+    pub fn with_keystore(link_dir: &Path, keys: Keystore) -> Self {
+        Bearer { file: link_dir.join("bearer"), keys }
     }
 
     pub fn read(&self) -> Option<BearerValue> {
         let text = std::fs::read_to_string(&self.file).ok()?;
         let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
         let name = lines.next()?.to_string();
-        let secret = lines.next()?.to_string();
-        (valid_name(&name) && valid_secret(&secret)).then_some(BearerValue { name, secret })
+        if !valid_name(&name) {
+            return None;
+        }
+        if let Some(plain) = lines.next().filter(|s| valid_secret(s)) {
+            // The old plaintext layout: seal the secret, then drop it from the file (kept when sealing fails).
+            if self.keys.set_field(BEARER_KEY, BEARER_FIELD, plain, None).is_ok() && self.write_name(&name).is_err() {
+                infantry_core::ilog!(error, "[infantry] the runner bearer was sealed but {} still holds it in plaintext", self.file.display());
+            }
+            return Some(BearerValue { name, secret: plain.to_string() });
+        }
+        let secret = self.keys.field(BEARER_KEY, BEARER_FIELD, None).ok().flatten()?;
+        valid_secret(&secret).then_some(BearerValue { name, secret })
+    }
+
+    fn write_name(&self, name: &str) -> std::io::Result<()> {
+        if let Some(dir) = self.file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = self.file.with_extension("tmp");
+        std::fs::write(&tmp, format!("{name}\n"))?;
+        std::fs::rename(&tmp, &self.file)
     }
 
     /// The bearer, made now when there is none (or rotated / renamed).
@@ -168,12 +211,8 @@ impl Bearer {
             }
         }
         let fresh = BearerValue { name: wanted, secret: random_symbols(SECRET_ALPHABET, SECRET_SIZE) };
-        if let Some(dir) = self.file.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = self.file.with_extension("tmp");
-        std::fs::write(&tmp, format!("{}\n{}\n", fresh.name, fresh.secret))?;
-        std::fs::rename(&tmp, &self.file)?;
+        self.keys.set_field(BEARER_KEY, BEARER_FIELD, &fresh.secret, None).map_err(vault_io)?;
+        self.write_name(&fresh.name)?;
         Ok(fresh)
     }
 
@@ -258,8 +297,12 @@ mod tests {
     #[test]
     fn bearer_round_trip() {
         let dir = std::env::temp_dir().join(format!("link-bearer-{}", uuid::Uuid::new_v4()));
-        let b = Bearer::of(&dir);
+        let b = Bearer::with_key_file(&dir);
         let v = b.ensure(Some("box-1"), false).unwrap();
+        // CRYPTO-HYGIENE-1: the secret is sealed in the keystore, never in the bearer file.
+        assert_eq!(std::fs::read_to_string(dir.join("bearer")).unwrap().trim(), "box-1");
+        assert!(!std::fs::read_to_string(dir.join("keystore.json")).unwrap().contains(&v.secret));
+        assert_eq!(Bearer::with_key_file(&dir).read().unwrap(), v);
         assert!(b.accepts(&v.secret) && !b.accepts("nope") && !b.accepts(""));
         assert_eq!(b.ensure(None, false).unwrap(), v);
         let rotated = b.ensure(None, true).unwrap();
@@ -268,6 +311,21 @@ mod tests {
         assert_eq!(BearerToken::parse(&format!(" '{}' ", t.text())).unwrap(), t);
         assert!(BearerToken::parse("irb1.box-1.plain.short").is_err());
         assert!(!format!("{t:?}").contains(&rotated.secret));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_plaintext_bearer_file_is_moved_into_the_keystore() {
+        let dir = std::env::temp_dir().join(format!("link-bearer-legacy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain: String = SECRET_ALPHABET.iter().map(|&c| c as char).collect();
+        let secret = plain.as_str();
+        std::fs::write(dir.join("bearer"), format!("box-2\n{secret}\n")).unwrap();
+        let b = Bearer::with_key_file(&dir);
+        assert_eq!(b.read().unwrap(), BearerValue { name: "box-2".into(), secret: secret.into() });
+        assert_eq!(std::fs::read_to_string(dir.join("bearer")).unwrap().trim(), "box-2", "no secret left in the file");
+        assert!(b.accepts(secret));
+        assert_eq!(Bearer::with_key_file(&dir).ensure(None, false).unwrap().secret, secret, "the same bearer after the move");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

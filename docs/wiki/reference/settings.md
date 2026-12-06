@@ -98,6 +98,9 @@ uses when the key is unset, where it sits next to the key; otherwise read the co
 | `limits.secrets.backupMaxBytes` | `16_777_216` | `rust/crates/infantry-vault/src/limits.rs` |
 | `limits.secrets.backupMinPassphrase` | `12` | `rust/crates/infantry-vault/src/limits.rs` |
 | `limits.secrets.clipboardClearSeconds` | `30` | `rust/crates/infantry-vault/src/limits.rs` |
+| `limits.secrets.keyKdfIterations` | `3` | `rust/crates/infantry-vault/src/limits.rs` |
+| `limits.secrets.keyKdfMemoryKib` | `65_536` | `rust/crates/infantry-vault/src/limits.rs` |
+| `limits.secrets.keyKdfParallelism` | `1` | `rust/crates/infantry-vault/src/limits.rs` |
 | `limits.secrets.maxFields` | `64` | `rust/crates/infantry-vault/src/limits.rs` |
 | `limits.secrets.maxPerRun` | `16` | `rust/crates/infantry-vault/src/limits.rs` |
 | `limits.secrets.maxSecrets` | `256` | `rust/crates/infantry-vault/src/limits.rs` |

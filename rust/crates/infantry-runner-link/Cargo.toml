@@ -21,6 +21,8 @@ path = "src/bin/infantry-runner-agent.rs"
 infantry-core = { path = "../infantry-core" }
 infantry-protocol = { path = "../infantry-protocol" }
 infantry-runner-api = { path = "../infantry-runner-api" }
+# CRYPTO-HYGIENE-1: the runner bearer secret is sealed in the link folder's keystore.
+infantry-vault = { path = "../infantry-vault" }
 # The vt100 screen the orchestrator keeps for a remote pty process, fed by its pushed output (no screen frames on the wire).
 infantry-runner = { path = "../infantry-runner" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }

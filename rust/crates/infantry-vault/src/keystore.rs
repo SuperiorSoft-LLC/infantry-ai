@@ -8,8 +8,12 @@
 //!   [`VALUE_FIELD`] and is re-sealed as v2 on the next write; one that does not open (another key) stays untouched.
 //! - SECRETS-2b: a project's own secret is stored under `@<project>/<name>`.
 //!
-//! The master key: `INFANTRY_KEYSTORE_KEY` / `INFANTRY_KEYSTORE_KEY_FILE` (SHA-256 of the trimmed text), else the OS vault
-//! (Windows DPAPI blob), else `<stateDir>/keystore.key` (base64, owner-only). Never silently plaintext.
+//! The master key: `INFANTRY_KEYSTORE_KEY` / `INFANTRY_KEYSTORE_KEY_FILE` (the trimmed text through Argon2id with the salt
+//! and params stored, alg-tagged, in the file's `kdf`; INFANTRY-KDF-1), else the OS vault (Windows DPAPI blob), else
+//! `<stateDir>/keystore.key` (base64, owner-only). Never silently plaintext.
+//!
+//! A file sealed with the old external key (one unsalted SHA-256 of the text, no `kdf`) is re-sealed under the Argon2id
+//! key on its first unlock. A `kdf.check` value tells a wrong key apart from an empty keystore.
 //!
 //! Nothing here puts a value in an error, a log line or a `Debug` dump.
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,10 +76,64 @@ fn two() -> i32 {
 struct StoreFile {
     #[serde(default = "two")]
     v: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kdf: Option<Kdf>,
     #[serde(default)]
     entries: BTreeMap<String, Sealed>,
     #[serde(default)]
     secrets: BTreeMap<String, BTreeMap<String, Sealed>>,
+}
+
+/// The algorithm tag of the external-key derivation.
+pub const KDF_ALG: &str = "argon2id";
+const KDF_VERSION: u32 = 0x13;
+const KDF_SALT_LEN: usize = 16;
+const KDF_SALT_MAX: usize = 64;
+const KDF_CHECK: &str = "infantry-keystore-kdf-check";
+const KDF_CHECK_AAD: &str = "\u{0}kdf-check";
+
+/// How `INFANTRY_KEYSTORE_KEY` becomes the master key: Argon2id (`v` 0x13) with memory `m` KiB, `t` passes, `p` lanes
+/// and `salt`; `check` is a known value sealed with the derived key, so a wrong key is an error, not an empty keystore.
+#[derive(Clone, Serialize, Deserialize)]
+struct Kdf {
+    alg: String,
+    v: u32,
+    m: u32,
+    t: u32,
+    p: u32,
+    salt: String,
+    check: Sealed,
+}
+
+impl Kdf {
+    /// The key for `text`; parameters outside the `limits.secrets.keyKdf*` bounds are refused (a planted file).
+    fn derive(&self, text: &str) -> Result<[u8; 32], VaultError> {
+        let bound = |v: u32, d: limits::LimitDef| (d.min..=d.max).contains(&(v as i64));
+        if self.alg != KDF_ALG
+            || self.v != KDF_VERSION
+            || !bound(self.m, limits::KEY_KDF_MEMORY_KIB)
+            || !bound(self.t, limits::KEY_KDF_ITERATIONS)
+            || !bound(self.p, limits::KEY_KDF_PARALLELISM)
+        {
+            return Err(VaultError::failed("the keystore key derivation is not one this daemon accepts"));
+        }
+        let salt = B64.decode(&self.salt).ok().filter(|s| (KDF_SALT_LEN..=KDF_SALT_MAX).contains(&s.len()));
+        let salt = salt.ok_or_else(|| VaultError::failed("the keystore key derivation salt is damaged"))?;
+        argon2id(text, &salt, self.m, self.t, self.p)
+    }
+}
+
+fn argon2id(text: &str, salt: &[u8], m: u32, t: u32, p: u32) -> Result<[u8; 32], VaultError> {
+    let params = argon2::Params::new(m, t, p, Some(32)).map_err(|_| VaultError::failed("bad key derivation parameters"))?;
+    let mut out = [0u8; 32];
+    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password_into(text.as_bytes(), salt, &mut out)
+        .map_err(|_| VaultError::failed("the key derivation failed"))?;
+    Ok(out)
+}
+
+fn wrong_key() -> VaultError {
+    VaultError::failed(format!("the {KEY_ENV} key does not open this keystore"))
 }
 
 /// One field of a secret as a client may see it: its name and a masked tail.
@@ -272,7 +330,7 @@ impl Keystore {
     pub fn clear(&self, name: &str, project: Option<&str>) -> Result<bool, VaultError> {
         let key = store_key(name, project)?;
         let mut g = self.lock();
-        let mut cur = self.read_for_write()?;
+        let mut cur = self.read_for_write(&mut g)?;
         if !cur.secrets.contains_key(&key) && !cur.entries.contains_key(&key) {
             return Ok(false);
         }
@@ -326,7 +384,7 @@ impl Keystore {
         let max_fields = self.limits.get(limits::MAX_FIELDS) as usize;
         let max_secrets = self.limits.get(limits::MAX_SECRETS) as usize;
         let mut g = self.lock();
-        let mut cur = self.read_for_write()?;
+        let mut cur = self.read_for_write(&mut g)?;
         let fields = cur.secrets.get(&key);
         if !fields.is_some_and(|f| f.contains_key(field)) && fields.map_or(0, |f| f.len()) >= max_fields {
             return Err(VaultError::invalid(format!("a secret holds at most {max_fields} fields")));
@@ -345,7 +403,7 @@ impl Keystore {
         let key = store_key(name, project)?;
         check_field(field)?;
         let mut g = self.lock();
-        let mut cur = self.read_for_write()?;
+        let mut cur = self.read_for_write(&mut g)?;
         let in_v2 = cur.secrets.get(&key).is_some_and(|f| f.contains_key(field));
         if field == VALUE_FIELD && cur.entries.contains_key(&key) && !in_v2 {
             cur.entries.remove(&key);
@@ -372,7 +430,7 @@ impl Keystore {
             return Err(VaultError::invalid("the secret is already there"));
         }
         let mut g = self.lock();
-        let mut cur = self.read_for_write()?;
+        let mut cur = self.read_for_write(&mut g)?;
         let fields = self.opened(&mut g, &cur)?.remove(&src).ok_or_else(|| VaultError::invalid("no such secret"))?;
         if cur.secrets.contains_key(&dst) || cur.entries.contains_key(&dst) {
             let place = to.map_or("the app scope".to_string(), |p| format!("project '{p}'"));
@@ -425,7 +483,7 @@ impl Keystore {
             let clean = clean_value(v)?;
             sealed.insert(f.clone(), self.seal(&k, &aad(&key, f), &clean)?);
         }
-        let mut cur = self.read_for_write()?;
+        let mut cur = self.read_for_write(&mut g)?;
         if !cur.secrets.contains_key(&key) && !cur.entries.contains_key(&key) && cur.secrets.len() >= max_secrets {
             return Err(VaultError::invalid(format!("the keystore holds at most {max_secrets} secrets")));
         }
@@ -509,7 +567,15 @@ impl Keystore {
     }
 
     /// The file for a change: a damaged file is refused instead of overwritten with an empty store.
-    fn read_for_write(&self) -> Result<StoreFile, VaultError> {
+    /// An external key is unlocked first, so a file it migrates (INFANTRY-KDF-1) is the one read here.
+    fn read_for_write(&self, g: &mut Inner) -> Result<StoreFile, VaultError> {
+        if g.key.is_none() && self.external_text()?.is_some() {
+            self.ensure_key(g)?;
+        }
+        self.read_raw()
+    }
+
+    fn read_raw(&self) -> Result<StoreFile, VaultError> {
         match std::fs::read_to_string(&self.file) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StoreFile::default()),
             Err(_) => Err(VaultError::failed("the keystore file cannot be read")),
@@ -523,7 +589,15 @@ impl Keystore {
         if content.secrets.is_empty() && content.entries.is_empty() {
             return Ok(out);
         }
-        let k = self.ensure_key(g)?.0;
+        let (k, how) = self.ensure_key(g)?;
+        // Read before the first unlock migrated it: open what is on disk now.
+        let migrated;
+        let content = if how == Protection::ExternalKey && content.kdf.is_none() {
+            migrated = self.read();
+            &migrated
+        } else {
+            content
+        };
         for (name, fields) in &content.secrets {
             for (f, s) in fields {
                 if let Some(v) = open(&k, s, &aad(name, f)) {
@@ -544,7 +618,10 @@ impl Keystore {
 
     /// Writes v2: `cur.secrets` plus every v1 entry that opens, re-sealed as its value field. One that does not open stays.
     fn write(&self, g: &mut Inner, cur: StoreFile) -> Result<(), VaultError> {
-        let k = self.ensure_key(g)?.0;
+        let (k, how) = self.ensure_key(g)?;
+        if how == Protection::ExternalKey && cur.kdf.is_none() {
+            return Err(VaultError::failed("the keystore key derivation is missing from the file; nothing was written"));
+        }
         let mut merged = cur.secrets;
         let mut kept = BTreeMap::new();
         for (name, s) in cur.entries {
@@ -561,7 +638,12 @@ impl Keystore {
                 }
             }
         }
-        let text = serde_json::to_string(&StoreFile { v: 2, entries: kept, secrets: merged }).map_err(|_| VaultError::failed("the keystore could not be encoded"))?;
+        self.persist(g, &StoreFile { v: 2, kdf: cur.kdf, entries: kept, secrets: merged })
+    }
+
+    /// Replaces the file atomically (owner-only).
+    fn persist(&self, g: &mut Inner, file: &StoreFile) -> Result<(), VaultError> {
+        let text = serde_json::to_string(file).map_err(|_| VaultError::failed("the keystore could not be encoded"))?;
         std::fs::create_dir_all(&self.dir).map_err(|_| VaultError::failed("the state dir cannot be created"))?;
         let tmp = self.dir.join(format!("{FILE_NAME}.tmp"));
         std::fs::write(&tmp, text).map_err(|_| VaultError::failed("the keystore cannot be written"))?;
@@ -581,12 +663,10 @@ impl Keystore {
         Ok(Sealed { nonce: B64.encode(nonce), ct: B64.encode(buf) })
     }
 
-    fn ensure_key(&self, g: &mut Inner) -> Result<([u8; 32], Protection), VaultError> {
-        if let Some(k) = g.key {
-            return Ok(k);
-        }
+    /// The `INFANTRY_KEYSTORE_KEY` text, else the contents of `INFANTRY_KEYSTORE_KEY_FILE`, trimmed; None when neither is set.
+    fn external_text(&self) -> Result<Option<String>, VaultError> {
         let nonblank = |s: Option<String>| s.filter(|v| !v.trim().is_empty());
-        let external = match nonblank((self.env)(KEY_ENV)) {
+        let text = match nonblank((self.env)(KEY_ENV)) {
             Some(v) => Some(v),
             None => match nonblank((self.env)(KEY_FILE_ENV)) {
                 Some(path) => Some(
@@ -598,17 +678,79 @@ impl Keystore {
                 None => None,
             },
         };
-        let k = match external {
-            Some(text) => {
-                let d = ring::digest::digest(&ring::digest::SHA256, text.trim().as_bytes());
-                (to_key(d.as_ref())?, Protection::ExternalKey)
-            }
+        Ok(text.map(|t| t.trim().to_string()))
+    }
+
+    fn ensure_key(&self, g: &mut Inner) -> Result<([u8; 32], Protection), VaultError> {
+        if let Some(k) = g.key {
+            return Ok(k);
+        }
+        let k = match self.external_text()? {
+            Some(text) => (self.external_key(g, &text)?, Protection::ExternalKey),
             None => match self.os_key()? {
                 Some(k) => k,
                 None => self.file_key()?,
             },
         };
         g.key = Some(k);
+        Ok(k)
+    }
+
+    /// INFANTRY-KDF-1: the external key through Argon2id with the file's salt and params. A file with no `kdf` gets one
+    /// now; what it holds under the old key (one unsalted SHA-256 of the text) is re-sealed under the new one, and a record
+    /// that does not open with the old key is kept as it is. A keystore none of whose records opens is a wrong key and is
+    /// left untouched.
+    fn external_key(&self, g: &mut Inner, text: &str) -> Result<[u8; 32], VaultError> {
+        let cur = self.read_raw()?;
+        if let Some(kdf) = &cur.kdf {
+            let k = kdf.derive(text)?;
+            return match open(&k, &kdf.check, KDF_CHECK_AAD) {
+                Some(v) if v == KDF_CHECK => Ok(k),
+                _ => Err(wrong_key()),
+            };
+        }
+        let legacy = to_key(ring::digest::digest(&ring::digest::SHA256, text.as_bytes()).as_ref())?;
+        let mut salt = [0u8; KDF_SALT_LEN];
+        self.random.fill(&mut salt).map_err(|_| VaultError::failed("no system randomness"))?;
+        let as_u32 = |d: limits::LimitDef| self.limits.get(d) as u32;
+        let (m, t, p) = (as_u32(limits::KEY_KDF_MEMORY_KIB), as_u32(limits::KEY_KDF_ITERATIONS), as_u32(limits::KEY_KDF_PARALLELISM));
+        let k = argon2id(text, &salt, m, t, p)?;
+        let had_records = !cur.secrets.is_empty() || !cur.entries.is_empty();
+        let mut opened_any = false;
+        let mut secrets: BTreeMap<String, BTreeMap<String, Sealed>> = BTreeMap::new();
+        for (name, fields) in cur.secrets {
+            for (f, s) in fields {
+                let s = match open(&legacy, &s, &aad(&name, &f)) {
+                    Some(v) => {
+                        opened_any = true;
+                        self.seal(&k, &aad(&name, &f), &v)?
+                    }
+                    None => s,
+                };
+                secrets.entry(name.clone()).or_default().insert(f, s);
+            }
+        }
+        let mut entries = BTreeMap::new();
+        for (name, s) in cur.entries {
+            match open(&legacy, &s, &name) {
+                Some(v) => {
+                    opened_any = true;
+                    let fields = secrets.entry(name.clone()).or_default();
+                    if !fields.contains_key(VALUE_FIELD) {
+                        fields.insert(VALUE_FIELD.into(), self.seal(&k, &aad(&name, VALUE_FIELD), &v)?);
+                    }
+                }
+                None => {
+                    entries.insert(name, s);
+                }
+            }
+        }
+        if had_records && !opened_any {
+            return Err(wrong_key());
+        }
+        let check = self.seal(&k, KDF_CHECK_AAD, KDF_CHECK)?;
+        let kdf = Kdf { alg: KDF_ALG.into(), v: KDF_VERSION, m, t, p, salt: B64.encode(salt), check };
+        self.persist(g, &StoreFile { v: 2, kdf: Some(kdf), entries, secrets })?;
         Ok(k)
     }
 
@@ -730,6 +872,129 @@ mod tests {
         std::fs::write(d.join(FILE_NAME), "{not json").unwrap();
         assert!(k.set("a", "fake").is_err());
         assert_eq!(std::fs::read_to_string(d.join(FILE_NAME)).unwrap(), "{not json");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // ---- INFANTRY-KDF-1 (every dir is a temp dir; the env is a closure, never the process env) ----
+
+    fn ext(dir: &Path, key: &'static str) -> Keystore {
+        Keystore::with(dir, Arc::new(move |n| (n == KEY_ENV).then(|| key.to_string())), None, Limits::default())
+    }
+
+    fn on_disk(dir: &Path) -> StoreFile {
+        serde_json::from_str(&std::fs::read_to_string(dir.join(FILE_NAME)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn kdf_fresh_external_keystore_is_argon2id_with_a_stored_salt() {
+        let d = temp("kdf-fresh");
+        let k = ext(&d, "  fake-master-key  ");
+        k.set_field("svc", "TOKEN", "fake-token-abc", None).unwrap();
+        let f = on_disk(&d);
+        let kdf = f.kdf.as_ref().expect("a kdf block");
+        assert_eq!((kdf.alg.as_str(), kdf.v, kdf.m, kdf.t, kdf.p), (KDF_ALG, 0x13, 65_536, 3, 1));
+        assert_eq!(B64.decode(&kdf.salt).unwrap().len(), KDF_SALT_LEN);
+        // The key is Argon2id of the trimmed text, not SHA-256 of it.
+        let legacy = to_key(ring::digest::digest(&ring::digest::SHA256, b"fake-master-key").as_ref()).unwrap();
+        assert!(open(&legacy, &f.secrets["svc"]["TOKEN"], &aad("svc", "TOKEN")).is_none());
+        let derived = kdf.derive("fake-master-key").unwrap();
+        assert_eq!(open(&derived, &f.secrets["svc"]["TOKEN"], &aad("svc", "TOKEN")).as_deref(), Some("fake-token-abc"));
+        // A new instance (fresh process) opens it with the same text; the salt is per keystore.
+        assert_eq!(ext(&d, "fake-master-key").field("svc", "TOKEN", None).unwrap().as_deref(), Some("fake-token-abc"));
+        let d2 = temp("kdf-fresh2");
+        ext(&d2, "fake-master-key").set("a", "fake").unwrap();
+        assert_ne!(on_disk(&d2).kdf.unwrap().salt, kdf.salt);
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&d2);
+    }
+
+    #[test]
+    fn kdf_migrates_a_sha256_keystore_on_first_unlock() {
+        let d = temp("kdf-mig");
+        std::fs::create_dir_all(&d).unwrap();
+        // A keystore as the old code wrote it: sealed with SHA-256 of the text, no kdf; a v2 secret, a v1 entry and a
+        // record of some other key.
+        let legacy = to_key(ring::digest::digest(&ring::digest::SHA256, b"fake-master-key").as_ref()).unwrap();
+        let w = ks(&d);
+        let mut f = StoreFile::default();
+        f.secrets.entry("svc".into()).or_default().insert("TOKEN".into(), w.seal(&legacy, &aad("svc", "TOKEN"), "fake-token-1").unwrap());
+        f.entries.insert(UPDATE_TOKEN.into(), w.seal(&legacy, UPDATE_TOKEN, "fake-update").unwrap());
+        let foreign = Sealed { nonce: B64.encode([1u8; 12]), ct: B64.encode([2u8; 32]) };
+        f.entries.insert("other".into(), foreign.clone());
+        std::fs::write(d.join(FILE_NAME), serde_json::to_string(&f).unwrap()).unwrap();
+
+        // The first read migrates and still answers.
+        let k = ext(&d, "fake-master-key");
+        assert_eq!(k.field("svc", "TOKEN", None).unwrap().as_deref(), Some("fake-token-1"));
+        let after = on_disk(&d);
+        let kdf = after.kdf.as_ref().expect("migrated to a kdf");
+        let nk = kdf.derive("fake-master-key").unwrap();
+        assert_eq!(open(&nk, &after.secrets["svc"]["TOKEN"], &aad("svc", "TOKEN")).as_deref(), Some("fake-token-1"));
+        assert_eq!(open(&nk, &after.secrets[UPDATE_TOKEN][VALUE_FIELD], &aad(UPDATE_TOKEN, VALUE_FIELD)).as_deref(), Some("fake-update"));
+        assert!(open(&legacy, &after.secrets["svc"]["TOKEN"], &aad("svc", "TOKEN")).is_none(), "nothing left under the old key");
+        assert_eq!(after.entries["other"].ct, foreign.ct, "a record of another key is kept as it is");
+        // A second instance opens without migrating again (same salt).
+        let k2 = ext(&d, "fake-master-key");
+        assert_eq!(k2.get(UPDATE_TOKEN).unwrap().as_deref(), Some("fake-update"));
+        k2.set("x.y", "fake").unwrap();
+        assert_eq!(on_disk(&d).kdf.unwrap().salt, kdf.salt);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn kdf_migration_with_a_write_first_keeps_every_value() {
+        let d = temp("kdf-mig-w");
+        std::fs::create_dir_all(&d).unwrap();
+        let legacy = to_key(ring::digest::digest(&ring::digest::SHA256, b"fake-master-key").as_ref()).unwrap();
+        let mut f = StoreFile::default();
+        f.secrets.entry("svc".into()).or_default().insert("A".into(), ks(&d).seal(&legacy, &aad("svc", "A"), "fake-a").unwrap());
+        std::fs::write(d.join(FILE_NAME), serde_json::to_string(&f).unwrap()).unwrap();
+        let k = ext(&d, "fake-master-key");
+        k.set_field("svc", "B", "fake-b", None).unwrap();
+        let fields = ext(&d, "fake-master-key").fields("svc", None).unwrap().unwrap();
+        assert_eq!((fields["A"].as_str(), fields["B"].as_str()), ("fake-a", "fake-b"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn kdf_wrong_key_is_an_error_and_writes_nothing() {
+        let d = temp("kdf-wrong");
+        ext(&d, "fake-master-key").set("svc", "fake-value").unwrap();
+        let before = std::fs::read_to_string(d.join(FILE_NAME)).unwrap();
+        let bad = ext(&d, "fake-other-key");
+        assert!(bad.get("svc").is_err());
+        assert!(bad.set("svc2", "fake").is_err());
+        assert!(bad.protection().is_err());
+        assert_eq!(std::fs::read_to_string(d.join(FILE_NAME)).unwrap(), before);
+
+        // A wrong key on a not-yet-migrated keystore: refused, the file is left for the right key.
+        let d2 = temp("kdf-wrong-legacy");
+        std::fs::create_dir_all(&d2).unwrap();
+        let legacy = to_key(ring::digest::digest(&ring::digest::SHA256, b"fake-master-key").as_ref()).unwrap();
+        let mut f = StoreFile::default();
+        f.entries.insert("svc".into(), ks(&d2).seal(&legacy, "svc", "fake-v").unwrap());
+        let text = serde_json::to_string(&f).unwrap();
+        std::fs::write(d2.join(FILE_NAME), &text).unwrap();
+        assert!(ext(&d2, "fake-other-key").get("svc").is_err());
+        assert_eq!(std::fs::read_to_string(d2.join(FILE_NAME)).unwrap(), text);
+        assert_eq!(ext(&d2, "fake-master-key").get("svc").unwrap().as_deref(), Some("fake-v"));
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&d2);
+    }
+
+    #[test]
+    fn kdf_planted_parameters_are_refused() {
+        let d = temp("kdf-planted");
+        ext(&d, "fake-master-key").set("svc", "fake-value").unwrap();
+        for (m, t, alg) in [(8u32, 3u32, KDF_ALG), (65_536, 1, KDF_ALG), (4_194_304, 3, KDF_ALG), (65_536, 3, "sha256")] {
+            let mut f = on_disk(&d);
+            let kdf = f.kdf.as_mut().unwrap();
+            (kdf.m, kdf.t, kdf.alg) = (m, t, alg.to_string());
+            let p = d.join("planted");
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join(FILE_NAME), serde_json::to_string(&f).unwrap()).unwrap();
+            assert!(ext(&p, "fake-master-key").get("svc").is_err(), "m={m} t={t} alg={alg}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }
