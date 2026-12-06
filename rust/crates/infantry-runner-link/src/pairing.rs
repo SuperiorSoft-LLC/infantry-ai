@@ -223,7 +223,8 @@ impl Bearer {
     }
 }
 
-/// The copyable bearer text `irb1.<name>.<sha-256 hex | plain>.<secret>`.
+/// The copyable bearer text `irb1.<name>.<sha-256 hex | plain>.<secret>`. CRYPTO-TAG-1: the pin may also be tagged
+/// (`sha256:<hex>`, `sha384:<hex>`, [`crate::tls::Pin`]); it is kept as [`crate::tls::Pin::text`] writes it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct BearerToken {
     pub name: String,
@@ -257,11 +258,8 @@ impl BearerToken {
         let fingerprint = if parts[2] == "plain" {
             None
         } else {
-            let fp = parts[2].to_ascii_lowercase();
-            if fp.len() != 64 || !fp.bytes().all(|c| c.is_ascii_hexdigit()) {
-                return Err("The certificate fingerprint inside the bearer is malformed; copy the whole bearer line again.");
-            }
-            Some(fp)
+            let fp = crate::tls::Pin::parse(parts[2]).ok_or("The certificate fingerprint inside the bearer is malformed; copy the whole bearer line again.")?;
+            Some(fp.text())
         };
         if !valid_secret(parts[3]) {
             return Err("The bearer is cut short or malformed; copy the whole bearer line again.");
@@ -310,6 +308,15 @@ mod tests {
         let t = BearerToken { name: v.name.clone(), fingerprint: None, secret: rotated.secret.clone() };
         assert_eq!(BearerToken::parse(&format!(" '{}' ", t.text())).unwrap(), t);
         assert!(BearerToken::parse("irb1.box-1.plain.short").is_err());
+        // CRYPTO-TAG-1: a tagged pin reads (sha256 kept bare, sha384 kept tagged); an unknown tag is refused.
+        let fp = "ab".repeat(32);
+        let tagged = BearerToken::parse(&format!("irb1.box-1.sha256:{fp}.{}", rotated.secret)).unwrap();
+        assert_eq!(tagged.fingerprint.as_deref(), Some(fp.as_str()));
+        let fp384 = format!("sha384:{}", "cd".repeat(48));
+        let t384 = BearerToken::parse(&format!("irb1.box-1.{fp384}.{}", rotated.secret)).unwrap();
+        assert_eq!(t384.fingerprint.as_deref(), Some(fp384.as_str()));
+        assert_eq!(BearerToken::parse(&t384.text()).unwrap(), t384);
+        assert!(BearerToken::parse(&format!("irb1.box-1.md5:{fp}.{}", rotated.secret)).is_err());
         assert!(!format!("{t:?}").contains(&rotated.secret));
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -8,7 +8,7 @@
 
 use super::installer;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -371,14 +371,39 @@ impl SourceStore {
     }
 }
 
-/// The digest of a module folder: every file except `module.sha256`, in path order, as `path NUL length NUL bytes`.
+/// CRYPTO-TAG-1 / CRYPTO-HASH-1: the hash of a folder digest. `module.sig.json` names it in `digestAlg` (absent =
+/// `sha256`); the check file names it in its own name (`module.sha256`, `module.sha384`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigestAlg {
+    Sha256,
+    Sha384,
+}
+
+impl DigestAlg {
+    /// The `digestAlg` value: absent or empty = SHA-256 (every signature file before the tag); unknown = `None`.
+    pub fn of(name: &str) -> Option<DigestAlg> {
+        match name {
+            "" | "sha256" => Some(DigestAlg::Sha256),
+            "sha384" => Some(DigestAlg::Sha384),
+            _ => None,
+        }
+    }
+}
+
+/// The digest of a module folder: every file except the check and signature files, in path order, as
+/// `path NUL length NUL bytes`, SHA-256.
 pub fn folder_digest(dir: &Path) -> Result<String, String> {
+    folder_digest_with(dir, DigestAlg::Sha256)
+}
+
+/// [`folder_digest`] under `alg`.
+pub fn folder_digest_with(dir: &Path, alg: DigestAlg) -> Result<String, String> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
         for e in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
             let p = e.map_err(|e| e.to_string())?.path();
             if p.is_dir() {
                 walk(root, &p, out)?;
-            } else if !(p.parent() == Some(root) && matches!(p.file_name().and_then(|n| n.to_str()), Some(DIGEST_FILE | SIG_FILE))) {
+            } else if !(p.parent() == Some(root) && matches!(p.file_name().and_then(|n| n.to_str()), Some(DIGEST_FILE | DIGEST384_FILE | SIG_FILE))) {
                 out.push(p);
             }
         }
@@ -388,36 +413,64 @@ pub fn folder_digest(dir: &Path) -> Result<String, String> {
     walk(dir, dir, &mut files)?;
     let mut rel: Vec<(String, PathBuf)> = files.into_iter().map(|p| (p.strip_prefix(dir).unwrap_or(&p).to_string_lossy().replace('\\', "/"), p)).collect();
     rel.sort();
-    let mut h = Sha256::new();
-    for (name, path) in rel {
-        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        h.update(name.as_bytes());
-        h.update([0]);
-        h.update((bytes.len() as u64).to_le_bytes());
-        h.update([0]);
-        h.update(&bytes);
+    fn feed<H: Digest>(rel: &[(String, PathBuf)]) -> Result<Vec<u8>, String> {
+        let mut h = H::new();
+        for (name, path) in rel {
+            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            h.update(name.as_bytes());
+            h.update([0]);
+            h.update((bytes.len() as u64).to_le_bytes());
+            h.update([0]);
+            h.update(&bytes);
+        }
+        Ok(h.finalize().to_vec())
     }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    let digest = match alg {
+        DigestAlg::Sha256 => feed::<Sha256>(&rel)?,
+        DigestAlg::Sha384 => feed::<Sha384>(&rel)?,
+    };
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// A module may ship `module.sha256`, the hex digest of its other files ([`folder_digest`]). When it does, an install
 /// refuses a folder whose files no longer match it (a tampered or half-copied module). No file: nothing to check here
 /// (the offer then shows as unsigned).
 pub const DIGEST_FILE: &str = "module.sha256";
+/// CRYPTO-HASH-1: the SHA-384 check file. When a module ships it, it is the one checked (`module.sha256` is then left
+/// to older daemons).
+pub const DIGEST384_FILE: &str = "module.sha384";
 
 pub fn verify(dir: &Path) -> Result<bool, String> {
-    let Ok(want) = std::fs::read_to_string(dir.join(DIGEST_FILE)) else { return Ok(false) };
-    let got = folder_digest(dir)?;
+    let (file, alg) = if dir.join(DIGEST384_FILE).is_file() { (DIGEST384_FILE, DigestAlg::Sha384) } else { (DIGEST_FILE, DigestAlg::Sha256) };
+    let Ok(want) = std::fs::read_to_string(dir.join(file)) else { return Ok(false) };
+    let got = folder_digest_with(dir, alg)?;
     if want.trim().eq_ignore_ascii_case(&got) {
         Ok(true)
     } else {
-        Err(format!("{}: signature check failed: the files do not match {DIGEST_FILE}", dir.display()))
+        Err(format!("{}: signature check failed: the files do not match {file}", dir.display()))
     }
 }
 
 /// A module (or any package) may ship `module.sig.json`: `{ "publicKey": b64, "digest": hex, "signature": b64, "license": text }`.
 /// `digest` is [`folder_digest`] of the other files and `signature` is an ed25519 signature over those hex characters.
+/// CRYPTO-TAG-1: optional `alg` (the signature scheme; absent = `ed25519`, the only one known) and `digestAlg` (absent =
+/// `sha256`; `sha384` reads, CRYPTO-HASH-1). An unknown value is refused, never guessed.
 pub const SIG_FILE: &str = "module.sig.json";
+/// The `alg` of a `module.sig.json`, and the key type of a trusted signer (`ed25519:<base64>`).
+pub const SIG_ALG_ED25519: &str = "ed25519";
+
+/// A trusted signer's key bytes: `ed25519:<base64>`, or bare base64 (ed25519, every entry before the tag). Another key
+/// type is `None` (it never matches a signature).
+fn signer_key(v: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let v = v.trim();
+    let b64 = match v.split_once(':') {
+        Some((SIG_ALG_ED25519, k)) => k,
+        Some(_) => return None,
+        None => v,
+    };
+    base64::engine::general_purpose::STANDARD.decode(b64).ok()
+}
 
 /// What a folder's checks say about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -429,7 +482,8 @@ pub struct Vetted {
     pub license: String,
 }
 
-/// The trusted signers: a name -> base64 ed25519 public key map, stored on the daemon in `plugin-signers.json`.
+/// The trusted signers: a name -> public key map, stored on the daemon in `plugin-signers.json`. CRYPTO-TAG-1: a key is
+/// written `ed25519:<base64>`; a bare base64 key (entries before the tag) is ed25519.
 pub struct Signers {
     file: PathBuf,
     items: Mutex<std::collections::BTreeMap<String, String>>,
@@ -448,12 +502,12 @@ impl Signers {
 
     pub fn add(&self, name: &str, key: &str) -> Result<(), String> {
         use base64::Engine;
-        let raw = base64::engine::general_purpose::STANDARD.decode(key.trim()).map_err(|_| "the key must be base64".to_string())?;
+        let raw = signer_key(key).ok_or_else(|| "the key must be base64 (an ed25519: prefix is allowed)".to_string())?;
         if raw.len() != 32 || !installer::safe_name(name) {
             return Err("usage: signer-add <name> <base64 ed25519 public key (32 bytes)>".into());
         }
         let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
-        items.insert(name.into(), key.trim().into());
+        items.insert(name.into(), format!("{SIG_ALG_ED25519}:{}", base64::engine::general_purpose::STANDARD.encode(&raw)));
         super::host_frames::write_json(&self.file, &json!(&*items))
     }
 
@@ -478,12 +532,16 @@ pub fn vet(dir: &Path, trusted: &std::collections::BTreeMap<String, String>) -> 
     let doc: Value = serde_json::from_str(&text).map_err(|_| bad(&format!("{SIG_FILE} is not JSON")))?;
     let s = |k: &str| doc.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let b64 = base64::engine::general_purpose::STANDARD;
-    if !s("digest").eq_ignore_ascii_case(&folder_digest(dir)?) {
+    if !matches!(s("alg").as_str(), "" | SIG_ALG_ED25519) {
+        return Err(bad(&format!("{SIG_FILE} names a signature scheme this daemon does not know")));
+    }
+    let digest_alg = DigestAlg::of(&s("digestAlg")).ok_or_else(|| bad(&format!("{SIG_FILE} names a digest this daemon does not know")))?;
+    if !s("digest").eq_ignore_ascii_case(&folder_digest_with(dir, digest_alg)?) {
         return Err(bad("the files changed after they were signed"));
     }
     let (key, sig) = (b64.decode(s("publicKey")).map_err(|_| bad("publicKey is not base64"))?, b64.decode(s("signature")).map_err(|_| bad("signature is not base64"))?);
     ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &key).verify(s("digest").to_lowercase().as_bytes(), &sig).map_err(|_| bad("the signature does not match the key"))?;
-    let signer = trusted.iter().find(|(_, k)| b64.decode(k).is_ok_and(|k| k == key)).map(|(n, _)| n.clone());
+    let signer = trusted.iter().find(|(_, k)| signer_key(k).is_some_and(|k| k == key)).map(|(n, _)| n.clone());
     Ok(Vetted { status: if signer.is_some() { "signed" } else { "untrusted" }.into(), signer, license: s("license") })
 }
 
@@ -644,6 +702,76 @@ mod tests {
         std::fs::write(dir.join(DIGEST_FILE), "00ff").unwrap();
         assert!(verify(&dir).is_err());
         let _ = std::fs::remove_dir_all(&src);
+    }
+
+    /// CRYPTO-HASH-1: a `module.sha384` check file is the one checked; the SHA-256 digest of a folder is unchanged by it.
+    #[test]
+    fn a_sha384_check_file_is_checked_and_leaves_the_sha256_digest_alone() {
+        let src = tmp("sig384");
+        let dir = module(&src, "Ps_Signed384", "1.0.0");
+        let d256 = folder_digest(&dir).unwrap();
+        let d384 = folder_digest_with(&dir, DigestAlg::Sha384).unwrap();
+        assert_eq!((d256.len(), d384.len()), (64, 96));
+        std::fs::write(dir.join(DIGEST384_FILE), &d384).unwrap();
+        assert_eq!(folder_digest(&dir).unwrap(), d256, "the check files are not part of the digest");
+        assert_eq!(verify(&dir), Ok(true));
+        std::fs::write(dir.join(DIGEST_FILE), "00ff").unwrap();
+        assert_eq!(verify(&dir), Ok(true), "module.sha384 wins over a stale module.sha256");
+        std::fs::write(dir.join("a.txt"), "tampered").unwrap();
+        assert!(verify(&dir).unwrap_err().contains(DIGEST384_FILE));
+        let _ = std::fs::remove_dir_all(&src);
+    }
+
+    /// CRYPTO-TAG-1: `module.sig.json` with no `alg` / `digestAlg` is ed25519 over the SHA-256 digest (as before);
+    /// `digestAlg: sha384` reads; an unknown `alg` or `digestAlg` is refused. Trusted keys read bare or `ed25519:`.
+    #[test]
+    fn sig_file_alg_and_digest_alg_are_read_and_unknown_is_refused() {
+        use base64::Engine;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let src = tmp("sigalg");
+        let dir = module(&src, "Ps_SigAlg", "1.0.0");
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[9u8; 32]).unwrap();
+        let public = b64.encode(pair.public_key().as_ref());
+        let sign = |extra: Value, digest: String| {
+            let mut doc = json!({"publicKey": public, "digest": digest, "signature": b64.encode(pair.sign(digest.as_bytes()).as_ref()), "license": "MIT"});
+            for (k, v) in extra.as_object().unwrap() {
+                doc[k] = v.clone();
+            }
+            std::fs::write(dir.join(SIG_FILE), doc.to_string()).unwrap();
+        };
+        let bare: std::collections::BTreeMap<String, String> = [("acme".to_string(), public.clone())].into();
+        let tagged: std::collections::BTreeMap<String, String> = [("acme".to_string(), format!("ed25519:{public}"))].into();
+        let other: std::collections::BTreeMap<String, String> = [("acme".to_string(), format!("ml-dsa-65:{public}"))].into();
+        sign(json!({}), folder_digest(&dir).unwrap());
+        assert_eq!(vet(&dir, &bare).unwrap().status, "signed");
+        assert_eq!(vet(&dir, &tagged).unwrap().status, "signed");
+        assert_eq!(vet(&dir, &other).unwrap().status, "untrusted", "a key of another type never matches");
+        sign(json!({"alg": "ed25519", "digestAlg": "sha384"}), folder_digest_with(&dir, DigestAlg::Sha384).unwrap());
+        assert_eq!(vet(&dir, &tagged).unwrap().signer.as_deref(), Some("acme"));
+        sign(json!({"digestAlg": "sha384"}), folder_digest(&dir).unwrap());
+        assert!(vet(&dir, &tagged).unwrap_err().contains("changed after they were signed"), "the digest is checked under its own alg");
+        sign(json!({"alg": "ml-dsa-65"}), folder_digest(&dir).unwrap());
+        assert!(vet(&dir, &tagged).unwrap_err().contains("signature scheme"));
+        sign(json!({"digestAlg": "md5"}), folder_digest(&dir).unwrap());
+        assert!(vet(&dir, &tagged).unwrap_err().contains("digest this daemon does not know"));
+        let _ = std::fs::remove_dir_all(&src);
+    }
+
+    #[test]
+    fn a_new_signer_is_written_tagged_and_a_bare_one_still_reads() {
+        let d = tmp("signers");
+        let bare = format!("{}=", "A".repeat(43)); // 32 zero bytes
+        let tagged = format!("ed25519:{bare}");
+        let s = Signers::load(&d);
+        s.add("acme", &bare).unwrap();
+        assert_eq!(s.snapshot()["acme"], tagged);
+        s.add("beta", &tagged).unwrap();
+        assert_eq!(Signers::load(&d).snapshot()["beta"], tagged);
+        assert!(s.add("gamma", &format!("ml-dsa-65:{bare}")).is_err());
+        assert_eq!(signer_key(&bare), signer_key(&tagged));
+        assert_eq!(signer_key(&format!("ml-dsa-65:{bare}")), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 

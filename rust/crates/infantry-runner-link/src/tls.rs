@@ -11,7 +11,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::{ring, CryptoProvider};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, ServerConnection, SignatureScheme, StreamOwned};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 use std::net::TcpStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -23,7 +23,51 @@ const LINK_NAME: &str = "infantry-runner";
 
 /// Lower-case hex SHA-256 of `der`: the pin form inside the bearer.
 pub fn fingerprint_of(der: &[u8]) -> String {
-    Sha256::digest(der).iter().map(|b| format!("{b:02x}")).collect()
+    hex(&Sha256::digest(der))
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// CRYPTO-TAG-1: a certificate pin names its hash. `sha256:<64 hex>` and `sha384:<96 hex>` are read; a bare 64-hex pin
+/// (every bearer so far) is SHA-256. Pins are still WRITTEN bare SHA-256 ([`fingerprint_of`]), so an older
+/// orchestrator reads a newer runner's bearer; a SHA-384 pin is read and checked, ready for the write switch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    sha384: bool,
+    hex: String,
+}
+
+impl Pin {
+    /// Reads a pin; `None` for an unknown tag, a length that is not the tag's, or a bare 96-hex (bare means SHA-256).
+    pub fn parse(text: &str) -> Option<Pin> {
+        let t = text.trim().to_ascii_lowercase();
+        let (sha384, h) = match t.split_once(':') {
+            Some(("sha256", h)) => (false, h.to_string()),
+            Some(("sha384", h)) => (true, h.to_string()),
+            Some(_) => return None,
+            None => (false, t),
+        };
+        let len = if sha384 { 96 } else { 64 };
+        (h.len() == len && h.bytes().all(|c| c.is_ascii_hexdigit())).then_some(Pin { sha384, hex: h })
+    }
+
+    /// The pin as written: bare hex for SHA-256 (what every reader so far understands), `sha384:<hex>` for SHA-384.
+    pub fn text(&self) -> String {
+        if self.sha384 { format!("sha384:{}", self.hex) } else { self.hex.clone() }
+    }
+
+    /// The pin `der` would have under this pin's hash, written as [`Pin::text`].
+    pub fn of_same_alg(&self, der: &[u8]) -> String {
+        if self.sha384 { format!("sha384:{}", hex(&Sha384::digest(der))) } else { fingerprint_of(der) }
+    }
+
+    /// Whether `der` hashes to this pin (constant time over the hex).
+    pub fn matches(&self, der: &[u8]) -> bool {
+        let (a, b) = (self.of_same_alg(der), self.text());
+        a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    }
 }
 
 /// The runner's certificate and key. The key is never printed (`Debug` redacts it).
@@ -90,10 +134,11 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(ring::default_provider())
 }
 
-/// Accepts only the leaf whose SHA-256 is the pin. No chain, no host name, no expiry: the pin IS the trust.
+/// Accepts only the leaf whose hash (the pin's algorithm) is the pin. No chain, no host name, no expiry: the pin IS the
+/// trust.
 #[derive(Debug)]
 struct PinVerifier {
-    pin: String,
+    pin: Pin,
     provider: Arc<CryptoProvider>,
     seen: Arc<Mutex<Option<String>>>,
 }
@@ -107,9 +152,9 @@ impl ServerCertVerifier for PinVerifier {
         _ocsp: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let fp = fingerprint_of(end_entity.as_ref());
-        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(fp.clone());
-        if fp == self.pin {
+        let fp = self.pin.of_same_alg(end_entity.as_ref());
+        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(fp);
+        if self.pin.matches(end_entity.as_ref()) {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::General("certificate pin mismatch".into()))
@@ -142,14 +187,15 @@ pub fn mismatch_text(pinned: &str, presented: &str) -> String {
 /// TLS client over `stream`, handshake finished (and the pin checked) before this returns: the caller writes the HTTP
 /// upgrade, credential header and all, only afterwards.
 pub fn connect(stream: TcpStream, pin: &str) -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
-    let pin = pin.trim().to_ascii_lowercase();
+    let parsed = Pin::parse(pin).ok_or("the runner's certificate pin is malformed; add the runner again with its current bearer")?;
+    let pin = parsed.text();
     let seen = Arc::new(Mutex::new(None));
     let provider = provider();
     let cfg = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(PinVerifier { pin: pin.clone(), provider, seen: seen.clone() }))
+        .with_custom_certificate_verifier(Arc::new(PinVerifier { pin: parsed, provider, seen: seen.clone() }))
         .with_no_client_auth();
     let name = ServerName::try_from(LINK_NAME).map_err(|e| e.to_string())?;
     let mut conn = ClientConnection::new(Arc::new(cfg), name).map_err(|e| e.to_string())?;
@@ -191,5 +237,25 @@ mod tests {
         assert!(!format!("{a:?}").contains(&format!("{:?}", a.key_der)));
         assert_ne!(RunnerCert::load_or_create(&tmp()).unwrap().fingerprint, a.fingerprint);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// CRYPTO-TAG-1: a bare pin is SHA-256 and stays bare; both tags read; an unknown tag or wrong length is refused.
+    #[test]
+    fn pin_parse_reads_bare_as_sha256_and_both_tags() {
+        let der = b"a runner certificate";
+        let bare = fingerprint_of(der);
+        let p = Pin::parse(&bare).unwrap();
+        assert_eq!(p.text(), bare);
+        assert!(p.matches(der) && !p.matches(b"another"));
+        assert_eq!(Pin::parse(&format!(" SHA256:{} ", bare.to_uppercase())), Some(p));
+        let h384: String = Sha384::digest(der).iter().map(|b| format!("{b:02x}")).collect();
+        let p384 = Pin::parse(&format!("sha384:{h384}")).unwrap();
+        assert_eq!(p384.text(), format!("sha384:{h384}"));
+        assert_eq!(p384.of_same_alg(der), p384.text());
+        assert!(p384.matches(der) && !p384.matches(b"another"));
+        assert_eq!(Pin::parse(&h384), None, "a bare pin is SHA-256 only");
+        assert_eq!(Pin::parse(&format!("sha384:{bare}")), None);
+        assert_eq!(Pin::parse(&format!("md5:{bare}")), None);
+        assert_eq!(Pin::parse("plain"), None);
     }
 }

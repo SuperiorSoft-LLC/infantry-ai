@@ -15,6 +15,10 @@
 //! A file sealed with the old external key (one unsalted SHA-256 of the text, no `kdf`) is re-sealed under the Argon2id
 //! key on its first unlock. A `kdf.check` value tells a wrong key apart from an empty keystore.
 //!
+//! CRYPTO-TAG-1: every sealed record names its cipher in `alg` (`aes-256-gcm`, written on every seal). A record with
+//! no `alg` (every record written before the tag, and the Kotlin daemon's) is AES-256-GCM; a record naming another
+//! cipher never opens (it is treated like a record of another key: kept, not overwritten by a migration).
+//!
 //! Nothing here puts a value in an error, a log line or a `Debug` dump.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -62,8 +66,14 @@ impl Protection {
     }
 }
 
+/// CRYPTO-TAG-1: the `alg` of a sealed record, and what an absent `alg` means.
+pub const RECORD_ALG_AES_256_GCM: &str = "aes-256-gcm";
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Sealed {
+    /// CRYPTO-TAG-1: the cipher; absent = [`RECORD_ALG_AES_256_GCM`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alg: Option<String>,
     nonce: String,
     ct: String,
 }
@@ -660,7 +670,7 @@ impl Keystore {
         let mut buf = value.as_bytes().to_vec();
         k.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad.as_bytes()), &mut buf)
             .map_err(|_| VaultError::failed("sealing failed"))?;
-        Ok(Sealed { nonce: B64.encode(nonce), ct: B64.encode(buf) })
+        Ok(Sealed { alg: Some(RECORD_ALG_AES_256_GCM.into()), nonce: B64.encode(nonce), ct: B64.encode(buf) })
     }
 
     /// The `INFANTRY_KEYSTORE_KEY` text, else the contents of `INFANTRY_KEYSTORE_KEY_FILE`, trimmed; None when neither is set.
@@ -796,6 +806,9 @@ fn to_key(raw: &[u8]) -> Result<[u8; 32], VaultError> {
 }
 
 fn open(key: &[u8; 32], s: &Sealed, aad: &str) -> Option<String> {
+    if s.alg.as_deref().unwrap_or(RECORD_ALG_AES_256_GCM) != RECORD_ALG_AES_256_GCM {
+        return None; // a cipher this build does not have
+    }
     let nonce: [u8; 12] = B64.decode(&s.nonce).ok()?.try_into().ok()?;
     let mut buf = B64.decode(&s.ct).ok()?;
     let k = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).ok()?);
@@ -841,6 +854,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// CRYPTO-TAG-1: a record names its cipher; a record with no `alg` (before the tag, or the Kotlin daemon's) opens as
+    /// AES-256-GCM; a record naming another cipher never opens.
+    #[test]
+    fn record_alg_is_written_absent_means_aes_gcm_and_unknown_does_not_open() {
+        let d = temp("alg");
+        let k = ks(&d);
+        k.set_field("svc", "TOKEN", "fake-token-alg", None).unwrap();
+        let path = d.join(FILE_NAME);
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["secrets"]["svc"]["TOKEN"]["alg"], RECORD_ALG_AES_256_GCM);
+        v["secrets"]["svc"]["TOKEN"].as_object_mut().unwrap().remove("alg");
+        std::fs::write(&path, v.to_string()).unwrap();
+        assert_eq!(ks(&d).field("svc", "TOKEN", None).unwrap().as_deref(), Some("fake-token-alg"));
+        v["secrets"]["svc"]["TOKEN"]["alg"] = "chacha20-poly1305".into();
+        std::fs::write(&path, v.to_string()).unwrap();
+        assert_ne!(ks(&d).field("svc", "TOKEN", None).ok().flatten().as_deref(), Some("fake-token-alg"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn v1_entries_open_and_migrate_and_foreign_ones_are_kept() {
         let d = temp("v1");
@@ -848,7 +880,7 @@ mod tests {
         k.protection().unwrap(); // makes the key file
         let key = k.lock().key.unwrap().0;
         let v1 = k.seal(&key, "update-token", "fake-token-1").unwrap();
-        let foreign = Sealed { nonce: B64.encode([1u8; 12]), ct: B64.encode([2u8; 32]) };
+        let foreign = Sealed { alg: None, nonce: B64.encode([1u8; 12]), ct: B64.encode([2u8; 32]) };
         let mut f = StoreFile::default();
         f.v = 1;
         f.entries.insert("update-token".into(), v1);
@@ -919,7 +951,7 @@ mod tests {
         let mut f = StoreFile::default();
         f.secrets.entry("svc".into()).or_default().insert("TOKEN".into(), w.seal(&legacy, &aad("svc", "TOKEN"), "fake-token-1").unwrap());
         f.entries.insert(UPDATE_TOKEN.into(), w.seal(&legacy, UPDATE_TOKEN, "fake-update").unwrap());
-        let foreign = Sealed { nonce: B64.encode([1u8; 12]), ct: B64.encode([2u8; 32]) };
+        let foreign = Sealed { alg: None, nonce: B64.encode([1u8; 12]), ct: B64.encode([2u8; 32]) };
         f.entries.insert("other".into(), foreign.clone());
         std::fs::write(d.join(FILE_NAME), serde_json::to_string(&f).unwrap()).unwrap();
 

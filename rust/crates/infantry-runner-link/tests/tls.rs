@@ -56,6 +56,22 @@ fn pair_and_check_over_wss_with_the_pin() {
     assert_eq!(again.ping().unwrap().hello.runner_name, "tls-box");
 }
 
+/// CRYPTO-TAG-1 / CRYPTO-HASH-1: a SHA-384 pin of the same certificate pairs and pings over the real handshake.
+#[test]
+fn a_sha384_pin_pairs_and_pings() {
+    use sha2::Digest;
+    let dir = tmp();
+    let cert = RunnerCert::load_or_create(&dir).unwrap();
+    let der = std::fs::read(dir.join("tls-cert.der")).unwrap();
+    let pin: String = format!("sha384:{}", sha2::Sha384::digest(&der).iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let (serving, code, _, _) = runner(Some(&cert), Box::new(infantry_runner_link::InfoOnly));
+    let url = format!("wss://127.0.0.1:{}", serving.port);
+    let c = LinkClient::new(&url, "inf-orch", None).with_pin(Some(pin.clone()));
+    let paired = c.pair(&code, "orch").unwrap();
+    assert_eq!(c.ping().unwrap().hello.runner_name, "tls-box");
+    assert_eq!(LinkClient::of(&paired, "inf-orch").ping().unwrap().hello.runner_name, "tls-box");
+}
+
 #[test]
 fn a_wrong_pin_is_refused_before_any_credential_is_sent() {
     let cert = RunnerCert::load_or_create(&tmp()).unwrap();
