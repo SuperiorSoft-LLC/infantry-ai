@@ -4,7 +4,7 @@
 use infantry_scripting::dispatcher::ScriptDispatcher;
 use infantry_scripting::engine::ScriptEngines;
 use infantry_scripting::hooks::{HookEvent, HookOn, HookStore, HooksConfig, ScriptHooks};
-use infantry_scripting::host::FakeHost;
+use infantry_scripting::host::{FakeHost, ToolInvoker};
 use infantry_scripting::runlog::ScriptRunLog;
 use infantry_scripting::store::{ProjectDirs, ScriptStore};
 use serde_json::json;
@@ -89,4 +89,42 @@ fn a_ticket_only_event_reads_the_ticket_as_json_to_find_its_project() {
     let gets = probe.named("infantry_ticket_get");
     assert!(!gets.is_empty() && gets.iter().all(|a| a["detail"] == json!("full")), "the ticket is read as JSON: {gets:?}");
     assert_eq!(probe.named("infantry_ticket_comment").len(), 1, "the project hook ran: {:?}", probe.calls());
+}
+
+/// DAEMON-AUTHOR-1: a hook's own calls (its trip notice, its script's actions) carry the daemon identity: owner
+/// permissions, but `system`, so the board writes them as `daemon`, never as the owner. The owner's app call does not.
+#[test]
+fn a_hook_runs_and_reports_as_the_daemon_not_the_owner() {
+    let auto = ToolInvoker::automation(Some("p1"), "script-hooks");
+    assert!(auto.owner && auto.system, "{auto:?}");
+    assert!(!ToolInvoker::agent("s1", "dev", Some("p1"), "x").system);
+    assert!(!ToolInvoker { owner: true, ..Default::default() }.system, "the human owner is not the daemon");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let infantry = tmp.path().join(".infantry");
+    std::fs::create_dir_all(infantry.join("scripts")).unwrap();
+    std::fs::write(infantry.join("scripts/quiet.lua"), "local x = 1").unwrap();
+    let dir = infantry.clone();
+    let dirs: ProjectDirs = Arc::new(move |p: &str| (p == "p1").then(|| dir.clone()));
+    let engines = ScriptEngines::standard();
+    let exts = engines.extensions();
+    let scripts = ScriptStore::new(dirs.clone(), Arc::new(move || exts.clone()));
+    let store = Arc::new(HookStore::new(dirs, None));
+    let host = FakeHost::new(&["infantry_ticket_comment", "infantry_ticket_get", "infantry_attention_raise"]);
+    let probe = host.clone();
+    let dispatcher = ScriptDispatcher::new(Arc::new(host), Arc::new(BTreeMap::new), Arc::new(|| 3));
+    let cfg = HooksConfig { projects: Arc::new(|| vec!["p1".to_string()]), ..HooksConfig::default() };
+    let hooks = Arc::new(ScriptHooks::new(store.clone(), scripts, engines, dispatcher, Arc::new(ScriptRunLog::default()), cfg));
+    let hook = infantry_scripting::hooks::Hook::new("q1", HookOn::parse("ticket.commented").unwrap(), "quiet");
+    assert!(hooks.invoker_of("p1", &hook).system, "a project hook's script runs as the daemon");
+    store.add("p1", hook).unwrap();
+    for _ in 0..25 {
+        hooks.on_event(HookEvent::new("ticket.commented", json!({"ticketId": "t-1", "projectId": "p1"})));
+    }
+    let calls = probe.calls.lock().unwrap().clone();
+    assert!(calls.iter().all(|(n, _, _)| n != "infantry_ticket_comment"), "a trip is never a ticket comment: {calls:?}");
+    let trips: Vec<_> = calls.iter().filter(|(n, _, _)| n == "infantry_attention_raise").collect();
+    assert_eq!(trips.len(), 1, "one notice per hook per window, not one per event: {calls:?}");
+    assert_eq!(trips[0].1["outcome"], json!("hook_refused"));
+    assert!(trips.iter().all(|(_, _, inv)| inv.system), "the trip notice is the daemon's: {trips:?}");
 }

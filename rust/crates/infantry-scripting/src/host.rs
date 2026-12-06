@@ -25,12 +25,15 @@ pub struct ToolInvoker {
     /// OWNER-SESSION-GUARD-1: the human owner's own client (the app, the CLI) asked, not a script or a plugin acting with
     /// owner permissions. Only such a call may control an owner-owned session.
     pub owner_client: bool,
+    /// DAEMON-AUTHOR-1: the call is the daemon's own (a hook, a timer, a guard refusal), not the human owner. Owner
+    /// permissions stay; what it writes (a ticket comment) is authored `daemon`, never `owner`.
+    pub system: bool,
 }
 
 impl ToolInvoker {
     /// The automation identity of a project (owner permissions, no session).
     pub fn automation(project: Option<&str>, label: impl Into<String>) -> Self {
-        ToolInvoker { owner: true, project_id: project.map(str::to_string), label: label.into(), ..Default::default() }
+        ToolInvoker { owner: true, system: true, project_id: project.map(str::to_string), label: label.into(), ..Default::default() }
     }
 
     /// An agent session's identity.
@@ -44,6 +47,7 @@ impl ToolInvoker {
             project_id: project.map(str::to_string),
             label: label.into(),
             owner_client: false,
+            system: false,
         }
     }
 }

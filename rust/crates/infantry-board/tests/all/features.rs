@@ -278,3 +278,61 @@ fn a_comment_is_fetched_and_resolved_by_the_id_its_listing_prints() {
     let amb = store.get(&key);
     assert!(matches!(amb, Err(OrchError::Refused(ref m)) if m.contains("ambiguous")), "{amb:?}");
 }
+
+/// DAEMON-AUTHOR-1: a daemon note that repeats one already on the ticket (the worktree sweep after every daemon start)
+/// is not stored again inside `board.comments.dedupeHours` (default 24): no second comment, no second wake, no second
+/// `ticket.commented`. After the window, or with the setting 0, it is stored. Other authors are never folded.
+#[test]
+fn a_repeated_daemon_note_is_stored_once_per_window() {
+    let mut env = kotlin_daemon_env();
+    env.registry = vec!["qa".into()];
+    env.live = vec![("qa".into(), "sess-qa-1".into())];
+    let f = fixture("comment-dedupe", env);
+    three(&f);
+    block_on(f.orch.record_creator("ticket-00000001".into(), CommentAuthor::owner(), Some(vec!["qa".into()]))).unwrap();
+    let note = |author: CommentAuthor, body: &str| {
+        block_on(f.orch.comment_add(CommentAdd {
+            ticket_id: "ticket-00000001".into(),
+            body: body.into(),
+            kind: Some("note".into()),
+            state: None,
+            author,
+            wake_kind: None,
+            wake_key: None,
+        }))
+        .unwrap()
+    };
+    let count = || block_on(f.orch.comments(CommentQuery { ticket_id: "ticket-00000001".into(), which: Some("all".into()), ..Default::default() })).unwrap().len();
+    let mut events = f.bus.subscribe_events();
+    let sweep = "[AUTOMATIC] worktree C:/w/t1 was NOT removed after the merge: it has uncommitted changes";
+
+    let first = note(CommentAuthor::daemon(), sweep);
+    assert!(events.try_recv().is_err(), "an automatic daemon note publishes no ticket.commented");
+    let woke = f.env.notified.lock().unwrap().len();
+    f.env.set_now(1_700_000_000_000 + 3_600_000); // an hour later: a daemon restart sweeps again
+    let again = note(CommentAuthor::daemon(), sweep);
+    assert_eq!(again.id, first.id, "the repeat answers the earlier comment");
+    assert_eq!(count(), 1, "the repeat is not stored");
+    assert!(events.try_recv().is_err(), "still no ticket.commented");
+    assert_eq!(f.env.notified.lock().unwrap().len(), woke, "nobody is woken twice");
+
+    // A different reason is a new note; the owner repeating themselves is stored.
+    note(CommentAuthor::daemon(), "[AUTOMATIC] worktree C:/w/t1 was NOT removed after the merge: a live session works in it");
+    note(CommentAuthor::owner(), "check this");
+    note(CommentAuthor::owner(), "check this");
+    assert_eq!(count(), 4);
+    let seen = std::iter::from_fn(|| events.try_recv().ok()).count();
+    assert_eq!(seen, 2, "the owner's two comments publish, the automatic notes do not");
+    // The record of "already told" is the stored note itself, whatever the reason text and however long ago.
+    assert!(f.board.daemon_told("ticket-00000001", "[AUTOMATIC] worktree C:/w/t1 was NOT removed").unwrap());
+    assert!(!f.board.daemon_told("ticket-00000001", "[AUTOMATIC] worktree C:/w/t2 was NOT removed").unwrap());
+    assert!(!f.board.daemon_told("ticket-00000001", "check this").unwrap(), "only the daemon's comments count");
+
+    // After the window the note is stored again; with the setting 0 a repeat is always stored.
+    f.env.set_now(1_700_000_000_000 + 25 * 3_600_000);
+    note(CommentAuthor::daemon(), sweep);
+    assert_eq!(count(), 5);
+    f.board.db().write(|c| c.execute("INSERT INTO settings(key, value, updated_at) VALUES ('board.comments.dedupeHours', '0', 1)", [])).unwrap();
+    note(CommentAuthor::daemon(), sweep);
+    assert_eq!(count(), 6);
+}

@@ -66,7 +66,7 @@ pub struct WorktreeSweep {
     pub daemon: Arc<Daemon>,
     pub settings: SettingsUnit,
     pub repo: Option<PathBuf>,
-    /// Tickets already told why their worktree was skipped (once per daemon run, not per sweep).
+    /// Session worktrees and stuck build folders already reported (once per daemon run, not per sweep).
     told: Mutex<HashSet<String>>,
 }
 
@@ -237,8 +237,11 @@ impl WorktreeSweep {
                     }
                     Removal::Skipped(why) => {
                         // An unmerged branch is the normal wait before the merge; only a real blocker is told, once.
-                        if !why.contains("not merged") && self.told.lock().unwrap_or_else(|e| e.into_inner()).insert(t.id.clone()) {
-                            self.note(&t.id, &format!("[AUTOMATIC] worktree {} was NOT removed after the merge: {why}", l.path.display()));
+                        // SWEEP-NOISE-1: once per worktree for good (the ticket's stored note is the record), whatever
+                        // the reason now is; an unreadable store says nothing rather than repeat itself.
+                        let told = format!("[AUTOMATIC] worktree {} was NOT removed after the merge", l.path.display());
+                        if !why.contains("not merged") && matches!(self.board.daemon_told(&t.id, &told), Ok(false)) {
+                            self.note(&t.id, &format!("{told}: {why}"));
                         }
                     }
                 }
@@ -444,5 +447,52 @@ pub fn release_ticket_worktree(projects: &Projects, repo: &Path, req: &infantry_
     match stale::remove_if_merged(git, &root, &l.path, &req.branch, &base, false) {
         Removal::Removed => Ok(Some(shown)),
         Removal::Skipped(why) => Err(why),
+    }
+}
+
+#[cfg(test)]
+mod told_once_tests {
+    use super::*;
+    use crate::harness::stub::Stub;
+    use crate::sessions::{Config, Daemon};
+    use infantry_orchestrator_api::dto::{CommentQuery, TicketMove, TicketSave};
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+        assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+    }
+
+    /// SWEEP-NOISE-1: a new sweep (a daemon restart) does not repeat the "NOT removed" note, also with the comment
+    /// dedupe window off, so the stored note is what remembers it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_kept_worktree_is_noted_once_across_restarts() {
+        let dir = std::env::temp_dir().join(format!("infantry-sweep-once-{}", uuid::Uuid::new_v4()));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&repo, &["worktree", "add", "-q", ".worktrees/t1", "-b", "ticket/t1"]);
+        std::fs::write(repo.join(".worktrees/t1/unsaved.txt"), "x").unwrap();
+
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let daemon = Daemon::new(Arc::new(Stub::default()), Config::new(state.clone(), state.clone())).unwrap();
+        let c = crate::compose::build(&daemon, &state).unwrap();
+        c.db.write(|db| db.execute("INSERT INTO settings(key, value, updated_at) VALUES ('board.comments.dedupeHours', '0', 1)", [])).unwrap();
+        c.board.save(TicketSave { title: Some("kept".into()), worktree_branch: Some("ticket/t1".into()), ..Default::default() }, &|_| {}).unwrap();
+        let id = c.board.list(None, None).unwrap()[0].id.clone();
+        c.board.move_lane(TicketMove { id: id.clone(), status: Some("done".into()), position: None, wont_fix: None }, &|_| {}).unwrap();
+
+        for _restart in 0..3 {
+            let sweep = WorktreeSweep::new(c.board.clone(), c.projects.clone(), daemon.clone(), SettingsUnit { db: c.db.clone() }, Some(repo.clone()));
+            sweep.sweep();
+            sweep.sweep();
+        }
+
+        let all = c.board.comments(CommentQuery { ticket_id: id, which: Some("all".into()), ..Default::default() }).unwrap();
+        let kept: Vec<_> = all.iter().filter(|m| m.body.contains("was NOT removed after the merge")).collect();
+        assert_eq!(kept.len(), 1, "{all:?}");
+        assert!(repo.join(".worktrees/t1/unsaved.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

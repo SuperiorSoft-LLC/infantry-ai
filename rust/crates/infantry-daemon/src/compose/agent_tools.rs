@@ -217,6 +217,7 @@ impl AgentTools {
             agent_id: inv.session_id.as_deref().and_then(|s| self.daemon.record(s)).and_then(|r| r.agent_id),
             role: inv.role.clone(),
             project_id: inv.project_id.clone().or_else(|| inv.session_id.as_deref().and_then(|s| self.daemon.record(s)).and_then(|r| r.project_id)),
+            system: inv.system,
         };
         let bus = self.bus.clone();
         let publish = move |e: infantry_protocol::Envelope| {

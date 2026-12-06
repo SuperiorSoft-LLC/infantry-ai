@@ -9,8 +9,8 @@
 //!
 //! LOOP GUARD: a run is attributed by what it touched (the ids its actions name, its triggering ticket). An event on
 //! one of those ids during the run or `attribution_ms` after is that run's child (depth + 1), refused past
-//! `max_depth`; a hook that fires more than `max_runs` times in `window_ms` is refused. Refusals and failures are
-//! logged and reported (a comment on the triggering ticket, mail to the owner when `mail_failures` is on).
+//! `max_depth`; a hook that fires more than `max_runs` times in `window_ms` is refused. A refusal is logged and raises
+//! one attention item per hook per window; a failure is a comment on the triggering ticket, or mail (`mail_failures`).
 use crate::dispatcher::{RunOptions, RunReport, ScriptDispatcher};
 use crate::engine::{ScriptCaller, ScriptEngines, ScriptLimits};
 use crate::host::ToolInvoker;
@@ -966,8 +966,7 @@ impl ScriptHooks {
                 if let Some(k) = &tick_key {
                     self.inflight.lock().unwrap().remove(k);
                 }
-                self.log(&format!("hook {} ({p}) refused on {}: {refusal}", hook.id, e.name));
-                self.report_once(&p, &hook, ticket_id.as_deref(), "refused", &format!("Hook '{}' (on {}) did not run for {}: {refusal}. Script '{}' was NOT run.", hook.id, hook.on, e.name, hook.script));
+                self.refused(&p, &hook, ticket_id.as_deref(), &e.name, &refusal);
                 continue;
             }
             let args = self.script_args(&p, &hook, e, ticket.as_ref(), depth);
@@ -1043,8 +1042,7 @@ impl ScriptHooks {
             return;
         }
         if let Some(refusal) = self.admit(&key, 0) {
-            self.log(&format!("hook {} ({p}) refused on timer: {refusal}", hook.id));
-            self.report_once(&p, &hook, None, "refused", &format!("Hook '{}' (on {}) did not run: {refusal}. Script '{}' was NOT run.", hook.id, hook.on, hook.script));
+            self.refused(&p, &hook, None, "timer", &refusal);
         } else {
             let run = self.new_run(0, &[]);
             let args = self.script_args(&p, &hook, e, None, 0);
@@ -1323,8 +1321,10 @@ impl ScriptHooks {
         self.report(project, hook, ticket_id, &format!("Hook '{}' (on {}, script '{}') failed: {}\n{}", hook.id, hook.on, hook.script, reason_line(what), cut(what, 1500)));
     }
 
-    fn report_once(&self, project: &str, hook: &Hook, ticket_id: Option<&str>, reason: &str, text: &str) {
-        let key = format!("{project}/{}/{reason}", hook.id);
+    /// A guard trip (rate limit or loop guard). SWEEP-NOISE-1: logged and raised as one attention item per hook per
+    /// window, never a ticket comment (that comment fed `ticket.commented` hooks again).
+    fn refused(&self, project: &str, hook: &Hook, ticket_id: Option<&str>, event: &str, refusal: &str) {
+        let key = format!("{project}/{}", hook.id);
         let now = self.now();
         {
             let mut rep = self.reported.lock().unwrap();
@@ -1333,7 +1333,19 @@ impl ScriptHooks {
             }
             rep.insert(key, now);
         }
-        self.report(project, hook, ticket_id, text);
+        let text = format!("Hook '{}' (on {}) did not run for {event}: {refusal}. Script '{}' was NOT run.", hook.id, hook.on, hook.script);
+        self.log(&format!("hook {} ({project}) refused on {event}: {refusal}", hook.id));
+        let mut a = Map::new();
+        a.insert("kind".into(), json!("ceiling"));
+        a.insert("outcome".into(), json!("hook_refused"));
+        a.insert("detail".into(), json!(text));
+        if let Some(t) = ticket_id {
+            a.insert("ticketId".into(), json!(t));
+        }
+        let r = self.dispatcher.host().invoke("infantry_attention_raise", &a, &ToolInvoker::automation(Some(project), "script-hooks"));
+        if r.is_error {
+            self.log(&format!("hook {} ({project}): the trip notice could not be raised: {}", hook.id, cut(&r.text, 200)));
+        }
     }
 
     /// A failure is never silent: a comment on the triggering ticket; mail to the hook's owner when mail_failures is on.
@@ -1386,6 +1398,8 @@ impl ScriptHooks {
             project_id: Some(project.into()),
             label,
             owner_client: false,
+            // A mail hook acting for the owner is still the daemon running a script, not the owner typing.
+            system: owner && hook.owner_session.is_none(),
         }
     }
 

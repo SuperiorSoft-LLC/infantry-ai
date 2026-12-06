@@ -45,6 +45,12 @@ fn failed(e: impl std::fmt::Display) -> OrchError {
     OrchError::Failed(e.to_string())
 }
 
+/// SWEEP-NOISE-1: a `note` the daemon wrote by itself (`[AUTOMATIC] ...`). It is stored and shown, but publishes no
+/// `ticket.commented`. An automatic `issue` (a worker failure) still does.
+fn is_automatic_note(c: &Comment) -> bool {
+    c.author.kind == CommentAuthor::DAEMON && c.kind == "note" && c.body.starts_with("[AUTOMATIC")
+}
+
 impl From<DbErrorWrap> for OrchError {
     fn from(e: DbErrorWrap) -> Self {
         failed(e.0)
@@ -696,6 +702,10 @@ fn new_id(env: &dyn BoardEnv, s: &Snapshot) -> rules::Rule<String> {
 }
 
 /// What the comment calls answer when the comment store could not start (Kotlin `CommentsWiring.UNAVAILABLE`).
+/// DAEMON-AUTHOR-1: setting naming the hours a repeated daemon comment is folded into the earlier one (0 = off).
+pub const COMMENT_DEDUPE_HOURS: &str = "board.comments.dedupeHours";
+/// Default of [`COMMENT_DEDUPE_HOURS`]: a daemon restart or a periodic sweep repeats its notes well inside a day.
+pub const DEFAULT_COMMENT_DEDUPE_HOURS: i64 = 24;
 pub const COMMENTS_UNAVAILABLE: &str =
     "ticket comments are unavailable: the comment store did not start (see the daemon log 'ticket comments unavailable')";
 
@@ -886,6 +896,29 @@ impl Board {
     }
 
     pub fn comment_add(&self, req: CommentAdd) -> Result<Comment, OrchError> {
+        self.comment_add_once(req).map(|(c, _)| c)
+    }
+
+    /// DAEMON-AUTHOR-1: the window (`board.comments.dedupeHours`, default [`DEFAULT_COMMENT_DEDUPE_HOURS`], 0 = off)
+    /// in which a daemon comment that repeats one already on the ticket is not stored again.
+    fn comment_dedupe_ms(&self) -> i64 {
+        let raw = self.db.read(|c| store::setting(c, COMMENT_DEDUPE_HOURS)).ok().flatten().unwrap_or_default();
+        let hours = raw.trim().trim_matches('"').parse::<i64>().ok().filter(|h| *h >= 0).unwrap_or(DEFAULT_COMMENT_DEDUPE_HOURS);
+        hours.saturating_mul(3_600_000)
+    }
+
+    /// SWEEP-NOISE-1: whether the daemon already left a comment starting with `prefix` on the ticket, at any time. Read
+    /// from the stored comments, so "told once" outlives a restart.
+    pub fn daemon_told(&self, ticket_id: &str, prefix: &str) -> Result<bool, OrchError> {
+        let t = self.find(ticket_id)?;
+        self.comment_store()?.daemon_comment_starting(&t.id, prefix)
+    }
+
+    /// [`Self::comment_add`], and whether the comment was stored (`false`: a daemon comment with the same kind and body
+    /// is already on the ticket within the dedupe window; that comment is answered, nobody is notified again and the
+    /// no `ticket.commented` is published). Only daemon-authored comments are folded: a person or an agent repeating
+    /// themselves means it.
+    pub fn comment_add_once(&self, req: CommentAdd) -> Result<(Comment, bool), OrchError> {
         let store = self.comment_store()?;
         let t = self.find(&req.ticket_id)?;
         if req.body.trim().is_empty() {
@@ -895,12 +928,21 @@ impl Board {
         let state =
             req.state.as_deref().map(|k| k.trim().to_lowercase()).filter(|k| !k.is_empty()).unwrap_or_else(|| crate::comments::OPEN.into());
         let wake = req.wake_kind.clone().filter(|k| !k.trim().is_empty()).map(|k| (k, req.wake_key.clone().unwrap_or_default()));
+        if req.author.kind == CommentAuthor::DAEMON {
+            let window = self.comment_dedupe_ms();
+            if window > 0 {
+                if let Some(earlier) = store.repeat_of(&t.id, &req.author, &kind, &req.body, self.env.now_ms().saturating_sub(window))? {
+                    return Ok((earlier, false));
+                }
+            }
+        }
         let c = store.add(&t.id, t.project_id.as_deref(), &t.title, &req.author, &kind, &state, &req.body, wake)?;
         // COMMENT-EVENT-1: the one place `ticket.commented` is emitted, so every surface (frame, MCP, CLI, Lua, sweep) emits once.
-        if let Some(bus) = self.bus.get() {
+        // SWEEP-NOISE-1: the daemon's own automatic notes are bookkeeping, not an event a hook acts on.
+        if let Some(bus) = self.bus.get().filter(|_| !is_automatic_note(&c)) {
             crate::local::emit_commented(bus, &c);
         }
-        Ok(c)
+        Ok((c, true))
     }
 
     pub fn comment_resolve(&self, id: &str, by: &CommentAuthor) -> Result<Comment, OrchError> {

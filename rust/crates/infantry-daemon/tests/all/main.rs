@@ -8,6 +8,7 @@ mod agent_tool_allow_list;
 mod assistant;
 mod background_tasks;
 mod context_limit;
+mod daemon_author;
 mod fresh_state;
 mod gateway;
 mod hang_watch;

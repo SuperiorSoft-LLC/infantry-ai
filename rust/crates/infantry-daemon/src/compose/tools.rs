@@ -426,6 +426,7 @@ impl FrameUnit for ToolsUnit {
                     role: s("role"),
                     project_id: s("projectId"),
                     label: format!("tool:{name}"),
+                    system: false,
                 };
                 let r = self.tools.invoke(name, &args, &inv);
                 Ok(vec![reply(env, PLUGIN_TOOL_RESULT, json!({"text": r.text, "isError": r.is_error}).to_string())])

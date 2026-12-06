@@ -28,12 +28,17 @@ pub struct Caller {
     pub agent_id: Option<String>,
     pub role: Option<String>,
     pub project_id: Option<String>,
+    /// DAEMON-AUTHOR-1: the daemon's own call (a hook, a timer, a guard refusal): authored `daemon`, never `owner`.
+    pub system: bool,
 }
 
 impl Caller {
-    fn author(&self) -> CommentAuthor {
+    /// Who a comment (or a ticket's creator record) is written as: the session, else the daemon for a system call,
+    /// else the owner.
+    pub fn author(&self) -> CommentAuthor {
         match &self.session_id {
             Some(s) => CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some(s.clone()), agent_id: self.agent_id.clone() },
+            None if self.system => CommentAuthor::daemon(),
             None => CommentAuthor::owner(),
         }
     }
