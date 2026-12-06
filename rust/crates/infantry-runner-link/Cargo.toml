@@ -16,6 +16,12 @@ path = "src/lib.rs"
 name = "infantry-runner-agent"
 path = "src/bin/infantry-runner-agent.rs"
 
+[features]
+default = ["pq-tls"]
+# PQ-TLS-1: the link's key exchange offers and prefers X25519MLKEM768 (classic X25519 / P-256 / P-384 still offered, so
+# a runner from before this change connects). Off = ring, classic groups only.
+pq-tls = ["rustls/aws_lc_rs", "rustls/prefer-post-quantum"]
+
 [dependencies]
 # LOG-ONE-1: runner lines go through ilog! (stderr, plus the file sink the binary installs).
 infantry-core = { path = "../infantry-core" }
@@ -30,12 +36,16 @@ tungstenite = { version = "0.24", default-features = false, features = ["handsha
 sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.2"
-# TLS for the runner link: rustls on the ring provider (no aws-lc, no cmake/nasm on Windows) and rcgen for the one self-signed cert.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# TLS for the runner link and rcgen for the one self-signed cert. PQ-TLS-1: the provider is aws-lc-rs with the hybrid
+# X25519MLKEM768 under the `pq-tls` feature (aws-lc-sys builds from C with cc; prebuilt NASM objects on Windows); ring stays
+# compiled as the off switch. TLS 1.3 only (both ends are ours); no `tls12`.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+# PQ-TLS-1: `tls12` only for the test that proves a TLS 1.2 runner is refused.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # The local Runner is a dev-dependency only: runner-link and runner-local are the same tier of L2 (infantry-guards), so the
 # process-serving agent (examples/process_agent.rs) and the tests compose them; a composition root does in production.
 infantry-runner-local = { path = "../infantry-runner-local" }
