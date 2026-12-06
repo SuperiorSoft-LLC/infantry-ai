@@ -59,6 +59,9 @@ pub struct HarnessInstall {
     /// The last probed report and when it was made; served at once, refreshed behind the answer.
     snapshot: Mutex<Option<(Instant, Value)>>,
     refreshing: AtomicBool,
+    /// A client was answered with an unprobed report while there was no snapshot: the first probed one is pushed to every
+    /// client so it re-reads. Without such a reader (the warm-up at start) nothing is pushed: no install ended.
+    served_unprobed: AtomicBool,
     me: std::sync::Weak<HarnessInstall>,
 }
 
@@ -67,7 +70,7 @@ impl HarnessInstall {
         let prefix = state_dir.join("harness-tools");
         infantry_proc::user_path::refresh_with(infantry_proc::user_path::registry_dirs, true);
         add_to_path(&prefix);
-        let me = Arc::new_cyclic(|w| HarnessInstall { prefix, log: Arc::default(), busy: Arc::default(), versions: Arc::default(), on_changed, on_done, snapshot: Mutex::new(None), refreshing: AtomicBool::new(false), me: w.clone() });
+        let me = Arc::new_cyclic(|w| HarnessInstall { prefix, log: Arc::default(), busy: Arc::default(), versions: Arc::default(), on_changed, on_done, snapshot: Mutex::new(None), refreshing: AtomicBool::new(false), served_unprobed: AtomicBool::new(false), me: w.clone() });
         me.refresh_behind(); // warm: the first UI open finds a probed answer
         me
     }
@@ -89,6 +92,7 @@ impl HarnessInstall {
                 v
             }
             None => {
+                self.served_unprobed.store(true, Ordering::SeqCst);
                 self.refresh_behind();
                 self.report_with(false)
             }
@@ -102,7 +106,11 @@ impl HarnessInstall {
         let Some(me) = self.me.upgrade() else { return };
         std::thread::spawn(move || {
             let fresh = me.report_with(true);
-            let changed = me.snapshot.lock().unwrap_or_else(|e| e.into_inner()).replace((Instant::now(), fresh.clone())).is_none_or(|(_, old)| old["harnesses"] != fresh["harnesses"]);
+            let old = me.snapshot.lock().unwrap_or_else(|e| e.into_inner()).replace((Instant::now(), fresh.clone()));
+            let changed = match old {
+                Some((_, old)) => old["harnesses"] != fresh["harnesses"],
+                None => me.served_unprobed.swap(false, Ordering::SeqCst),
+            };
             me.refreshing.store(false, Ordering::SeqCst);
             if changed {
                 (me.on_done)();
@@ -655,6 +663,33 @@ mod tests {
         let ctx = FrameCtx { conn_id: 1, owner: true, bus };
         let e = Envelope::new(pf::HARNESS_INSTALL, json!({"ids":["nope"]}).to_string());
         assert!(u.handle(&e, &ctx).unwrap_err().0.contains("unknown harness"));
+    }
+
+    /// The warm-up probe at start pushes no `harness_install_result` (no install ended; it broke the conformance
+    /// sessions suite's frame order). A client that was answered before the first probe still hears the probed report.
+    #[test]
+    fn the_start_warm_up_pushes_nothing_and_an_early_reader_hears_the_first_probe() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("inf-hi-warm-{}", std::process::id()));
+        let pushes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p = pushes.clone();
+        let u = HarnessInstall::new(&dir, Arc::new(|| {}), Arc::new(move || {
+            p.fetch_add(1, Ordering::SeqCst);
+        }));
+        let filled = |u: &HarnessInstall| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while u.snapshot.lock().unwrap().is_none() || u.refreshing.load(Ordering::SeqCst) {
+                assert!(Instant::now() < deadline, "the probe never filled the snapshot");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        filled(&u);
+        assert_eq!(pushes.load(Ordering::SeqCst), 0, "the warm-up is not an install that ended");
+        *u.snapshot.lock().unwrap() = None;
+        let _ = u.report_cached();
+        filled(&u);
+        assert_eq!(pushes.load(Ordering::SeqCst), 1, "the early reader is told to re-read once");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// INSTALL-PROGRESS-2: while a harness installs, the status says busy and carries the live `[npm]` line; the start is acked at once.
