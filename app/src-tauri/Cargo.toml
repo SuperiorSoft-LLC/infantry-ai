@@ -23,6 +23,10 @@ tauri-build = { version = "2", features = [] }
 # Embed the built UI (shell/dist) and do NOT load devUrl. Tauri enables this for `tauri build`; a plain `cargo build` needs it
 # explicitly or the window loads http://localhost:1420 ("localhost refused to connect"). Owner builds: scripts/rust-owner-build.ps1.
 custom-protocol = ["tauri/custom-protocol"]
+default = ["pq-tls"]
+# PQ-TLS-1 (src/tls.rs): rustls on aws-lc-rs, offering and preferring the hybrid X25519MLKEM768 for the daemon socket and
+# the ureq agents (classic groups still offered). Off = ring, classic groups only.
+pq-tls = ["rustls/aws_lc_rs", "rustls/prefer-post-quantum"]
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -35,6 +39,9 @@ semver = "1"
 # WEBUI-1: daemon_http.rs reads the web UI plugin files the daemon serves, for the page (desktop and phone). Its TLS is
 # rustls with the bundled web roots, so a phone needs no platform verifier.
 ureq = { version = "2", default-features = false, features = ["tls"] }
+# PQ-TLS-1: the provider the app picks (src/tls.rs) and the roots of its ureq config (the bundle ureq's default uses).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "0.26"
 
 # The desktop app starts the daemon sidecar or runs agents in its embedded runner; a phone does neither (RUST-MOBILE-1):
 # it connects to a remote daemon only.

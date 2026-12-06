@@ -9,6 +9,7 @@
 //! Both read the daemon's web UI plugin files for the page (`daemon_http.rs`, WEBUI-1).
 
 mod daemon_http;
+mod tls;
 mod remote_reach;
 mod feed;
 #[cfg(desktop)]
@@ -60,6 +61,8 @@ pub(crate) fn ws_url(raw: &str) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // PQ-TLS-1: before any plugin, so the daemon socket's TLS uses the hybrid post-quantum provider, not ring.
+    tls::install();
     #[cfg(desktop)]
     desktop::run();
     #[cfg(mobile)]

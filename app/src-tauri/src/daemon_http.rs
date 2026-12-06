@@ -36,7 +36,7 @@ fn refusal(path: &str) -> Option<String> {
 }
 
 fn fetch(target: &str, path: &str, token: Option<&str>) -> Result<Vec<u8>, String> {
-    let mut req = ureq::get(target);
+    let mut req = crate::tls::agent_builder().build().get(target);
     if let Some(t) = token.filter(|t| !t.is_empty()) {
         req = req.set("Authorization", &format!("Bearer {t}"));
     }
