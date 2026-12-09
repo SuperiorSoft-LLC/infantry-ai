@@ -32,7 +32,7 @@ pub struct Envelope {
 The full history of every frame and field, with the version that added it, is the wire contract text
 `rust/crates/infantry-protocol/CONTRACT.md` in the repository. The protocol crate's test `contract_md_and_constants_agree` keeps it complete.
 
-## Core frames (311)
+## Core frames (314)
 
 From `rust/crates/infantry-protocol/src/frames.rs`. *Contract sections* counts the sections of CONTRACT.md that
 name the frame and gives the newest one.
@@ -262,6 +262,9 @@ name the frame and gives the newest one.
 | `timeline_item` | `TIMELINE_ITEM` |  |  | 2: 2.2 Session and worktree frames |
 | `timeline_list` | `TIMELINE_LIST` |  |  | 1: 2.2 Session and worktree frames |
 | `timeline_items` | `TIMELINE_ITEMS` |  |  | 1: 2.2 Session and worktree frames |
+| `activity_list` | `ACTIVITY_LIST` |  | INF-ASK-WAIT-1: the owner activity feed. | 1: 2.2 Session and worktree frames |
+| `activity_items` | `ACTIVITY_ITEMS` |  |  | 1: 2.2 Session and worktree frames |
+| `activity_item` | `ACTIVITY_ITEM` |  |  | 1: 2.2 Session and worktree frames |
 | `project_save` | `PROJECT_SAVE` |  |  | 4: What changed in 1.81.0 |
 | `project_get` | `PROJECT_GET` |  |  | 4: What changed in 1.19.0 |
 | `project_list` | `PROJECT_LIST` |  |  | 2: What changed in 1.8.0 |

@@ -5,7 +5,8 @@
 //! `ask --recommend` contract). It is the `infantry_ask` tool: the decision shows at the top of the owner's Mail inbox
 //! with one button per option and a free-text answer; the pick comes back to this session as mail on thread
 //! `question:<id>`. Prints `{"questionId":..,"thread":..,"note":..}`; exit 2 refused, 1 the daemon failed.
-//! The blocking `ask` without `--recommend` (a harness prompt) is not native yet: [is_native] leaves it to the launcher.
+//! INF-ASK-WAIT-1: `--wait` waits for the first answer (the owner's or the PM's) and prints it (`limits.questions.waitSec`;
+//! past it the answer comes as mail). The `ask` without `--recommend` (a harness prompt) is left to the launcher.
 
 use super::args::Parsed;
 use super::plugin_tools;
@@ -13,7 +14,7 @@ use super::{CmdResult, Command, Ctx, Getenv, Needs};
 use serde_json::{json, Map, Value};
 
 const USAGE: &str =
-    "usage: infantry ask --question \"<question>\" --option \"<label>[|<description>]\" --option ... --recommend <label> --reason \"<why>\" [--default-after <min>]";
+    "usage: infantry ask --question \"<question>\" --option \"<label>[|<description>]\" --option ... --recommend <label> --reason \"<why>\" [--default-after <min>] [--wait]";
 
 /// Only the non-blocking owner question (`--recommend`) is native.
 pub fn is_native(p: &Parsed) -> bool {
@@ -51,6 +52,9 @@ pub fn arguments_of(p: &Parsed) -> Map<String, Value> {
     if let Some(m) = p.val("default-after").and_then(|m| m.trim().parse::<i64>().ok()) {
         a["defaultAfterMin"] = json!(m);
     }
+    if p.flag("wait") {
+        a["wait"] = json!(true);
+    }
     a.as_object().cloned().unwrap_or_default()
 }
 
@@ -82,5 +86,14 @@ mod tests {
         assert!(validate(&p, &|_| None).is_some(), "no session, no ask");
         assert!(validate(&parse(&["ask", "--question", "Q?", "--option", "A", "--recommend", "A", "--reason", "r"]), &env).is_some(), "one option is not a choice");
         assert!(!is_native(&parse(&["ask", "--question", "Q?", "--option", "A", "--option", "B"])), "the blocking form stays with the launcher");
+    }
+
+    /// INF-ASK-WAIT-1: `--wait` asks and waits for the first answer.
+    #[test]
+    fn wait_asks_and_waits() {
+        let p = parse(&["ask", "--question", "Q?", "--option", "A", "--option", "B", "--recommend", "A", "--reason", "r", "--wait"]);
+        assert_eq!(arguments_of(&p).get("wait"), Some(&json!(true)));
+        let q = parse(&["ask", "--question", "Q?", "--option", "A", "--option", "B", "--recommend", "A", "--reason", "r"]);
+        assert_eq!(arguments_of(&q).get("wait"), None);
     }
 }

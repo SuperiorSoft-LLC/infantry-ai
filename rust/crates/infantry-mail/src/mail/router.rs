@@ -52,6 +52,12 @@ pub trait SessionDirectory: Send + Sync {
 pub trait TurnSink: Send + Sync {
     /// Starts (or resumes into) a turn of `session` with `text`. Err = could not.
     fn inject(&self, session: &str, text: &str, origin: &MessageOrigin) -> Result<(), String>;
+    /// INF-ASK-WAIT-1: urgent mail (HOLD / STOP from the PM or the owner) into the session's RUNNING turn when its
+    /// harness takes input mid-turn (between tool calls), else its next turn. Answers how it arrived (`injected`,
+    /// `turn`, `queued`). Err = not supported here: the mail waits for the turn end like any other.
+    fn inject_urgent(&self, _session: &str, _text: &str, _origin: &MessageOrigin) -> Result<String, String> {
+        Err("urgent delivery is not supported".into())
+    }
 }
 
 /// The pre-delivery hook's answer for one message.
@@ -97,12 +103,39 @@ pub struct RouterConfig {
     pub coalesce_max: usize,
     pub delivery_mode: DeliveryMode,
     pub automation_footer: Option<String>,
+    /// INF-ASK-WAIT-1 (`mail.urgentMarkers`): a mail whose subject or body starts with one of these words is urgent:
+    /// it goes into a busy recipient's running turn (see [TurnSink::inject_urgent]) with no debounce. Empty = off.
+    pub urgent_markers: Vec<String>,
+    /// `mail.urgentFromRoles`: the sender roles whose marked mail is urgent (the owner's always is).
+    pub urgent_from_roles: Vec<String>,
 }
+
+/// `mail.urgentMarkers` default: exact, upper case, the first word (a trailing `:` `!` `.` `,` is ignored).
+pub const URGENT_MARKERS: [&str; 6] = ["HOLD", "STOP", "URGENT", "[HOLD]", "[STOP]", "[URGENT]"];
+/// `mail.urgentFromRoles` default.
+pub const URGENT_FROM_ROLES: [&str; 1] = ["pm"];
+pub const URGENT_MARKERS_KEY: &str = "mail.urgentMarkers";
+pub const URGENT_FROM_ROLES_KEY: &str = "mail.urgentFromRoles";
 
 impl Default for RouterConfig {
     fn default() -> Self {
-        RouterConfig { wake_mode: WakeMode::Real, wake_max_ms: 120_000, wake_debounce_ms: 20_000, coalesce_max: 10, delivery_mode: DeliveryMode::Full, automation_footer: None }
+        RouterConfig {
+            wake_mode: WakeMode::Real,
+            wake_max_ms: 120_000,
+            wake_debounce_ms: 20_000,
+            coalesce_max: 10,
+            delivery_mode: DeliveryMode::Full,
+            automation_footer: None,
+            urgent_markers: URGENT_MARKERS.iter().map(|s| s.to_string()).collect(),
+            urgent_from_roles: URGENT_FROM_ROLES.iter().map(|s| s.to_string()).collect(),
+        }
     }
+}
+
+/// INF-ASK-WAIT-1: whether `text` starts with one of `markers` (its first word, a trailing `:`/`!`/`.`/`,` ignored).
+pub fn starts_urgent(text: &str, markers: &[String]) -> bool {
+    let first = text.split_whitespace().next().unwrap_or("").trim_end_matches([':', '!', '.', ',']);
+    !first.is_empty() && markers.iter().any(|m| m == first)
 }
 
 pub struct MailRouter {
@@ -366,6 +399,17 @@ impl MailRouter {
         self.mailbox.waiting().into_iter().filter(|w| !self.dir.session(&w.session).is_some_and(|s| s.busy)).collect()
     }
 
+    /// INF-ASK-WAIT-1: urgent mail: marked (subject or body) and sent by the owner or a session of an urgent role.
+    fn is_urgent(&self, m: &Message, cfg: &RouterConfig) -> bool {
+        if cfg.urgent_markers.is_empty() || !(starts_urgent(&m.subject, &cfg.urgent_markers) || starts_urgent(&m.body, &cfg.urgent_markers)) {
+            return false;
+        }
+        if ["human", "owner", "user"].iter().any(|h| m.from.eq_ignore_ascii_case(h)) {
+            return true;
+        }
+        self.dir.session(&m.from).and_then(|s| s.role).is_some_and(|r| cfg.urgent_from_roles.iter().any(|u| u.eq_ignore_ascii_case(r.trim())))
+    }
+
     fn is_bg_final(&self, m: &Message) -> bool {
         m.from.eq_ignore_ascii_case(SYSTEM) && m.thread_id.starts_with("bg:") && self.bg_final.is_match(&m.subject)
     }
@@ -393,6 +437,13 @@ impl Delivery<'_> {
             };
         };
         if s.busy {
+            // INF-ASK-WAIT-1: a HOLD / STOP from the PM or the owner does not wait for the turn end.
+            if r.is_urgent(message, &self.cfg) {
+                let text = render::turn_text(&[message], self.cfg.delivery_mode, &|id| r.is_session(id), self.cfg.automation_footer.as_deref());
+                if r.turns.inject_urgent(&s.id, &text, &render::origin_of(message, r.is_session(&message.from))).is_ok() {
+                    return DeliveryOutcome::Delivered { also_delivered: Vec::new() };
+                }
+            }
             return DeliveryOutcome::Retry(format!("recipient '{}' has a run in flight", s.id));
         }
         if !s.live && !s.resumable {
@@ -420,7 +471,7 @@ impl MailDelivery for Delivery<'_> {
             return true;
         }
         let age = self.now - m.sent_at;
-        if age >= self.cfg.wake_max_ms {
+        if age >= self.cfg.wake_max_ms || self.router.is_urgent(m, &self.cfg) {
             return true;
         }
         let by_mode = match self.cfg.wake_mode {
@@ -473,6 +524,48 @@ mod tests {
             self.0.lock().unwrap().push((s.into(), t.into()));
             Ok(())
         }
+    }
+
+    /// A sink whose sessions take urgent input mid-turn (records it as `urgent`).
+    #[derive(Default)]
+    struct UrgentTurns(Mutex<Vec<(String, String)>>);
+    impl TurnSink for UrgentTurns {
+        fn inject(&self, s: &str, t: &str, _o: &MessageOrigin) -> Result<(), String> {
+            self.0.lock().unwrap().push((s.into(), t.into()));
+            Ok(())
+        }
+        fn inject_urgent(&self, s: &str, t: &str, _o: &MessageOrigin) -> Result<String, String> {
+            self.0.lock().unwrap().push((format!("urgent {s}"), t.into()));
+            Ok("injected".into())
+        }
+    }
+
+    /// INF-ASK-WAIT-1: a HOLD from the PM reaches a busy worker at once (mid-turn); plain mail, or a HOLD from another
+    /// worker, waits for the turn end; an empty marker list turns it off.
+    #[test]
+    fn urgent_mail_from_the_pm_goes_into_a_running_turn() {
+        let (mb, _clock) = mailbox(MailLimits::default());
+        let dir = Arc::new(Dir::default());
+        *dir.0.lock().unwrap() = vec![s("pm", "p1", "pm", false), s("w1", "p1", "dev", true), s("w2", "p1", "dev", false)];
+        let turns = Arc::new(UrgentTurns::default());
+        let off = Arc::new(Mutex::new(false));
+        let o = off.clone();
+        let r = MailRouter::new(
+            mb.clone(),
+            dir.clone(),
+            turns.clone(),
+            Arc::new(move || if *o.lock().unwrap() { RouterConfig { urgent_markers: vec![], ..Default::default() } } else { RouterConfig::default() }),
+        );
+        r.send(&MailSendRequest { from: "pm".into(), to: "w1".into(), subject: "HOLD: stop building".into(), body: "wait for review".into(), ..Default::default() }, false);
+        assert_eq!(turns.0.lock().unwrap().iter().filter(|(s, _)| s == "urgent w1").count(), 1, "{:?}", turns.0.lock().unwrap());
+        assert_eq!(mb.pending_count("w1"), 0);
+        r.send(&MailSendRequest { from: "pm".into(), to: "w1".into(), subject: "fyi".into(), body: "hold on to that idea".into(), ..Default::default() }, false);
+        r.send(&MailSendRequest { from: "w2".into(), to: "w1".into(), body: "STOP touching my file".into(), ..Default::default() }, false);
+        assert_eq!(mb.pending_count("w1"), 2, "plain mail and a worker's STOP wait for the turn end");
+        *off.lock().unwrap() = true;
+        r.send(&MailSendRequest { from: "pm".into(), to: "w1".into(), body: "STOP now".into(), ..Default::default() }, false);
+        assert_eq!(mb.pending_count("w1"), 3, "markers off: no urgent delivery");
+        assert!(starts_urgent("[HOLD] x", &["[HOLD]".to_string()]) && starts_urgent("STOP!", &["STOP".to_string()]) && !starts_urgent("Stop by later", &["STOP".to_string()]));
     }
 
     fn s(id: &str, p: &str, role: &str, busy: bool) -> SessionInfo {

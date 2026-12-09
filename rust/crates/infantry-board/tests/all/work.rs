@@ -194,12 +194,12 @@ fn the_starter_is_mailed_on_done_on_a_clean_end_and_on_an_end_without_a_report()
     // 2. a clean end after a done comment (the done protocol closes it)
     let author = CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some("s2".into()), agent_id: None };
     block_on(o.comment_add(CommentAdd { ticket_id: ids[1].clone(), body: "commit def: finished".into(), kind: Some("done".into()), state: None, author, wake_kind: None, wake_key: None })).unwrap();
-    block_on(o.on_done(DoneReport { ticket_id: ids[1].clone(), session_id: "s2".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0 })).unwrap();
+    block_on(o.on_done(DoneReport { ticket_id: ids[1].clone(), session_id: "s2".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0, awaiting_answer: None })).unwrap();
     assert_eq!(block_on(o.get(ids[1].clone())).unwrap().status, "done");
     assert!(notes(&f).iter().any(|n| n.contains(&ids[1]) && n.contains("commit def")), "{:?}", notes(&f));
     // 3. a clean end with no done comment
     let before = notes(&f).len();
-    block_on(o.on_done(DoneReport { ticket_id: ids[2].clone(), session_id: "s3".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0 })).unwrap();
+    block_on(o.on_done(DoneReport { ticket_id: ids[2].clone(), session_id: "s3".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0, awaiting_answer: None })).unwrap();
     assert!(notes(&f)[before..].iter().any(|n| n.contains(&ids[2]) && n.contains("without a done comment")), "{:?}", notes(&f));
     // 4. the setting off: no mail
     f.board.db().write(|c| c.execute("INSERT INTO settings(key, value, updated_at) VALUES ('board.autoReport', 'false', 1)", [])).unwrap();
@@ -225,7 +225,7 @@ fn max_in_progress_holds_and_a_failed_run_keeps_its_slot() {
         assert_eq!(b.ticket.start.as_ref().map(|s| s.reason.as_str()), Some(reason::QUEUED), "{:?}", b.ticket.start);
     }
     // The worker's run fails (no done comment): the ticket stays in_progress and nothing else starts.
-    block_on(o.on_done(DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "FAILED".into(), detail: None, background_running: 0 })).unwrap();
+    block_on(o.on_done(DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "FAILED".into(), detail: None, background_running: 0, awaiting_answer: None })).unwrap();
     assert_eq!(block_on(o.get(ids[0].clone())).unwrap().status, "in_progress");
     for id in &ids[1..] {
         assert_eq!(block_on(o.get(id.clone())).unwrap().status, "todo", "a failed run must not free its slot");
@@ -354,7 +354,7 @@ fn restart(id: &str, fresh: bool) -> TicketRestart {
 fn kill(launcher: &FakeLauncher, o: &infantry_board::LocalOrchestrator, ticket: &str, session: &str, detail: &str) {
     use infantry_orchestrator_api::DoneReport;
     launcher.live.lock().unwrap().insert(session.to_string(), WorkerState::Ended);
-    block_on(o.on_done(DoneReport { ticket_id: ticket.into(), session_id: session.into(), outcome: "FAILED".into(), detail: Some(detail.into()), background_running: 0 })).unwrap();
+    block_on(o.on_done(DoneReport { ticket_id: ticket.into(), session_id: session.into(), outcome: "FAILED".into(), detail: Some(detail.into()), background_running: 0, awaiting_answer: None })).unwrap();
 }
 
 fn ticket_notes(o: &infantry_board::LocalOrchestrator, id: &str) -> Vec<String> {
@@ -384,11 +384,11 @@ fn a_worker_that_dies_at_rest_is_told_to_the_lead_and_can_be_restarted() {
     let ids = tickets(&f, 1);
     start_by(&o, &ids[0], "lead-1");
     // The worker finished a turn (clean end, no done report), then its process is killed while it waits.
-    block_on(o.on_done(DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0 })).unwrap();
+    block_on(o.on_done(DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0, awaiting_answer: None })).unwrap();
     let clean = f.env.failed.lock().unwrap().clone();
     assert!(clean[0].contains("SUCCEEDED"), "{clean:?}");
     l.live.lock().unwrap().insert("s1".into(), WorkerState::Ended);
-    let died = DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "FAILED".into(), detail: Some("the worker's process died while it was idle (exit code -1)".into()), background_running: 0 };
+    let died = DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "FAILED".into(), detail: Some("the worker's process died while it was idle (exit code -1)".into()), background_running: 0, awaiting_answer: None };
     d.on_worker_died(&died).unwrap();
     let failed = f.env.failed.lock().unwrap().clone();
     assert_eq!(failed.len(), 2, "{failed:?}");
@@ -410,7 +410,7 @@ fn a_worker_that_ended_clean_and_dies_in_a_later_turn_is_told_once() {
     let ids = tickets(&f, 1);
     start_by(&o, &ids[0], "lead-1");
     let end = |outcome: &str, detail: Option<&str>| {
-        block_on(o.on_done(DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: outcome.into(), detail: detail.map(String::from), background_running: 0 })).unwrap()
+        block_on(o.on_done(DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: outcome.into(), detail: detail.map(String::from), background_running: 0, awaiting_answer: None })).unwrap()
     };
     end("SUCCEEDED", None);
     assert_eq!(f.env.failed.lock().unwrap().len(), 1);
@@ -435,7 +435,7 @@ fn a_clean_end_without_a_done_report_does_not_say_the_worker_is_down() {
     let (f, _l, o) = restart_setup("restart-clean", StaticEnv { lead_mail: true, ..kotlin_daemon_env() });
     let ids = tickets(&f, 1);
     start_by(&o, &ids[0], "lead-1");
-    block_on(o.on_done(DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0 })).unwrap();
+    block_on(o.on_done(DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0, awaiting_answer: None })).unwrap();
     let notes = ticket_notes(&o, &ids[0]);
     assert!(notes.iter().any(|b| b.contains("without a done comment") && b.contains("Message it to finish")), "{notes:?}");
     assert!(!notes.iter().any(|b| b.contains("ticket_restart")), "a live idle worker cannot be restarted, so the comment must not offer it: {notes:?}");
@@ -471,7 +471,7 @@ fn restart_resumes_the_dead_session_in_place() {
     use infantry_orchestrator_api::DoneReport;
     let author = CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some("s1".into()), agent_id: None };
     block_on(o.comment_add(CommentAdd { ticket_id: ids[0].clone(), body: "commit abc: finished".into(), kind: Some("done".into()), state: None, author, wake_kind: None, wake_key: None })).unwrap();
-    block_on(o.on_done(DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0 })).unwrap();
+    block_on(o.on_done(DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0, awaiting_answer: None })).unwrap();
     assert_eq!(block_on(o.get(ids[0].clone())).unwrap().status, "done", "the resumed run was open again, so its end was handled");
 }
 
@@ -607,7 +607,7 @@ fn a_clean_end_while_background_tasks_run_is_no_failure_until_they_end() {
     let (f, _l, o) = restart_setup("restart-bg", StaticEnv { lead_mail: true, ..kotlin_daemon_env() });
     let ids = tickets(&f, 1);
     start_by(&o, &ids[0], "lead-1");
-    let report = |n| DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: n };
+    let report = |n| DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: n, awaiting_answer: None };
     block_on(o.on_done(report(2))).unwrap();
     assert!(!ticket_notes(&o, &ids[0]).iter().any(|b| b.contains("without a done comment")), "a worker with background tasks is still working");
     block_on(o.on_done(report(0))).unwrap();
@@ -658,7 +658,7 @@ fn a_completing_done_comment_moves_once_and_later_dones_are_notes() {
     d.move_lane(TicketMove { id: ids[0].clone(), status: Some(status::DONE.into()), position: None, wont_fix: None }, None).unwrap();
     assert_eq!(completions(&mut rx), (0, 0), "later done comments and moves send nothing");
     // 4. the worker's clean end after complete:true is no "ended without a done comment" failure.
-    block_on(o.on_done(DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0 })).unwrap();
+    block_on(o.on_done(DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0, awaiting_answer: None })).unwrap();
     assert!(!ticket_notes(&o, &ids[0]).iter().any(|b| b.contains("without a done comment")), "{:?}", ticket_notes(&o, &ids[0]));
     assert!(!notes(&f).iter().any(|n| n.contains("without a done comment")), "{:?}", notes(&f));
 }
@@ -1012,4 +1012,80 @@ mod one_path {
         tool(&d, "infantry_ticket_comment", json!({"ticketId": ids[2], "body": "commit def", "kind": "done", "complete": true}), &w).unwrap();
         assert_eq!(block_on(o.get(ids[2].clone())).unwrap().status, "done");
     }
+}
+
+// ---- INF-ASK-WAIT-1: a worker that asks waits; it is not a failure, and the answer reaches it ----
+
+fn ask_setup(tag: &str) -> (Fixture, infantry_board::LocalOrchestrator) {
+    let (f, _l, o) = restart_setup(tag, StaticEnv { lead_mail: true, live: vec![("w".into(), "s1".into())], ..kotlin_daemon_env() });
+    (f, o)
+}
+
+fn comment_by(o: &infantry_board::LocalOrchestrator, id: &str, session: Option<&str>, kind: &str, body: &str) {
+    use infantry_orchestrator_api::dto::{CommentAdd, CommentAuthor};
+    let author = match session {
+        Some(s) => CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some(s.into()), agent_id: None },
+        None => CommentAuthor { kind: CommentAuthor::OWNER.into(), session_id: None, agent_id: None },
+    };
+    block_on(o.comment_add(CommentAdd { ticket_id: id.into(), body: body.into(), kind: Some(kind.into()), state: None, author, wake_kind: None, wake_key: None })).unwrap();
+}
+
+fn clean_end(o: &infantry_board::LocalOrchestrator, id: &str, awaiting: Option<&str>) {
+    use infantry_orchestrator_api::DoneReport;
+    block_on(o.on_done(DoneReport { ticket_id: id.into(), session_id: "s1".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0, awaiting_answer: awaiting.map(String::from) })).unwrap();
+}
+
+#[test]
+fn a_worker_whose_open_question_is_the_latest_word_waits_instead_of_failing() {
+    use infantry_orchestrator_api::hooks;
+    let (f, o) = ask_setup("ask-wait-issue");
+    let ids = tickets(&f, 1);
+    start_by(&o, &ids[0], "lead-1");
+    let mut rx = f.bus.subscribe_events();
+    comment_by(&o, &ids[0], Some("s1"), "issue", "Which database: sqlite or postgres?");
+    clean_end(&o, &ids[0], None);
+    clean_end(&o, &ids[0], None);
+    assert!(!ticket_notes(&o, &ids[0]).iter().any(|b| b.contains("[AUTOMATIC FAILURE]")), "{:?}", ticket_notes(&o, &ids[0]));
+    assert!(f.env.failed.lock().unwrap().is_empty(), "no failure mail");
+    let t = block_on(o.get(ids[0].clone())).unwrap();
+    assert_eq!(t.status, "in_progress");
+    assert!(t.last_run.as_ref().is_none_or(|r| r.ended_at.is_none()), "the run is not ended: the seat is kept {:?}", t.last_run);
+    let mut waiting = 0;
+    while let Ok(e) = rx.try_recv() {
+        if e.name == hooks::RUN_WAITING {
+            waiting += 1;
+            assert!(e.payload["reason"].as_str().unwrap().starts_with("open question "), "{e:?}");
+        }
+    }
+    assert_eq!(waiting, 1, "one waiting event per wait, however many turn ends");
+    // The owner sees the worker's question as a notice.
+    assert!(notes(&f).iter().any(|n| n.starts_with("owner Question from ") && n.contains("Which database")), "{:?}", notes(&f));
+    // Answered (a comment by someone else is the latest word), the worker ends again with no done: now it is a failure.
+    comment_by(&o, &ids[0], None, "note", "Use sqlite.");
+    clean_end(&o, &ids[0], None);
+    assert!(ticket_notes(&o, &ids[0]).iter().any(|b| b.contains("without a done comment")), "{:?}", ticket_notes(&o, &ids[0]));
+}
+
+#[test]
+fn a_worker_the_host_says_is_waiting_is_no_failure() {
+    let (f, o) = ask_setup("ask-wait-host");
+    let ids = tickets(&f, 1);
+    start_by(&o, &ids[0], "lead-1");
+    clean_end(&o, &ids[0], Some("open question q1"));
+    assert!(!ticket_notes(&o, &ids[0]).iter().any(|b| b.contains("[AUTOMATIC FAILURE]")));
+    clean_end(&o, &ids[0], None);
+    assert!(ticket_notes(&o, &ids[0]).iter().any(|b| b.contains("without a done comment")), "with nothing to wait for, the old rule holds");
+}
+
+#[test]
+fn the_worker_is_on_its_ticket_notify_list_so_an_answer_comment_wakes_it() {
+    let (f, o) = ask_setup("ask-wait-notify");
+    let ids = tickets(&f, 1);
+    start_by(&o, &ids[0], "lead-1");
+    comment_by(&o, &ids[0], None, "note", "Use sqlite.");
+    assert!(notes(&f).iter().any(|n| n.starts_with("s1 ") && n.contains("Use sqlite")), "{:?}", notes(&f));
+    // Its own comment does not wake it.
+    let before = notes(&f).iter().filter(|n| n.starts_with("s1 ")).count();
+    comment_by(&o, &ids[0], Some("s1"), "note", "ok, using sqlite");
+    assert_eq!(notes(&f).iter().filter(|n| n.starts_with("s1 ")).count(), before);
 }

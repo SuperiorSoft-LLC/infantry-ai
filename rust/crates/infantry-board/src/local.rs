@@ -49,7 +49,10 @@ pub fn emit_commented(bus: &EventBus, c: &Comment) {
     let preview: String = c.body.lines().next().unwrap_or("").chars().take(200).collect();
     bus.emit(
         "ticket.commented",
-        serde_json::json!({ "ticketId": c.ticket_id, "commentId": c.id, "author": c.author.label(), "bodyPreview": preview }),
+        serde_json::json!({
+            "ticketId": c.ticket_id, "commentId": c.id, "author": c.author.label(), "bodyPreview": preview,
+            "commentKind": c.kind, "commentState": c.state, "authorKind": c.author.kind, "authorSession": c.author.session_id,
+        }),
     );
 }
 

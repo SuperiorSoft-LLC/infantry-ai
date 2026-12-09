@@ -29,6 +29,7 @@ pub mod timeline;
 pub mod plugins;
 pub mod ui_bundles;
 mod needs_input;
+pub mod activity;
 mod notify_kinds;
 mod prompter;
 mod config;
@@ -45,7 +46,7 @@ use infantry_core::db::Db;
 use infantry_core::frames::{Envelope, FrameCtx, FrameUnit, Refusal, Registry};
 use infantry_core::bus::EventBus;
 use infantry_mail::mail::mailbox::Mailbox;
-use infantry_mail::mail::router::{IncomingVerdict, MailRouter, RouterConfig};
+use infantry_mail::mail::router::{IncomingVerdict, MailRouter};
 use infantry_mail::mail::store::JsonMailStore;
 use infantry_mail::notify::approvals::ApprovalRules;
 use infantry_mail::notify::attention::AttentionStore;
@@ -322,7 +323,12 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     };
     let dir = Arc::new(adapters::Directory { daemon: daemon.clone(), projects: projects.clone(), ticket_starter: ticket_starter.clone() });
     let turns = Arc::new(adapters::Turns { daemon: daemon.clone(), handle: handle.clone() });
-    let mail = Arc::new(MailRouter::new(mailbox, dir, turns, Arc::new(RouterConfig::default)));
+    // INF-ASK-WAIT-1: the urgent-mail settings (`mail.urgentMarkers`, `mail.urgentFromRoles`, app scope) are read on use.
+    let router_config = {
+        let s = settings::SettingsUnit { db: db.clone() };
+        move || adapters::router_config(&s)
+    };
+    let mail = Arc::new(MailRouter::new(mailbox, dir, turns, Arc::new(router_config)));
     MailUnit::attach_bus(&mail, bus.clone());
 
     let attention = Arc::new(AttentionStore::new(db.clone(), clock()).map_err(|e| format!("attention: {e}"))?);
@@ -413,11 +419,24 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     }
     // Each question change is a `question` frame. ASK-GLOBAL-1: an open question is also an owner notice on the bus
     // (toast + OS notification, sticky until resolved), and its resolution dismisses that notice on every client.
+    // INF-ASK-WAIT-1: the owner's activity feed (starts, questions, answers, waits, done, failures), live.
+    let activity = {
+        let (b, s) = (board.clone(), settings::SettingsUnit { db: db.clone() });
+        let feed = activity::ActivityFeed::new(
+            bus.clone(),
+            Arc::new(move |t: &str| b.get(t).ok().map(|t| t.title)),
+            Arc::new(move || s.app(activity::KEEP_KEY).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|x| x.trim().parse().ok()))).map(|n| n as usize).unwrap_or(activity::KEEP)),
+            clock(),
+        );
+        feed.follow(&handle);
+        feed
+    };
     {
-        let (b, h, d) = (bus.clone(), hub.clone(), daemon.clone());
+        let (b, h, d, a) = (bus.clone(), hub.clone(), daemon.clone(), activity.clone());
         questions.set_sink(move |q| {
             b.publish(Envelope::new(infantry_protocol::frames::QUESTION, serde_json::to_string(q).unwrap_or_default()));
             let ticket = d.record(&q.session_id).and_then(|r| r.ticket_id);
+            a.on_question(q, ticket.as_deref());
             match infantry_mail::notify::questions::question_notice(q, ticket.as_deref()) {
                 Some(n) => {
                     h.post(n, infantry_mail::notify::questions::NOTICE_SOURCE);
@@ -1005,6 +1024,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         board_side(Arc::new(crate::pods::PodsUnit { pods: pods.clone() })),
         Arc::new(crate::account::AccountUnit { account: account.clone() }),
         Arc::new(timeline_unit),
+        Arc::new(activity::ActivityUnit { feed: activity.clone() }),
         Arc::new(scripts_unit),
     ];
     units.extend(knowledge.units().into_iter().map(board_side));
@@ -1047,7 +1067,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         daemon: daemon.clone(),
         plugins_dir: plugins_dir(),
         registry: agent_registry.clone(),
-        questions,
+        questions: questions.clone(),
         state_dir: state_dir.to_path_buf(),
         projects: projects.store.clone(),
         bundles: bundles.clone(),
@@ -1091,7 +1111,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     }
 
     // ---- session life -> usage, mail wakes, the done protocol ----------------------------------------------
-    daemon.observe(Arc::new(adapters::WorkObserver { dispatcher, usage: usage.clone(), mail: mail.clone(), handle: handle.clone() }));
+    daemon.observe(Arc::new(adapters::WorkObserver { dispatcher, usage: usage.clone(), mail: mail.clone(), handle: handle.clone(), questions: questions.clone() }));
     daemon.observe(Arc::new(adapters::RunEvents::new(bus.clone())));
     // PARITY-AUDIT-1 #2: `mail.sent` for every mail sent.
     {

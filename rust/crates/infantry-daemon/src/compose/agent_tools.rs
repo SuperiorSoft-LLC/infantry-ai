@@ -82,6 +82,30 @@ pub fn agent_catalog() -> Vec<ToolInfo> {
     infos(DESCRIPTORS)
 }
 
+/// INF-ASK-WAIT-1: `limits.questions.waitSec` (scopes app, project, role): how long `infantry_ask wait=true` holds the
+/// asking worker in its tool call before it is told to end its turn and wait for the answer mail.
+pub const QUESTION_WAIT_KEY: &str = "limits.questions.waitSec";
+/// `limits.questions.waitSec` default (30 minutes).
+pub const QUESTION_WAIT_SEC: u64 = 1800;
+/// The wake kind (and the key is the question id) of the ONE line the PM gets for a worker's question.
+const QUESTION_WAKE_KIND: &str = "session.needs_input";
+/// The caller's budget for `infantry_ask` is the wait plus this (seconds), so the daemon's answer always comes first.
+pub const QUESTION_WAIT_SLACK_SEC: u64 = 60;
+
+/// The ONE line the PM is woken with for a worker's waiting question.
+pub fn question_wake_line(q: &infantry_protocol::prompts::OwnerQuestion, ticket: Option<&str>) -> String {
+    let opts = q.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(" | ");
+    format!(
+        "[QUESTION] session {}{} waits for an answer (the owner sees it too; the first answer wins).\n{}\nOptions: {opts} (recommended: {}, because {})\nAnswer with the infantry_prompt_answer tool (questionId {id}, answers [\"<option>\"] or otherText) or: infantry prompt answer --question {id} --answer \"<option>\" [--text \"<own words>\"].",
+        q.session_id.chars().take(8).collect::<String>(),
+        ticket.map(|t| format!(" (ticket {t})")).unwrap_or_default(),
+        q.question,
+        q.recommended,
+        q.reason,
+        id = q.id
+    )
+}
+
 /// PARITY-AUDIT-1 #10: the longest name `infantry_event_emit` takes.
 pub const EVENT_NAME_MAX: usize = 64;
 /// Event families the daemon itself emits: an agent or script may not fake them (the owner may).
@@ -241,6 +265,54 @@ impl AgentTools {
             e["contributor"].as_str().unwrap_or(""),
             e["source"].as_str().unwrap_or("")
         )
+    }
+
+    /// INF-ASK-WAIT-1: `infantry_ask wait=true`. The owner already got the question (its notice, inApp + OS, and the
+    /// decision mail); the project's PM gets ONE wake with the way to answer. The worker stays in this tool call, shown
+    /// as waiting for input, until the first answer (owner, PM, the auto-pick, a cancel) or `limits.questions.waitSec`;
+    /// past that it is told to end its turn: it counts as waiting (no failure) and the answer mail resumes it.
+    fn ask_and_wait(&self, session: &str, q: &infantry_protocol::prompts::OwnerQuestion) -> String {
+        use infantry_mail::notify::questions::thread_of;
+        let rec = self.daemon.record(session);
+        let ticket = rec.as_ref().and_then(|r| r.ticket_id.clone());
+        if let Some(pm) = super::adapters::question_answerer(&self.daemon, &self.settings, session) {
+            let role = self.daemon.record(&pm).and_then(|r| r.role);
+            if matches!(super::adapters::decide_wake(&self.settings, &self.wake_gate, role.as_deref(), &pm, QUESTION_WAKE_KIND, &q.id), infantry_mail::notify::wake::Wake::Now) {
+                let _ = self.daemon.deliver(&pm, &question_wake_line(q, ticket.as_deref()));
+            }
+        }
+        let d = json!({"session": session, "project": rec.as_ref().and_then(|r| r.project_id.clone()), "role": rec.as_ref().and_then(|r| r.role.clone())});
+        let secs = self.settings.resolve(QUESTION_WAIT_KEY, &d).get("value").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|x| x.trim().parse().ok()))).unwrap_or(QUESTION_WAIT_SEC);
+        self.daemon.set_answer_hold(session, true);
+        let got = self.daemon.health.hangs.inflight.parked(|| self.questions.wait_resolved(&q.id, std::time::Duration::from_secs(secs)));
+        self.daemon.set_answer_hold(session, false);
+        match got {
+            Some(r) if r.state == infantry_protocol::prompts::question_states::CANCELLED => json!({
+                "questionId": r.id, "answered": false, "state": r.state,
+                "note": format!("The question was cancelled: no answer is coming. Decide yourself (your recommendation was '{}') and carry on.", r.recommended),
+            })
+            .to_string(),
+            Some(r) => json!({
+                "questionId": r.id, "answered": true, "state": r.state, "answer": r.answer, "otherText": r.other_text,
+                "resolvedBy": infantry_mail::notify::questions::answerer(&r),
+                "note": if r.answer.is_none() { "otherText is the answerer's OWN text, not one of your options. Carry on with it." } else { "Carry on with this answer." },
+            })
+            .to_string(),
+            None => json!({
+                "questionId": q.id, "answered": false, "state": "open", "thread": thread_of(&q.id),
+                "note": "No answer yet. End your turn now: you count as waiting for an answer (no failure), and the answer arrives as mail in this thread and resumes you.",
+            })
+            .to_string(),
+        }
+    }
+
+    /// The budget a caller should wait for tool `name`, when it is longer than the default: `infantry_ask` may hold its
+    /// caller for `limits.questions.waitSec` (app value) plus a minute.
+    pub fn timeout_ms(&self, name: &str) -> Option<u64> {
+        (name == "infantry_ask").then(|| {
+            let secs = self.settings.app(QUESTION_WAIT_KEY).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|x| x.trim().parse().ok()))).unwrap_or(QUESTION_WAIT_SEC);
+            secs.saturating_add(QUESTION_WAIT_SLACK_SEC).saturating_mul(1000)
+        })
     }
 
     fn caller_project(&self, inv: &ToolInvoker) -> Option<String> {
@@ -645,11 +717,27 @@ impl AgentTools {
                 }
                 let mine = self.caller_project(inv);
                 let open: Vec<_> = self.prompts.snapshot().into_iter().filter(|r| mine.is_none() || self.daemon.record(&r.session_id).and_then(|x| x.project_id) == mine).collect();
+                // INF-ASK-WAIT-1: a worker's `infantry_ask` question (the owner sees it too; the first answer wins).
+                if let Some(qid) = s(a, "questionId") {
+                    let q = self.questions.get(&qid).filter(|q| mine.is_none() || q.project_id == mine).ok_or_else(|| format!("no question '{qid}' in your project (infantry_prompt_answer with no ids lists the open ones)"))?;
+                    let label = a.get("answers").and_then(Value::as_array).and_then(|v| v.iter().find_map(|x| x.as_str().map(str::to_string))).or_else(|| s(a, "answer"));
+                    let req = infantry_protocol::prompts::QuestionAnswer { question_id: q.id.clone(), answer: label, other_text: s(a, "otherText") };
+                    let who = if inv.owner { infantry_mail::notify::questions::OWNER.to_string() } else { format!("{}:{}", infantry_mail::notify::questions::PM_PREFIX, inv.session_id.clone().unwrap_or_default().chars().take(8).collect::<String>()) };
+                    let done = self.questions.answer_as(&req, &who)?;
+                    return Ok(format!("{}: answered ({}); the asker and the owner see it", done.id, done.answer.or(done.other_text).unwrap_or_default()));
+                }
+                let questions: Vec<String> = self
+                    .questions
+                    .list()
+                    .into_iter()
+                    .filter(|q| q.state == infantry_protocol::prompts::question_states::OPEN && (mine.is_none() || q.project_id == mine))
+                    .map(|q| format!("question {} session {} [{}] {} (options: {})", q.id, q.session_id.chars().take(8).collect::<String>(), q.role.clone().unwrap_or_default(), q.question.replace('\n', " ").chars().take(160).collect::<String>(), q.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(" | ")))
+                    .collect();
                 let Some(id) = s(a, "promptId") else {
-                    if open.is_empty() {
+                    if open.is_empty() && questions.is_empty() {
                         return Ok("no open prompts".into());
                     }
-                    return Ok(open.iter().map(|r| format!("{} session {} [{}{}] {}", r.prompt_id, r.session_id.chars().take(8).collect::<String>(), r.kind, r.route.as_deref().map(|x| format!(", route {x}")).unwrap_or_default(), r.question.clone().or_else(|| r.tool.clone()).unwrap_or_default().replace('\n', " ").chars().take(160).collect::<String>())).collect::<Vec<_>>().join("\n"));
+                    return Ok(questions.into_iter().chain(open.iter().map(|r| format!("{} session {} [{}{}] {}", r.prompt_id, r.session_id.chars().take(8).collect::<String>(), r.kind, r.route.as_deref().map(|x| format!(", route {x}")).unwrap_or_default(), r.question.clone().or_else(|| r.tool.clone()).unwrap_or_default().replace('\n', " ").chars().take(160).collect::<String>()))).collect::<Vec<_>>().join("\n"));
                 };
                 if !open.iter().any(|r| r.prompt_id == id) {
                     return Err(format!("no open prompt '{id}' in your project (infantry_prompt_answer with no promptId lists them)"));
@@ -699,6 +787,9 @@ impl AgentTools {
                     default_after_min: n(a, "defaultAfterMin").map(|m| m.clamp(i32::MIN as i64, i32::MAX as i64) as i32),
                 };
                 let q = self.questions.ask(&(self.asker_of)(&session), &req)?;
+                if flag(a, "wait") {
+                    return Ok(self.ask_and_wait(&session, &q));
+                }
                 Ok(json!({ "questionId": q.id, "thread": infantry_mail::notify::questions::thread_of(&q.id), "note": infantry_protocol::prompts::QuestionAsked::NON_BLOCKING_NOTE }).to_string())
             })(),
             "infantry_attention_raise" => (|| {
@@ -1117,6 +1208,52 @@ mod wake_route_tests {
         assert!(one.is_error && one.text.contains("at least two options"), "{}", one.text);
         let owner = c.tools.invoke("infantry_ask", json!({"question": "?", "options": ["a", "b"], "recommended": "a", "reason": "r"}).as_object().unwrap(), &ToolInvoker::automation(None, "script:t"));
         assert!(owner.is_error, "only an agent session asks: {}", owner.text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// INF-ASK-WAIT-1: `infantry_ask wait=true` holds the worker until the first answer (here the PM's, through
+    /// `infantry_prompt_answer questionId`), which is the tool's result; a wait that runs out tells it to end its turn.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ask_and_wait_returns_the_first_answer_or_says_to_wait_for_the_mail() {
+        let (dir, daemon, c, pm) = setup();
+        let worker = daemon.launch(NewOpts::default()).unwrap();
+        crate::compose::settings::SettingsUnit { db: c.db.clone() }.set(QUESTION_WAIT_KEY, Some(&json!(20)), &json!({})).unwrap();
+        let c2 = c.clone();
+        let w = worker.clone();
+        let asked = std::thread::spawn(move || {
+            let inv = ToolInvoker::agent(&w, "backend", None, "agent");
+            let a = json!({"question": "Which db?", "options": ["sqlite", "pg"], "recommended": "sqlite", "reason": "small", "wait": true});
+            c2.tools.invoke("infantry_ask", a.as_object().unwrap(), &inv)
+        });
+        let pm_inv = ToolInvoker::agent(&pm, "pm", None, "agent");
+        let answer = |a: Value| c.tools.invoke("infantry_prompt_answer", a.as_object().unwrap(), &pm_inv);
+        let mut qid = None;
+        for _ in 0..100 {
+            let list = answer(json!({})).text;
+            if let Some(l) = list.lines().find(|l| l.starts_with("question ")) {
+                qid = l.split_whitespace().nth(1).map(str::to_string);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let qid = qid.expect("the open question is listed for the PM");
+        let r = answer(json!({"questionId": qid, "answers": ["pg"]}));
+        assert!(!r.is_error, "{}", r.text);
+        let again = answer(json!({"questionId": qid, "answers": ["sqlite"]}));
+        assert!(again.is_error && again.text.contains("already"), "the first answer wins: {}", again.text);
+        let got = asked.join().unwrap();
+        assert!(!got.is_error, "{}", got.text);
+        let v: Value = serde_json::from_str(&got.text).unwrap();
+        assert_eq!((v["answered"].as_bool(), v["answer"].as_str(), v["resolvedBy"].as_str()), (Some(true), Some("pg"), Some("PM")), "{v}");
+        // A wait that runs out: the question stays open and the worker is told to end its turn.
+        crate::compose::settings::SettingsUnit { db: c.db.clone() }.set(QUESTION_WAIT_KEY, Some(&json!(1)), &json!({})).unwrap();
+        let inv = ToolInvoker::agent(&worker, "backend", None, "agent");
+        let out = c.tools.invoke("infantry_ask", json!({"question": "Ship?", "options": ["yes", "no"], "recommended": "yes", "reason": "green", "wait": true}).as_object().unwrap(), &inv);
+        let v: Value = serde_json::from_str(&out.text).unwrap();
+        assert_eq!(v["answered"], json!(false), "{v}");
+        assert!(v["note"].as_str().unwrap().contains("End your turn"), "{v}");
+        let d = c.tools.descriptors().into_iter().find(|d| d["name"] == "infantry_ask").unwrap();
+        assert_eq!(d["timeoutMs"], json!((1 + QUESTION_WAIT_SLACK_SEC) * 1000), "the caller's budget follows the wait");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

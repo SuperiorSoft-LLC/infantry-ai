@@ -45,6 +45,24 @@ export interface NotificationAction {
   label: string;
 }
 
+/** INF-ASK-WAIT-1: one entry of the daemon's activity feed (`activity_list` -> `activity_items`, the `activity_item` push). */
+export interface ActivityItem {
+  id: string;
+  at: number;
+  /** started | question | answer | waiting | done | failed | restarted | unassigned | comment */
+  kind: string;
+  title: string;
+  detail?: string;
+  ticketId?: string | null;
+  sessionId?: string | null;
+  projectId?: string | null;
+  /** Who answered or wrote it (owner, PM, auto-pick, a role), when known. */
+  by?: string | null;
+}
+
+/** How many activity items the panel keeps (newest first). */
+export const ACTIVITY_KEPT = 200;
+
 export interface BusNotification {
   id: string;
   title: string;
@@ -64,6 +82,8 @@ export interface AttentionState {
   items: Record<string, AttentionItem>;
   questions: Record<string, OwnerQuestion>;
   notifications: BusNotification[];
+  /** INF-ASK-WAIT-1: the activity feed, newest first. */
+  activity: ActivityItem[];
   loaded: boolean;
   refusal: string | null;
 }
@@ -193,6 +213,16 @@ export function createAttentionStore(link: AttentionLink): AttentionStore {
           if (Array.isArray(list)) set({ notifications: [...appNotes(get().notifications), ...list.slice(-NOTIFICATIONS_KEPT).reverse()].slice(0, NOTIFICATIONS_KEPT) });
           return;
         }
+        case "activity_items": {
+          const list = json<ActivityItem[]>(env.data);
+          if (Array.isArray(list)) set({ activity: list.slice(-ACTIVITY_KEPT).reverse() });
+          return;
+        }
+        case "activity_item": {
+          const a = json<ActivityItem>(env.data);
+          if (a?.id) set({ activity: [a, ...get().activity.filter((x) => x.id !== a.id)].slice(0, ACTIVITY_KEPT) });
+          return;
+        }
         case "notification_push": {
           const n = json<BusNotification>(env.data);
           if (n?.id) putNote(n);
@@ -217,6 +247,7 @@ export function createAttentionStore(link: AttentionLink): AttentionStore {
       items: {},
       questions: {},
       notifications: [],
+      activity: [],
       loaded: false,
       refusal: null,
       ensureLoaded: () => {
@@ -224,6 +255,7 @@ export function createAttentionStore(link: AttentionLink): AttentionStore {
         frame("attention_list", "");
         frame("question_list", "");
         frame("notification_list", "");
+        frame("activity_list", "");
       },
       ack: (id) => {
         const i = get().items[id];

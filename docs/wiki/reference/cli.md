@@ -298,7 +298,7 @@ Publishes a built BattalionOS app (a folder with app.json) to a private local re
 ### cmd_ask (`USAGE`)
 
 ```text
-usage: infantry ask --question "<question>" --option "<label>[|<description>]" --option ... --recommend <label> --reason "<why>" [--default-after <min>]
+usage: infantry ask --question "<question>" --option "<label>[|<description>]" --option ... --recommend <label> --reason "<why>" [--default-after <min>] [--wait]
 ```
 
 ### cmd_knowledge (`EVENT_USAGE`)
@@ -367,7 +367,7 @@ usage: infantry project list | create <name> [--description <goal>] [--location 
 ### cmd_prompt (`USAGE`)
 
 ```text
-usage: infantry prompt <sessionId> "<text>" | prompt answer <promptId> (--answer <label>... [--text <t>] | --text <t> | --escalate)
+usage: infantry prompt <sessionId> "<text>" | prompt answer <promptId> (--answer <label>... [--text <t>] | --text <t> | --escalate) | prompt answer --question <questionId> (--answer <label> | --text <t>)
 ```
 
 ### cmd_runner (`USAGE`)
@@ -563,6 +563,7 @@ with `-`), `any` (any next word), `multi` / `multi-any` (repeatable), `switch` (
 | `--test` | switch |  |
 | `--reason` | any | --reason expects why the recommended option is recommended |
 | `--default-after` | any | --default-after expects whole minutes |
+| `--wait` | switch |  |
 | `--timeout` | any | --timeout expects whole seconds |
 | `--before` | value | --before expects a ticket id or prefix (see: infantry tickets) |
 | `--path` | multi | --path expects a path or glob, e.g. --path '**/TicketBoard.kt' |

@@ -22,6 +22,8 @@ pub const MODULE_ID: &str = "Infantry_Board";
 pub const SCHEMA_VERSION: i64 = 1;
 /// The notify entry for the human user: a notice in the app, not mail.
 pub const OWNER_ENTRY: &str = "owner";
+/// INF-ASK-WAIT-1: the setting that sends every worker question (an open issue comment by a session) to the owner too.
+pub const OWNER_SEES_WORKER_QUESTIONS: &str = "board.ownerSeesWorkerQuestions";
 pub const OPEN: &str = "open";
 pub const RESOLVED: &str = "resolved";
 pub const KINDS: [&str; 4] = ["done", "issue", "note", "handoff"];
@@ -345,6 +347,12 @@ impl Comments {
         // A wake recipient is handled before an inbox one, so a session that matches both is woken, not parked.
         let mut agents = agents;
         agents.sort_by_key(|e| split_mode(e).1);
+        // INF-ASK-WAIT-1: the owner sees every worker question (an open issue by a session) even when the PM answers it
+        // (setting `board.ownerSeesWorkerQuestions`, default on); an `owner` entry already on the list is that notice.
+        let listed_owner = agents.iter().any(|e| split_mode(e).0 == OWNER_ENTRY);
+        if !listed_owner && kind == "issue" && state == OPEN && author.kind == CommentAuthor::SESSION && self.owner_sees_worker_questions() {
+            let _ = self.env.notify_owner(&format!("Question from {} ({short})", author.label()), &format!("{title}: {preview}"), ticket_id, project_id);
+        }
         for full in agents {
             let (entry, inbox) = split_mode(&full);
             let entry = entry.to_string();
@@ -387,6 +395,12 @@ impl Comments {
             }
         }
         Ok(missed)
+    }
+
+    /// `board.ownerSeesWorkerQuestions` (default on; false/off/0 turns it off).
+    fn owner_sees_worker_questions(&self) -> bool {
+        let raw = self.db.read(|c| store::setting(c, OWNER_SEES_WORKER_QUESTIONS)).ok().flatten().unwrap_or_default();
+        !matches!(raw.trim().trim_matches('"').to_ascii_lowercase().as_str(), "false" | "off" | "0")
     }
 
     /// A comment by full id, unique prefix, or unique suffix (the short id listings print; `%` and `_` ignored).

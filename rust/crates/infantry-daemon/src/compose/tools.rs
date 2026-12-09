@@ -116,6 +116,8 @@ impl Tools {
                 });
                 // A plugin tool that declares its own budget tells the caller how long to wait for it.
                 let own = self.plugins().and_then(|h| h.tools().into_iter().find(|e| e.decl.name == t.name).filter(|e| e.decl.timeout_ms.is_some()).and_then(|e| h.get(&e.module_id).map(|p| p.tool_timeout_ms(&t.name))));
+                // INF-ASK-WAIT-1: a daemon tool that waits for a person tells the caller its own (longer) budget too.
+                let own = own.or_else(|| self.agents.get().and_then(|a| a.timeout_ms(&t.name)));
                 if let Some(ms) = own {
                     d["timeoutMs"] = json!(ms);
                 }

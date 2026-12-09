@@ -689,8 +689,13 @@ impl Dispatcher {
         };
         self.flight().running.insert(launched.session_id.clone(), seat.clone());
         // The starter hears every comment without anyone remembering (a session id, so it is skipped when it authors).
-        if let (Some(st), Ok(store)) = (starter_session.as_deref(), self.board.comment_store()) {
-            let _ = store.edit_notify(id, p, None, &[st.to_string()], &[]);
+        // INF-ASK-WAIT-1: so does the worker, so an answer written as a ticket comment (by the PM or the owner) wakes it
+        // (its own comments skip it).
+        // Each its own edit: one refused target never drops the other.
+        if let Ok(store) = self.board.comment_store() {
+            for who in starter_session.iter().chain(std::iter::once(&launched.session_id)) {
+                let _ = store.edit_notify(id, p, None, std::slice::from_ref(who), &[]);
+            }
         }
         self.hook(
             hooks::TICKET_STARTED,
@@ -1590,6 +1595,16 @@ impl Dispatcher {
         if report.outcome == SUCCEEDED && report.background_running > 0 && row.session_id.as_deref() == Some(report.session_id.as_str()) {
             return Ok(());
         }
+        // INF-ASK-WAIT-1 (the Kotlin FinishNoticeMonitor rule, 0213b8b56): a clean end while the worker waits for an
+        // answer is waiting, not a failure. The run stays open, the seat is kept and the lane does not drain; the
+        // answer resumes the same session.
+        if let Some(reason) = self.waiting_reason(&row, report, &runs) {
+            self.env.mark_waiting(&report.session_id, &format!("answer to {reason} on {}", row.id));
+            if self.flight().told.insert(format!("{}:waiting:{reason}", report.session_id)) {
+                self.hook(hooks::RUN_WAITING, &row.id, row.project_id.as_deref(), json!({ "sessionId": report.session_id, "reason": reason }));
+            }
+            return Ok(());
+        }
         let detail = report.detail.clone().unwrap_or_default();
         let first = self.board.finish_run(&row.id, &report.session_id, &report.outcome, &detail)?;
         let p = row.project_id.as_deref();
@@ -1655,6 +1670,27 @@ impl Dispatcher {
         }
         self.drain(&seat);
         Ok(())
+    }
+
+    /// INF-ASK-WAIT-1: why the ticket's current worker, which ended a turn clean with no done comment, is waiting for an
+    /// answer: the host's reason (waiting flag, open question), or its own open issue comment as the ticket's latest
+    /// word (an answer by anyone else, or a daemon note, does not count as a later word; a newer comment by another
+    /// author means it was answered). None = not waiting.
+    fn waiting_reason(&self, row: &TicketRow, report: &DoneReport, runs: &[store::RunRow]) -> Option<String> {
+        if report.outcome != SUCCEEDED || row.status != status::IN_PROGRESS || row.session_id.as_deref() != Some(report.session_id.as_str()) {
+            return None;
+        }
+        let since = runs.iter().find(|r| r.ticket_id == row.id && r.session_id == report.session_id && r.ended_at.is_none()).map(|r| r.started_at)?;
+        let comments = self.board.comment_store().and_then(|c| c.read(&row.id, "all", None, None)).unwrap_or_default();
+        let mine = |c: &infantry_orchestrator_api::Comment| c.author.session_id.as_deref() == Some(report.session_id.as_str());
+        if comments.iter().any(|c| c.kind == "done" && c.created_at >= since && mine(c)) {
+            return None;
+        }
+        if let Some(r) = report.awaiting_answer.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+            return Some(r.to_string());
+        }
+        let last = comments.iter().rev().find(|c| c.author.kind != CommentAuthor::DAEMON)?;
+        (last.kind == "issue" && last.state == crate::comments::OPEN && mine(last)).then(|| format!("open question {}", last.id.chars().take(8).collect::<String>()))
     }
 
     /// PIPE-RESTART-1: a worker's process died while NO turn was running (killed or crashed at rest), so no turn end

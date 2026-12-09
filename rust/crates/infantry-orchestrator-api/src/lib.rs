@@ -87,6 +87,11 @@ pub struct DoneReport {
     /// Background tasks the agent CLI still runs: a clean end with no done comment is no failure while this is above 0.
     #[serde(default)]
     pub background_running: u32,
+    /// INF-ASK-WAIT-1: why the worker is waiting for an answer, when the host knows one (its waiting flag, an open
+    /// owner question). A clean end with no done comment is no failure while this is set (or while the ticket's latest
+    /// comment is the worker's own open issue).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting_answer: Option<String>,
 }
 
 /// The board, location-transparent. Every method is a plain request/answer over DTOs.

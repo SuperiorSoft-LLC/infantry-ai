@@ -110,6 +110,6 @@ what it does and which `input.args` it takes.
 | `usage-governor.lua` | reads the weekly usage pace and steps worker capacity: normal -> one worker -> cheaper model only; restores when the pace drops |
 | `wake-on-log.lua` | waits (in a process) for a log file to print a pattern, then wakes a session; for a dev UI or daemon that never ends |
 | `worker-cap.lua` | how to change the number of parallel ticket workers; prints the effective cap and why, and with fill=true starts todo tickets up to it |
-| `worker-issue-wake.lua` | wakes the PM at once when a ticket worker stops with an open ISSUE comment, instead of waiting for the idle kick |
+| `worker-issue-wake.lua` | RETIRED (INF-ASK-WAIT-1): does nothing unless force=true; the ticket comment line already wakes the PM and a worker with an open issue now waits instead of stopping |
 | `worker-silent-ping.lua` | asks a ticket worker for status when it is busy (or waiting on a background job) but has written nothing for N minutes |
 | `worker-waiting-nudge.lua` | one plain nudge to a ticket worker that went idle with no report and no "waiting" flag; one "still waiting?" nudge when its flag ran out |

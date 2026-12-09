@@ -178,23 +178,25 @@ Raise an item on the owner's attention list (kind, outcome, detail; optional tic
 
 ### `infantry_prompt_answer`
 
-Answer a question (or tool approval) an agent is BLOCKED on: the answer returns to its blocked tool call. When questions.route sends a session's questions to you (the pm), the wake line names the promptId. promptId + answers (option labels; several only for a multi-select question) and/or otherText; for a tool approval pass decision (allow_once, allow_session, allow_always, deny). escalate=true hands a pm-then-owner question to the owner instead. With no promptId it lists the open prompts. Only the owner or the pm; the CLI does the same: infantry prompt answer <promptId> --answer <label> [--text <t>] | --escalate.
+Answer a question (or tool approval) an agent is BLOCKED on: the answer returns to its blocked tool call. When questions.route sends a session's questions to you (the pm), the wake line names the promptId. promptId + answers (option labels; several only for a multi-select question) and/or otherText; for a tool approval pass decision (allow_once, allow_session, allow_always, deny). escalate=true hands a pm-then-owner question to the owner instead. A worker's infantry_ask question: questionId instead of promptId (the first answer wins; the worker and the owner see it). With no promptId or questionId it lists the open prompts and questions. Only the owner or the pm; the CLI does the same: infantry prompt answer <promptId> --answer <label> [--text <t>] | --escalate, or infantry prompt answer --question <questionId> --answer <label> [--text <t>].
 
 - `answers` (array): Option labels.
 - `decision` (string): Tool approvals only: allow_once, allow_session, allow_always, deny.
 - `escalate` (boolean): Hand a pm-then-owner question to the owner.
 - `otherText` (string): Your own words (when the question allows it).
 - `promptId` (string): 
+- `questionId` (string): A worker's infantry_ask question (instead of promptId).
 
 ### `infantry_ask`
 
-Ask the owner ONE decision: the question in plain words, 2 to 8 answer options (2 to 4 reads best), the recommended option and a one-line reason. It shows as a decision mail at the top of the owner's Mail inbox (desktop and phone) with one button per option and a free-text answer. Non-blocking: carry on; the owner's answer arrives in your session as mail on thread question:<id>. Rate-limited per agent (3 open, 6 an hour).
+Ask the owner ONE decision: the question in plain words, 2 to 8 answer options (2 to 4 reads best), the recommended option and a one-line reason. It shows as a decision mail at the top of the owner's Mail inbox (desktop and phone) with one button per option and a free-text answer. Non-blocking by default: carry on; the owner's answer arrives in your session as mail on thread question:<id>. With wait=true (use it when you cannot go on without the answer, instead of an issue comment and ending your turn) you wait in the call for the first answer, from the owner or the PM. Rate-limited per agent (3 open, 6 an hour).
 
 - `defaultAfterMin` (integer): Optional: auto-pick the recommended option after this many minutes (1-1440) if the owner has not answered.
 - `options` (array, required): 2 to 8 answers: plain labels, or {label, description}.
 - `question` (string, required): The decision, in plain words (max 2000 characters).
 - `reason` (string, required): Why you recommend it, one line (max 200 characters).
 - `recommended` (string, required): The label of the option you recommend.
+- `wait` (boolean): true = ask and WAIT (a ticket worker's question): the owner gets it as a pop-up and the project's PM is woken with it; you stay in this call until the first answer (owner or PM) and get it as the result. If none comes within limits.questions.waitSec (default 30 min) the result says so: then end your turn; you count as waiting (no failure) and the answer arrives as mail and resumes you.
 
 ### `infantry_notification_post`
 

@@ -50,6 +50,7 @@ uses when the key is unset, where it sits next to the key; otherwise read the co
 
 | Key | Default | Read in |
 |---|---|---|
+| `limits.activity.keep` | `500` | `rust/crates/infantry-daemon/src/compose/activity.rs` |
 | `limits.chat.queueMax` | `20` | `rust/crates/infantry-daemon/src/sessions.rs` |
 | `limits.chat.sentIdsKept` | `500` | `rust/crates/infantry-daemon/src/sessions.rs` |
 | `limits.cli.answerTimeoutMs` | `60_000` | `rust/crates/infantry-cli/src/env.rs` |
@@ -79,6 +80,7 @@ uses when the key is unset, where it sits next to the key; otherwise read the co
 | `limits.plugins.toolTimeoutMs` | `60_000` | `rust/crates/infantry-cli/src/env.rs` |
 | `limits.processes.autoReapMinutes` |  | `rust/crates/infantry-daemon/src/compose/mod.rs` |
 | `limits.processes.rogueAfterMinutes` |  | `rust/crates/infantry-daemon/src/compose/mod.rs` |
+| `limits.questions.waitSec` | `1800` | `rust/crates/infantry-daemon/src/compose/agent_tools.rs` |
 | `limits.runners.addHostTimeoutSec` | `5` | `rust/crates/infantry-cli/src/cli/cmd_runner.rs` |
 | `limits.runners.auditShown` | `50` | `rust/crates/infantry-cli/src/cli/cmd_runner.rs` |
 | `limits.runners.checkGitSec` | `15` | `rust/crates/infantry-cli/src/cli/cmd_runner.rs` |

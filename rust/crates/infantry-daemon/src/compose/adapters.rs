@@ -172,14 +172,20 @@ impl DaemonBoardEnv {
 /// NEEDS-INPUT-1: `questions.pmRole` (scopes app, project, role): the role whose live session answers a routed question.
 pub const QUESTIONS_PM_ROLE: &str = "questions.pmRole";
 
+/// The live session that answers [session]'s questions: the project's session of the `questions.pmRole` role (default
+/// `pm`), never [session] itself. None = nobody (the owner answers). Shared by prompt routing and `infantry_ask --wait`.
+pub fn question_answerer(daemon: &Daemon, settings: &super::settings::SettingsUnit, session: &str) -> Option<String> {
+    let me = daemon.record(session)?;
+    let d = serde_json::json!({"session": session, "project": me.project_id, "role": me.role});
+    let role = settings.resolve(QUESTIONS_PM_ROLE, &d).get("value").and_then(|v| v.as_str()).map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).unwrap_or_else(|| "pm".into());
+    daemon.records().into_iter().find(|r| r.id != session && r.role.as_deref() == Some(role.as_str()) && r.project_id == me.project_id && !ended(r)).map(|r| r.id)
+}
+
 impl DaemonBoardEnv {
     /// The live session that answers [session]'s routed questions: the project's session of the `questions.pmRole` role
     /// (default `pm`), never [session] itself. None = nobody to route to (the owner answers).
     pub fn question_answerer(&self, session: &str) -> Option<String> {
-        let me = self.daemon.record(session)?;
-        let d = serde_json::json!({"session": session, "project": me.project_id, "role": me.role});
-        let role = self.settings.resolve(QUESTIONS_PM_ROLE, &d).get("value").and_then(|v| v.as_str()).map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).unwrap_or_else(|| "pm".into());
-        self.daemon.records().into_iter().find(|r| r.id != session && r.role.as_deref() == Some(role.as_str()) && r.project_id == me.project_id && !ended(r)).map(|r| r.id)
+        question_answerer(&self.daemon, &self.settings, session)
     }
 
     /// One wake of [session] through the WAKE-1 policy (kind + dedupe key); false = it could not be delivered.
@@ -318,6 +324,12 @@ impl BoardEnv for DaemonBoardEnv {
         };
         crate::health::record_notice(subject, ticket_id, session_id, &how, t0.elapsed().as_millis() as i64, line);
         ok
+    }
+    fn mark_waiting(&self, session_id: &str, reason: &str) {
+        let req = infantry_protocol::session::WaitingRequest { op: "on".into(), reason: Some(reason.to_string()), minutes: None };
+        if let Err(e) = self.daemon.waiting(session_id, &req) {
+            infantry_core::ilog!(info, "[infantry] could not flag {session_id} waiting for an answer: {e}");
+        }
     }
     fn worker_failed(&self, f: &infantry_board::env::WorkerFailed<'_>) -> bool {
         let Some((mail, attention)) = self.lead_notice.get() else { return false };
@@ -664,6 +676,13 @@ impl TurnSink for Turns {
         let _rt = self.handle.enter();
         self.daemon.deliver(session, text)
     }
+    fn inject_urgent(&self, session: &str, text: &str, _origin: &MessageOrigin) -> Result<String, String> {
+        let _rt = self.handle.enter();
+        let t0 = std::time::Instant::now();
+        let how = self.daemon.deliver_urgent(session, text)?;
+        crate::health::record_notice("urgent mail", "", session, how, t0.elapsed().as_millis() as i64, text);
+        Ok(how.to_string())
+    }
 }
 
 pub struct Questions {
@@ -693,6 +712,44 @@ pub struct WorkObserver {
     pub usage: Arc<UsageService>,
     pub mail: Arc<MailRouter>,
     pub handle: tokio::runtime::Handle,
+    /// INF-ASK-WAIT-1: a worker with an open owner question is waiting for its answer.
+    pub questions: Arc<infantry_mail::notify::questions::OwnerQuestions>,
+}
+
+/// INF-ASK-WAIT-1: the mail router's settings: the defaults, with the urgent-mail lists from `mail.urgentMarkers` and
+/// `mail.urgentFromRoles` (a JSON list or a comma-separated string; an empty one turns urgent mail off).
+pub fn router_config(settings: &super::settings::SettingsUnit) -> infantry_mail::mail::router::RouterConfig {
+    use infantry_mail::mail::router::{RouterConfig, URGENT_FROM_ROLES_KEY, URGENT_MARKERS_KEY};
+    let list = |key: &str| -> Option<Vec<String>> {
+        let v = settings.app(key)?;
+        let items: Vec<String> = match v {
+            serde_json::Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).collect(),
+            serde_json::Value::String(s) => s.split(',').map(|x| x.trim().to_string()).collect(),
+            _ => return None,
+        };
+        Some(items.into_iter().filter(|x| !x.is_empty()).collect())
+    };
+    let mut c = RouterConfig::default();
+    if let Some(m) = list(URGENT_MARKERS_KEY) {
+        c.urgent_markers = m;
+    }
+    if let Some(r) = list(URGENT_FROM_ROLES_KEY) {
+        c.urgent_from_roles = r;
+    }
+    c
+}
+
+/// INF-ASK-WAIT-1: why a session that ended a turn is waiting for an answer: its waiting flag (unexpired), or an open
+/// question it asked. None = it is not.
+pub fn awaiting_answer(rec: &SessionRecord, questions: &infantry_mail::notify::questions::OwnerQuestions, now: i64) -> Option<String> {
+    if let Some(w) = rec.waiting.as_ref().filter(|w| w.expires_at <= 0 || w.expires_at > now) {
+        return Some(format!("waiting flag: {}", w.reason.chars().take(120).collect::<String>()));
+    }
+    questions
+        .list()
+        .into_iter()
+        .find(|q| q.session_id == rec.id && q.state == infantry_protocol::prompts::question_states::OPEN)
+        .map(|q| format!("open question {}", q.id))
 }
 
 impl WorkObserver {
@@ -853,7 +910,7 @@ impl SessionObserver for WorkObserver {
     fn on_rest_exit(&self, rec: &SessionRecord, code: Option<i32>) {
         let Some(ticket) = rec.ticket_id.clone() else { return };
         let detail = format!("the worker's process died while it was idle (exit code {})", code.map(|c| c.to_string()).unwrap_or_else(|| "none".into()));
-        let report = DoneReport { ticket_id: ticket, session_id: rec.id.clone(), outcome: "FAILED".into(), detail: Some(detail), background_running: 0 };
+        let report = DoneReport { ticket_id: ticket, session_id: rec.id.clone(), outcome: "FAILED".into(), detail: Some(detail), background_running: 0, awaiting_answer: None };
         let d = self.dispatcher.clone();
         self.handle.spawn_blocking(move || {
             if let Err(e) = d.on_worker_died(&report) {
@@ -865,7 +922,15 @@ impl SessionObserver for WorkObserver {
         self.push_usage(rec);
         let (id, ticket) = (rec.id.clone(), rec.ticket_id.clone());
         let (d, m) = (self.dispatcher.clone(), self.mail.clone());
-        let report = ticket.map(|t| DoneReport { ticket_id: t, session_id: id.clone(), outcome: outcome.to_string(), detail: Some(detail.to_string()).filter(|s| !s.is_empty()), background_running: rec.background_tasks.len() as u32 });
+        let awaiting = if outcome == "SUCCEEDED" && ticket.is_some() { awaiting_answer(rec, &self.questions, super::now_ms()) } else { None };
+        let report = ticket.map(|t| DoneReport {
+            ticket_id: t,
+            session_id: id.clone(),
+            outcome: outcome.to_string(),
+            detail: Some(detail.to_string()).filter(|s| !s.is_empty()),
+            background_running: rec.background_tasks.len() as u32,
+            awaiting_answer: awaiting,
+        });
         self.handle.spawn_blocking(move || {
             if let Some(r) = report {
                 if let Err(e) = d.on_done(&r) {

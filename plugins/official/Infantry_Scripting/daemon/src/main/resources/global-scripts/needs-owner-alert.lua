@@ -5,6 +5,8 @@
 --   event payload: ticketId and optionally body/text/comment of the comment
 -- Hook: on="ticket.commented"  args {}
 -- Gotchas: Reads the latest comment when the event carries no body. Needs infantry_notify.
+--   INF-ASK-WAIT-1: skips an open issue by a worker session (commentKind/authorKind in the payload): the daemon already
+--   sends the owner every worker question (setting board.ownerSeesWorkerQuestions), so it would be a second notice.
 --   GOTCHAS (all scripts): never name an arg `to`, `from`, `ticketId` or `status` unless it is meant to be the event payload's own: for a hook the event payload wins over args. Actions a run queues are readable only in the NEXT phase (ih.again()). Use ih.call(...) for an action whose refusal must not end the run.
 local a = input.args or {}
 local function pat(s)
@@ -13,6 +15,7 @@ local function pat(s)
     or s:find("owner decision needed", 1, true) or s:find("needs owner action", 1, true)
 end
 local tid = a.ticketId or a.ticket or a.id
+if a.commentKind == "issue" and a.authorKind == "session" and a.commentState ~= "resolved" then return end
 if input.phase == 1 then
   local body = a.body or a.text or a.comment
   if body then

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 // Attention tab: what needs the owner, live from the daemon. Owner questions first (answer with one click on an
-// option, or write your own in the one modal), then attention items (acknowledge), then the notification bus feed.
+// option, or write your own in the one modal), then attention items (acknowledge), then the notification bus feed, then
+// (INF-ASK-WAIT-1) the live activity feed: every worker start, question, answer, wait, done and failure.
 import { useEffect, useState } from "react";
 import { Bell, CheckCircle2, X } from "lucide-react";
 import { openItems, openQuestions, type OwnerQuestion } from "@infantry/client";
@@ -10,11 +11,13 @@ import { QuestionHistory } from "./question-history";
 import { AttentionRow } from "./attention-row";
 import { DecisionCard, OwnAnswerDialog } from "@/components/mail/decision-card";
 import { useAttention } from "@/components/mail/use-mail";
+import { ActivityFeed } from "./activity-feed";
 
 export function AttentionPanel() {
   const items = useAttention((s) => s.items);
   const questions = useAttention((s) => s.questions);
   const notes = useAttention((s) => s.notifications);
+  const activity = useAttention((s) => s.activity);
   const refusal = useAttention((s) => s.refusal);
   const { ensureLoaded, ack, dismiss, act, clearRefusal } = useAttention((s) => s);
   const [other, setOther] = useState<OwnerQuestion | null>(null);
@@ -24,7 +27,7 @@ export function AttentionPanel() {
   const open = openItems(items);
 
   const answered = Object.values(questions).some((q) => q.state !== "open");
-  if (qs.length === 0 && open.length === 0 && notes.length === 0 && !answered) {
+  if (qs.length === 0 && open.length === 0 && notes.length === 0 && !answered && activity.length === 0) {
     return <EmptyState icon={<CheckCircle2 className="size-6" />} title="Nothing needs you" hint="Questions, failures and notices show up here." />;
   }
   return (
@@ -81,6 +84,7 @@ export function AttentionPanel() {
         </section>
       )}
       {answered && <QuestionHistory questions={questions} />}
+      {activity.length > 0 && <ActivityFeed items={activity} />}
       <OwnAnswerDialog question={other} onClose={() => setOther(null)} />
     </div>
   );

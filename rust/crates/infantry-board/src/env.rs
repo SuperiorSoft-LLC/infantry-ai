@@ -240,6 +240,9 @@ pub trait BoardEnv: Send + Sync {
     fn worker_failed(&self, _failure: &WorkerFailed<'_>) -> bool {
         false
     }
+    /// INF-ASK-WAIT-1: the worker `session_id` ended a turn waiting for an answer: the host shows it as waiting (its
+    /// waiting flag, which the idle watchers respect and its next turn clears). Default: nothing.
+    fn mark_waiting(&self, _session_id: &str, _reason: &str) {}
     /// `board.restartResumeSeconds`, in ms: a resumed worker that dies sooner than this after a restart counts as a
     /// failed resume, and a fresh session replaces it on the same worktree. 0 = never fall back.
     fn restart_resume_window_ms(&self) -> u64 {

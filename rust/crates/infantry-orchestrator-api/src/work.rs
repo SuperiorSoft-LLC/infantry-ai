@@ -415,6 +415,10 @@ pub mod hooks {
     pub const RUN_ENDED: &str = "ticket.run_ended";
     /// A run ended badly (failed, killed, orphaned, or clean with no done comment): `sessionId`, `outcome`, `detail`.
     pub const RUN_FAILED: &str = "ticket.run_failed";
+    /// INF-ASK-WAIT-1: a worker ended its turn clean, with no done comment, while it waits for an answer (its own open
+    /// issue is the ticket's latest comment, its waiting flag, an open question). No failure; the seat stays: `sessionId`,
+    /// `reason`. Once per wait.
+    pub const RUN_WAITING: &str = "ticket.run_waiting";
     /// A restart (`ticket_restart`, or a resume that died inside the window) put a worker back on the ticket: `mode`
     /// (`resumed` / `fresh`), `sessionId`, `previousSessionId`, `detail`.
     pub const RUN_RESTARTED: &str = "ticket.run_restarted";

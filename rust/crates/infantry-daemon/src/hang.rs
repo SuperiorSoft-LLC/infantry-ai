@@ -79,6 +79,27 @@ impl InFlight {
         Running { calls: self, id }
     }
 
+    /// INF-ASK-WAIT-1: runs `f`, a wait on purpose (a tool that blocks until a person answers), with the calls of the
+    /// current thread kept out of the hang report; when it returns their clock starts again. Names no tool: any
+    /// handler that waits for a human may use it.
+    pub fn parked<T>(&self, f: impl FnOnce() -> T) -> T {
+        let thread = std::thread::current();
+        let me = format!("{} {:?}", thread.name().unwrap_or("unnamed"), thread.id());
+        let mark = |parked: bool| {
+            let now = crate::sessions::now_ms();
+            for (c, told) in self.calls.lock().unwrap_or_else(|p| p.into_inner()).values_mut().filter(|(c, _)| c.thread == me) {
+                *told = parked;
+                if !parked {
+                    c.started_ms = now;
+                }
+            }
+        };
+        mark(true);
+        let out = f();
+        mark(false);
+        out
+    }
+
     /// Every call in flight, oldest first.
     pub fn snapshot(&self) -> Vec<Call> {
         self.calls.lock().unwrap_or_else(|p| p.into_inner()).values().map(|(c, _)| c.clone()).collect()

@@ -120,6 +120,7 @@ const FLAGS: &[(&str, Kind, &str)] = &[
     ("--test", Kind::Bool, ""),
     ("--reason", Kind::Any, "--reason expects why the recommended option is recommended"),
     ("--default-after", Kind::Any, "--default-after expects whole minutes"),
+    ("--wait", Kind::Bool, ""),
     ("--timeout", Kind::Any, "--timeout expects whole seconds"),
     ("--before", Kind::Value, "--before expects a ticket id or prefix (see: infantry tickets)"),
     ("--path", Kind::Multi, "--path expects a path or glob, e.g. --path '**/TicketBoard.kt'"),

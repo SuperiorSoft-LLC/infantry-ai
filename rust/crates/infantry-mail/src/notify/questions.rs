@@ -3,7 +3,9 @@
 //! Owner questions: an agent asks the owner a multiple-choice question with a recommendation and carries on; the
 //! owner's pick (or the auto-pick after `defaultAfterMin`) arrives as mail on thread `question:<id>`.
 //! Stored in `owner_questions`; each change is broadcast as a `question` frame.
-use std::sync::{Arc, Mutex, RwLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use infantry_core::db::{Db, DbError};
 use infantry_protocol::prompts::{question_resolved_by as by, question_states as st, OwnerQuestion, PromptOption, QuestionAnswer, QuestionAsk};
@@ -12,10 +14,14 @@ use rusqlite::{params, OptionalExtension, Row};
 /// A question of a gone session that had been auto-picked: the pick stands, no override can reach anyone.
 pub const STALE: &str = "stale";
 pub const OWNER: &str = "owner";
+/// INF-ASK-WAIT-1: `resolved_by` of an answer the project's PM gave (`pm:<session8>`).
+pub const PM_PREFIX: &str = "pm";
 pub const DEFAULT_MAX_OPEN: usize = 3;
 pub const DEFAULT_MAX_PER_HOUR: usize = 6;
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 3_600_000;
+/// A waiter re-reads its question at least this often (seconds).
+const WAIT_POLL_SEC: u64 = 2;
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS owner_questions (id TEXT NOT NULL PRIMARY KEY, project_id TEXT, session_id TEXT NOT NULL, agent_id TEXT, role TEXT, \
 question TEXT NOT NULL, options TEXT NOT NULL, recommended TEXT NOT NULL, reason TEXT NOT NULL, allow_other INTEGER NOT NULL DEFAULT 0, \
@@ -104,12 +110,16 @@ pub struct OwnerQuestions {
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     sink: RwLock<Option<Sink>>,
     lock: Mutex<()>,
+    /// INF-ASK-WAIT-1: questions an asker waits on inside its tool call (`ask --wait`), id -> the answer was handed to
+    /// it (so its answer mail is not sent too); the condvar wakes the waiters on every change.
+    waits: Mutex<HashMap<String, bool>>,
+    changed: Condvar,
 }
 
 impl OwnerQuestions {
     pub fn new(db: Arc<Db>, host: Arc<dyn QuestionHost>, limits: Arc<dyn Fn() -> QuestionLimits + Send + Sync>, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Result<Self, DbError> {
         db.write(|c| c.execute_batch(SCHEMA))?;
-        Ok(OwnerQuestions { db, host, limits, clock, sink: RwLock::new(None), lock: Mutex::new(()) })
+        Ok(OwnerQuestions { db, host, limits, clock, sink: RwLock::new(None), lock: Mutex::new(()), waits: Mutex::new(HashMap::new()), changed: Condvar::new() })
     }
 
     pub fn set_sink(&self, f: impl Fn(&OwnerQuestion) + Send + Sync + 'static) {
@@ -151,6 +161,53 @@ impl OwnerQuestions {
     fn publish(&self, q: &OwnerQuestion) {
         if let Some(s) = self.sink.read().unwrap().clone() {
             s(q);
+        }
+        let _w = self.waits.lock().unwrap_or_else(|p| p.into_inner());
+        self.changed.notify_all();
+    }
+
+    /// INF-ASK-WAIT-1: blocks until question `id` is no longer open (answered by the owner or the PM, auto-picked,
+    /// cancelled, orphaned), at most `timeout`. Some = the resolved question, handed to the waiter: its answer mail is
+    /// not sent while the asker is still in that turn. None = still open: the mail path stands (the answer arrives as
+    /// mail on thread `question:<id>`).
+    pub fn wait_resolved(&self, id: &str, timeout: Duration) -> Option<OwnerQuestion> {
+        let until = Instant::now() + timeout;
+        let mut w = self.waits.lock().unwrap_or_else(|p| p.into_inner());
+        w.insert(id.to_string(), false);
+        loop {
+            if let Some(q) = self.get(id).filter(|q| q.state != st::OPEN) {
+                w.remove(id);
+                return Some(q);
+            }
+            let now = Instant::now();
+            if now >= until {
+                w.remove(id);
+                return None;
+            }
+            let slice = (until - now).min(Duration::from_secs(WAIT_POLL_SEC));
+            w = self.changed.wait_timeout(w, slice).unwrap_or_else(|p| p.into_inner()).0;
+        }
+    }
+
+    /// Someone waits on `q` inside the asker's running turn: the waiter carries the answer, so no mail.
+    fn handed_to_waiter(&self, q: &OwnerQuestion) -> bool {
+        let mut w = self.waits.lock().unwrap_or_else(|p| p.into_inner());
+        match w.get_mut(&q.id) {
+            Some(claimed) if self.host.session_busy(&q.session_id) => {
+                *claimed = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A resolution: told to every client (and any waiter), then mailed to the asker unless a waiter in its running turn
+    /// carries it. The waiter is claimed BEFORE it is woken, so it is still registered.
+    fn resolved(&self, q: &OwnerQuestion, mail: Option<(String, String)>) {
+        let handed = mail.is_some() && self.handed_to_waiter(q);
+        self.publish(q);
+        if let (Some(m), false) = (mail, handed) {
+            self.mail(q, m);
         }
     }
 
@@ -256,6 +313,12 @@ impl OwnerQuestions {
 
     /// The owner's pick (an option label) or own text.
     pub fn answer(&self, request: &QuestionAnswer) -> Result<OwnerQuestion, String> {
+        self.answer_as(request, by::OWNER)
+    }
+
+    /// INF-ASK-WAIT-1: an answer by `who` (`owner`, or `pm:<session8>` for the project's PM). The first answer wins:
+    /// a question already answered refuses the next one, and every client sees the resolution (the `question` frame).
+    pub fn answer_as(&self, request: &QuestionAnswer, who: &str) -> Result<OwnerQuestion, String> {
         let label = request.answer.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let other = request.other_text.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let (previous, updated) = {
@@ -276,7 +339,7 @@ impl OwnerQuestions {
                 state: st::ANSWERED.into(),
                 answer: label.map(str::to_string),
                 other_text: other.map(str::to_string),
-                resolved_by: Some(by::OWNER.into()),
+                resolved_by: Some(who.into()),
                 resolved_at: Some((self.clock)()),
                 overridden: cur.state == st::AUTO,
                 ..cur.clone()
@@ -284,8 +347,7 @@ impl OwnerQuestions {
             self.save(&upd, false)?;
             (cur, upd)
         };
-        self.publish(&updated);
-        self.mail(&updated, answer_mail(&updated, (previous.state == st::AUTO).then_some(&previous)));
+        self.resolved(&updated, Some(answer_mail(&updated, (previous.state == st::AUTO).then_some(&previous))));
         Ok(updated)
     }
 
@@ -309,10 +371,7 @@ impl OwnerQuestions {
             self.save(&upd, false)?;
             upd
         };
-        self.publish(&updated);
-        if by_session.is_none() {
-            self.mail(&updated, cancel_mail(&updated));
-        }
+        self.resolved(&updated, by_session.is_none().then(|| cancel_mail(&updated)));
         Ok(updated)
     }
 
@@ -362,8 +421,7 @@ impl OwnerQuestions {
                 .collect()
         };
         for q in &picked {
-            self.publish(q);
-            self.mail(q, answer_mail(q, None));
+            self.resolved(q, Some(answer_mail(q, None)));
         }
         picked
     }
@@ -379,11 +437,12 @@ pub fn answer_mail(q: &OwnerQuestion, replaced_auto: Option<&OwnerQuestion>) -> 
         let d = q.options.iter().find(|o| &o.label == label).map(|o| o.description.clone()).unwrap_or_default();
         body.push_str(&format!("Chosen option: {label}{}\n", if d.is_empty() { String::new() } else { format!(" ({d})") }));
     }
+    let who = answerer(q);
     if let Some(t) = &q.other_text {
-        body.push_str(&if custom { format!("Custom answer from the owner: {t}\n") } else { format!("Owner's answer: {t}\n") });
+        body.push_str(&if custom { format!("Custom answer from the {who}: {t}\n") } else { format!("{}'s answer: {t}\n", capital(who)) });
     }
     if custom {
-        body.push_str("This is the owner's OWN text, not one of your options; do not read it as a chosen option.\n");
+        body.push_str(&format!("This is the {who}'s OWN text, not one of your options; do not read it as a chosen option.\n"));
     }
     if q.state == st::AUTO {
         body.push_str(&format!(
@@ -393,10 +452,24 @@ pub fn answer_mail(q: &OwnerQuestion, replaced_auto: Option<&OwnerQuestion>) -> 
     } else if let Some(prev) = replaced_auto {
         body.push_str(&format!("OVERRIDE: the owner replaced the earlier auto-selection '{}'. Follow this answer instead.\n", prev.answer.clone().unwrap_or_default()));
     } else {
-        body.push_str("Chosen by the owner.\n");
+        body.push_str(&format!("Chosen by the {who}.\n"));
     }
     body.push_str("Carry on with this choice; no reply is needed.");
     (subject, body)
+}
+
+/// INF-ASK-WAIT-1: who answered, in words: `PM` or `owner`.
+pub fn answerer(q: &OwnerQuestion) -> &'static str {
+    if q.resolved_by.as_deref().is_some_and(|b| b == PM_PREFIX || b.starts_with("pm:")) {
+        "PM"
+    } else {
+        "owner"
+    }
+}
+
+fn capital(w: &str) -> String {
+    let mut c = w.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 pub fn cancel_mail(q: &OwnerQuestion) -> (String, String) {
@@ -515,5 +588,56 @@ mod tests {
         let mails = host.0.lock().unwrap();
         assert_eq!(mails.len(), 2);
         assert_eq!(mails[1].1, format!("Answer to question {}: pg", q.id));
+    }
+
+    /// A host whose asker is busy (inside its tool call) or not.
+    struct BusyHost(Host, bool);
+    impl QuestionHost for BusyHost {
+        fn notify(&self, s: &str, subject: &str, b: &str, t: &str) -> bool {
+            self.0.notify(s, subject, b, t)
+        }
+        fn session_exists(&self, _s: &str) -> bool {
+            true
+        }
+        fn session_busy(&self, _s: &str) -> bool {
+            self.1
+        }
+    }
+
+    /// INF-ASK-WAIT-1: a waiter gets the first answer (here the PM's); a second answer is refused; the busy asker gets no
+    /// mail for it (the tool result carries it).
+    #[test]
+    fn a_waiting_asker_gets_the_first_answer_and_no_mail_while_it_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Db::open(dir.path().join("q.db")).unwrap());
+        let host = Arc::new(BusyHost(Host::default(), true));
+        let qs = Arc::new(OwnerQuestions::new(db, host.clone(), Arc::new(QuestionLimits::default), Arc::new(|| 0)).unwrap());
+        let q = qs.ask(&Asker { session_id: "w1".into(), role: Some("backend".into()), ..Default::default() }, &QuestionAsk { default_after_min: None, ..ask("sqlite") }).unwrap();
+        let (q2, id) = (qs.clone(), q.id.clone());
+        let waiter = std::thread::spawn(move || q2.wait_resolved(&id, Duration::from_secs(10)));
+        std::thread::sleep(Duration::from_millis(100));
+        let a = qs.answer_as(&QuestionAnswer { question_id: q.id.clone(), answer: Some("pg".into()), other_text: None }, "pm:abcd1234").unwrap();
+        assert_eq!(answerer(&a), "PM");
+        let got = waiter.join().unwrap().expect("answered");
+        assert_eq!((got.answer.as_deref(), got.resolved_by.as_deref()), (Some("pg"), Some("pm:abcd1234")));
+        assert!(host.0 .0.lock().unwrap().is_empty(), "the waiter carried the answer: no mail");
+        let late = qs.answer(&QuestionAnswer { question_id: q.id.clone(), answer: Some("sqlite".into()), other_text: None });
+        assert!(late.unwrap_err().contains("already answered"), "the first answer wins");
+    }
+
+    /// INF-ASK-WAIT-1: a wait that runs out leaves the question open and the answer goes out as mail, as before.
+    #[test]
+    fn a_wait_that_runs_out_leaves_the_mail_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Db::open(dir.path().join("q.db")).unwrap());
+        let host = Arc::new(BusyHost(Host::default(), true));
+        let qs = OwnerQuestions::new(db, host.clone(), Arc::new(QuestionLimits::default), Arc::new(|| 0)).unwrap();
+        let q = qs.ask(&Asker { session_id: "w1".into(), ..Default::default() }, &QuestionAsk { default_after_min: None, ..ask("sqlite") }).unwrap();
+        assert!(qs.wait_resolved(&q.id, Duration::from_millis(50)).is_none());
+        let a = qs.answer(&QuestionAnswer { question_id: q.id.clone(), answer: None, other_text: Some("use duckdb".into()) }).unwrap();
+        assert_eq!(answerer(&a), "owner");
+        let mails = host.0 .0.lock().unwrap();
+        assert_eq!(mails.len(), 1, "nobody waits any more: the answer is mailed");
+        assert!(mails[0].1.starts_with("Custom answer to question"));
     }
 }

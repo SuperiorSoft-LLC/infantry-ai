@@ -133,7 +133,7 @@ fn progress_omits_never_defaults() {
 #[test]
 fn frame_table() {
     let all = frames::ALL;
-    assert_eq!(all.len(), 311, "311 frame names");
+    assert_eq!(all.len(), 314, "314 frame names (INF-ASK-WAIT-1 added activity_list, activity_items, activity_item)");
     let mut sorted = all.to_vec();
     sorted.sort();
     sorted.dedup();
