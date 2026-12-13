@@ -12,6 +12,12 @@
 //! Node.js is the nodejs.org LTS Windows zip, checked against the release's SHASUMS256.txt, unpacked flat into the
 //! prefix (the layout npm uses for a global prefix on Windows); nothing needs to be on PATH.
 //! The prefix is added to this process's PATH (at start and after each install) so the harnesses find what it installed.
+//!
+//! Ticket cb8e3048: the state comes from the files on every answer, never from an earlier answer. A CLI is `installed` (its
+//! command is there and runs), `broken` (traces are left but it cannot run: an npm shim whose program was deleted, a package
+//! folder with no command, a `--version` that fails) or `missing`. `broken` carries `problem` and `repair: true`; a repair
+//! (`harness_install {ids, repair: true}`, also what a plain install does to a broken CLI) removes the file-proven leftovers
+//! first and runs npm again. Removing a gone or broken CLI cleans what is left instead of being refused.
 use infantry_core::frames::{Envelope, FrameCtx, FrameUnit, Refusal};
 use infantry_protocol::frames as pf;
 use serde_json::{json, Value};
@@ -21,7 +27,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const FRAMES: &[&str] = &[pf::HARNESS_INSTALL_STATUS, pf::HARNESS_INSTALL];
 const DIST_BASE: &str = "https://nodejs.org/dist";
@@ -46,11 +52,17 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
     ("pi", "Pi", "pi", "@earendil-works/pi-coding-agent"),
 ];
 
+/// The file a probe read: its modified time and length; None = it could not be read.
+type Stamp = Option<(SystemTime, u64)>;
+type Versions = HashMap<PathBuf, (Stamp, Option<String>)>;
+
 pub struct HarnessInstall {
     prefix: PathBuf,
     log: Arc<Mutex<Vec<String>>>,
     busy: Arc<AtomicBool>,
-    versions: Arc<Mutex<HashMap<PathBuf, Option<String>>>>,
+    /// `<cli> --version` per path, valid while the program's file is unchanged (a reinstall or a delete changes it). A failed
+    /// probe is kept too (the files-only answer shows it as broken) but probed again on every refresh.
+    versions: Arc<Mutex<Versions>>,
     /// Runs after an install, before it reports done: the daemon's harness list is rebuilt so it shows the new CLI.
     on_changed: Arc<dyn Fn() + Send + Sync>,
     /// Runs when the install is over and the report no longer says busy: the daemon pushes it to every client, so a window that
@@ -81,11 +93,23 @@ impl HarnessInstall {
     }
 
     /// Starts an install in the background; an unknown id is refused before anything runs.
-    pub fn begin(&self, ids: Vec<String>, update: bool) -> Result<(), String> {
+    pub fn begin(&self, ids: Vec<String>, update: bool, repair: bool) -> Result<(), String> {
         if let Some(bad) = ids.iter().find(|i| !KNOWN.iter().any(|k| k.0 == i.as_str())) {
             return Err(format!("unknown harness '{bad}'"));
         }
-        self.start(ids, update, false)
+        self.start(ids, update, false, repair)
+    }
+
+    /// Why harness `id`'s CLI cannot start on this machine, read from the files only (no process start): gone, or traces of
+    /// it left with the program deleted. None = it looks fine, or `id` is not a CLI this installer knows.
+    pub fn launch_problem(&self, id: &str) -> Option<String> {
+        let (_, label, cmd, pkg) = KNOWN.iter().find(|k| k.0 == id)?;
+        let ins = inspect(&self.prefix, cmd, pkg);
+        match (&ins.path, &ins.problem) {
+            (_, Some(why)) => Some(format!("{label} ({cmd}) is broken on this machine: {why}. Open Setup and press Repair (or run `infantry harness-install {id} --repair`).")),
+            (None, None) => Some(format!("{label} ({cmd}) is not installed on this machine. Open Setup and press Install (or run `infantry harness-install {id}`).")),
+            _ => None,
+        }
     }
 
     /// The harness CLIs this installer knows, as `(id, label)`.
@@ -100,26 +124,19 @@ impl HarnessInstall {
         find_user_cli(&self.prefix, cmd).map(|p| (p, "path")).or_else(|| find_private_cli(&self.prefix, cmd).map(|p| (p, "app")))
     }
 
+    /// The answer is built from the files every time (cheap: no process starts), so a deleted or broken CLI shows at once,
+    /// never a stale "installed" (ticket cb8e3048). Versions come from the probe cache; a stale or unprobed one is refreshed behind.
     fn report_cached(&self) -> Value {
-        if self.busy.load(Ordering::SeqCst) {
-            return self.report_with(false); // an install is polled every 1.5 s; cached versions only
-        }
-        let ttl = Duration::from_secs(std::env::var("INFANTRY_HARNESS_STATUS_TTL_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(STATUS_TTL_SECS));
-        let snap = self.snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        match snap {
-            Some((at, mut v)) => {
-                if at.elapsed() > ttl {
-                    self.refresh_behind();
-                }
-                v["busy"] = json!(false);
-                v["log"] = json!(*self.log.lock().unwrap_or_else(|e| e.into_inner()));
-                v
-            }
-            None => {
+        let v = self.report_with(false); // an install is polled every 1.5 s; cached versions only
+        if !self.busy.load(Ordering::SeqCst) {
+            let ttl = Duration::from_secs(std::env::var("INFANTRY_HARNESS_STATUS_TTL_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(STATUS_TTL_SECS));
+            let stale = self.snapshot.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|(at, _)| at.elapsed() > ttl);
+            let unprobed = v["harnesses"].as_array().into_iter().flatten().any(|h| h["state"] == "installed" && h["installedVersion"].is_null());
+            if stale || unprobed {
                 self.refresh_behind();
-                self.report_with(false)
             }
         }
+        v
     }
 
     fn refresh_behind(&self) {
@@ -171,20 +188,22 @@ impl HarnessInstall {
         let harnesses: Vec<Value> = KNOWN
             .iter()
             .map(|(id, label, cmd, pkg)| {
-                let path = find_cli(&self.prefix, cmd);
-                let (state, version) = match &path {
-                    None => ("missing", None),
-                    Some(p) => match self.version_of(p, probe) {
-                        Some(v) => ("installed", Some(v)),
-                        None if !probe => ("installed", None),
-                        None => ("unreadable", None),
+                let ins = inspect(&self.prefix, cmd, pkg);
+                let path = ins.path.clone();
+                let (state, version, problem) = match (&path, &ins.problem) {
+                    (_, Some(why)) => ("broken", None, Some(why.clone())),
+                    (None, None) => ("missing", None, None),
+                    (Some(p), None) => match self.version_of(p, probe) {
+                        Some(Some(v)) => ("installed", Some(v), None),
+                        None => ("installed", None, None), // not probed yet
+                        Some(None) => ("broken", None, Some(format!("`{cmd} --version` failed or did not answer within {} s", VERSION_TIMEOUT.as_secs()))),
                     },
                 };
                 let managed = path.as_ref().is_some_and(|p| p.starts_with(&self.prefix));
                 // A private copy the user's own install makes redundant (and used to shadow): offered for removal, never removed silently.
                 let private = if find_user_cli(&self.prefix, cmd).is_some() { find_private_cli(&self.prefix, cmd) } else { None };
                 json!({ "privateCopy": private.map(|p| p.display().to_string()), "id": id, "label": label, "npmPackage": pkg, "state": state, "installedVersion": version,
-                        "path": path.map(|p| p.display().to_string()), "managed": managed })
+                        "path": path.map(|p| p.display().to_string()), "managed": managed, "problem": problem, "repair": state == "broken" })
             })
             .collect();
         let guidance = if npm.is_some() { Value::Null } else { json!(if installable { NODE_GUIDANCE } else { NODE_MANUAL }) };
@@ -195,32 +214,34 @@ impl HarnessInstall {
         })
     }
 
-    /// `<cli> --version`, once per path (a probe can cost a process start).
-    fn version_of(&self, path: &Path, probe: bool) -> Option<String> {
-        if let Some(v) = self.versions.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
-            return v.clone();
-        }
+    /// `<cli> --version`, once per path while its program's file is unchanged (a probe can cost a process start).
+    /// None = not probed (no probe allowed now); Some(None) = the probe failed; Some(Some(v)) = the version.
+    fn version_of(&self, path: &Path, probe: bool) -> Option<Option<String>> {
+        let stamp = stamp_of(path);
+        let cached = self.versions.lock().unwrap_or_else(|e| e.into_inner()).get(path).filter(|(s, _)| *s == stamp).map(|(_, v)| v.clone());
         // A running install is polled every 1.5 s: probing four CLIs would delay every answer by seconds (a probe is a process start,
         // slow under antivirus), and the progress bar would only show once the probes ended. Cached versions only while busy.
-        if !probe || self.busy.load(Ordering::SeqCst) {
-            return None;
+        let may_probe = probe && !self.busy.load(Ordering::SeqCst);
+        match cached {
+            Some(Some(v)) => return Some(Some(v)),
+            // A failed probe is probed again on every refresh: it may have been a CLI still being unpacked, or a slow start.
+            Some(None) if !may_probe => return Some(None),
+            None if !may_probe => return None,
+            _ => {}
         }
         let v = read_version(path);
-        // An unreadable version is not cached: it may be a CLI that was still being unpacked.
-        if v.is_some() {
-            self.versions.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), v.clone());
-        }
-        v
+        self.versions.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (stamp_of(path), v.clone()));
+        Some(v)
     }
 
-    fn start(&self, ids: Vec<String>, update: bool, runtime: bool) -> Result<(), String> {
+    fn start(&self, ids: Vec<String>, update: bool, runtime: bool, repair: bool) -> Result<(), String> {
         if self.busy.swap(true, Ordering::SeqCst) {
             return Err("an install is already running".into());
         }
         let (prefix, log, busy) = (self.prefix.clone(), self.log.clone(), self.busy.clone());
         let (versions, on_changed, on_done, me) = (self.versions.clone(), self.on_changed.clone(), self.on_done.clone(), self.me.clone());
         std::thread::spawn(move || {
-            run_install(&prefix, &log, &ids, update, runtime);
+            run_install(&prefix, &log, &ids, update, runtime, repair);
             add_to_path(&prefix);
             versions.lock().unwrap_or_else(|e| e.into_inner()).clear();
             if let Some(me) = me.upgrade() {
@@ -254,6 +275,15 @@ impl FrameUnit for HarnessInstall {
                     let mut removed = Vec::new();
                     for id in rm.iter().filter_map(Value::as_str) {
                         let Some((_, _, cmd, pkg)) = KNOWN.iter().find(|k| k.0 == id) else { return Err(Refusal::new(pf::HARNESS_INSTALL, format!("unknown harness '{id}'"))) };
+                        // Ticket cb8e3048: a CLI that is gone or broken has no working copy to keep: removing it cleans what is left
+                        // (shims whose program is gone, its package folder, npm's staging folders) and succeeds.
+                        let ins = inspect(&self.prefix, cmd, pkg);
+                        if ins.path.is_none() || ins.problem.is_some() {
+                            let n = remove_leftovers(&ins.leftovers).map_err(|e| Refusal::new(pf::HARNESS_INSTALL, format!("{id}: {e}")))?;
+                            Self::note(&self.log, if n == 0 { format!("{id}: removed - nothing of it was left") } else { format!("{id}: removed what was left of it ({n} item(s))") });
+                            removed.push(id.to_string());
+                            continue;
+                        }
                         // Only a copy the user's own install makes redundant; the only copy there is stays.
                         if find_user_cli(&self.prefix, cmd).is_none() {
                             return Err(Refusal::new(pf::HARNESS_INSTALL, format!("{id}: there is no other copy on this PC, so the app's own is kept")));
@@ -270,8 +300,8 @@ impl FrameUnit for HarnessInstall {
                     e.request_id = env.request_id.clone();
                     return Ok(vec![e]);
                 }
-                let (update, runtime) = (req["update"].as_bool().unwrap_or(false), req["runtime"].as_bool().unwrap_or(false));
-                self.start(ids, update, runtime).map_err(|e| Refusal::new(pf::HARNESS_INSTALL, e))?;
+                let (update, runtime, repair) = (req["update"].as_bool().unwrap_or(false), req["runtime"].as_bool().unwrap_or(false), req["repair"].as_bool().unwrap_or(false));
+                self.start(ids, update, runtime, repair).map_err(|e| Refusal::new(pf::HARNESS_INSTALL, e))?;
                 (pf::HARNESS_INSTALL_RESULT, json!({ "started": true }))
             }
             other => return Err(Refusal::new(other, "not a harness install frame")),
@@ -338,6 +368,160 @@ fn find_npm(prefix: &Path) -> Option<PathBuf> {
     find_user_cli(prefix, "npm").or_else(|| find_private_cli(prefix, "npm"))
 }
 
+// ---- what the files say (ticket cb8e3048) ----
+
+/// What the files on disk say about one CLI, read without starting it.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Inspect {
+    /// The command a launch runs (the first on PATH, the app's own copy last); None = there is none.
+    path: Option<PathBuf>,
+    /// Why it cannot run although traces of it are there; None = nothing the files show is wrong.
+    problem: Option<String>,
+    /// What a repair or an uninstall removes first: shims whose program is gone, the package folder of a CLI with no working
+    /// command, npm's half-renamed staging folders. Never a working copy.
+    leftovers: Vec<PathBuf>,
+}
+
+/// Every folder a command or its leftovers can be in: the PATH (the user's dirs) and the app's own tool folder.
+fn search_dirs(prefix: &Path) -> Vec<PathBuf> {
+    let cur = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for d in std::env::split_paths(&cur).chain(prefix_dirs(prefix)) {
+        if !d.as_os_str().is_empty() && !dirs.iter().any(|x| infantry_proc::user_path::same_dir(x, &d)) {
+            dirs.push(d);
+        }
+    }
+    dirs
+}
+
+/// Whether [text] (a shim's script or a link's target) points into npm package [pkg].
+fn names_package(text: &str, pkg: &str) -> bool {
+    text.replace('\\', "/").contains(&format!("node_modules/{pkg}"))
+}
+
+/// The program an npm `.cmd` shim runs (`"%dp0%\node_modules\...\cli.js"`), when [path] is one.
+fn shim_program(path: &Path) -> Option<PathBuf> {
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")) {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    infantry_harness::shim::shim_target(path, &text)
+}
+
+/// The npm global `node_modules` folders that sit with command folder [dir]: `<dir>/node_modules` (Windows prefix layout) and
+/// `<dir>/../lib/node_modules` (Unix: `<prefix>/bin`).
+fn module_roots(dir: &Path) -> Vec<PathBuf> {
+    let mut v = vec![dir.join("node_modules")];
+    if let Some(up) = dir.parent() {
+        v.push(up.join("lib").join("node_modules"));
+    }
+    v
+}
+
+fn package_dir(root: &Path, pkg: &str) -> PathBuf {
+    pkg.split('/').fold(root.to_path_buf(), |p, seg| p.join(seg))
+}
+
+/// npm's staging folders for [pkg] under [root] (`node_modules/@scope/.name-AbC123`): what an interrupted install leaves, and
+/// what makes the next one fail with ENOTEMPTY.
+fn staging_dirs(root: &Path, pkg: &str) -> Vec<PathBuf> {
+    let dir = package_dir(root, pkg);
+    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name().map(|n| n.to_string_lossy().into_owned())) else { return Vec::new() };
+    let lead = format!(".{name}-");
+    std::fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&lead) && e.path().is_dir())
+        .map(|e| e.path())
+        .collect()
+}
+
+/// The shim files of [cmd] in [dir] that point into [pkg] (`<cmd>.cmd`, `<cmd>.ps1`, `<cmd>`, or a link): npm writes all of them.
+fn shims_of(dir: &Path, cmd: &str, pkg: &str) -> Vec<PathBuf> {
+    [format!("{cmd}.cmd"), format!("{cmd}.ps1"), cmd.to_string()]
+        .into_iter()
+        .map(|n| dir.join(n))
+        .filter(|f| match std::fs::symlink_metadata(f) {
+            Ok(m) if m.file_type().is_symlink() => std::fs::read_link(f).is_ok_and(|t| names_package(&t.to_string_lossy(), pkg)),
+            Ok(m) if m.is_file() => std::fs::read(f).is_ok_and(|b| names_package(&String::from_utf8_lossy(&b), pkg)),
+            _ => false,
+        })
+        .collect()
+}
+
+/// What is left of [pkg] in command folder [dir] when its program is gone there: its shims, its package folder, npm's staging.
+fn leftovers_in(dir: &Path, cmd: &str, pkg: &str) -> Vec<PathBuf> {
+    let mut v = shims_of(dir, cmd, pkg);
+    for root in module_roots(dir) {
+        let pd = package_dir(&root, pkg);
+        if pd.is_dir() {
+            v.push(pd);
+        }
+        v.extend(staging_dirs(&root, pkg));
+    }
+    v
+}
+
+/// The state of CLI [cmd] (npm package [pkg]) from the files alone.
+fn inspect(prefix: &Path, cmd: &str, pkg: &str) -> Inspect {
+    let path = find_cli(prefix, cmd);
+    let mut out = Inspect { path: path.clone(), ..Inspect::default() };
+    match &path {
+        Some(p) => {
+            let dir = p.parent().unwrap_or(Path::new(""));
+            if let Some(target) = shim_program(p).filter(|t| !t.exists()) {
+                out.problem = Some(format!("{} is there but the program it runs is gone ({})", p.display(), target.display()));
+                out.leftovers = leftovers_in(dir, cmd, pkg);
+            } else if cfg!(windows) && p.extension().is_none() && std::fs::read(p).is_ok_and(|b| b.starts_with(b"#!")) {
+                // Only npm's sh shim is left (the `.cmd` was deleted): Windows cannot run it.
+                out.problem = Some(format!("only {} is left, a shell script Windows cannot run", p.display()));
+                out.leftovers = leftovers_in(dir, cmd, pkg);
+            }
+        }
+        None => {
+            let mut left: Vec<PathBuf> = Vec::new();
+            for d in search_dirs(prefix) {
+                // A link whose target is gone: `is_file` said no, but the link itself is there.
+                let link = d.join(cmd);
+                if std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) && !link.exists() {
+                    left.push(link);
+                }
+                for f in leftovers_in(&d, cmd, pkg) {
+                    if !left.contains(&f) {
+                        left.push(f);
+                    }
+                }
+            }
+            if !left.is_empty() {
+                let shown: Vec<String> = left.iter().take(3).map(|p| p.display().to_string()).collect();
+                out.problem = Some(format!("its command is gone but the install left {}{}", shown.join(", "), if left.len() > 3 { ", ..." } else { "" }));
+            }
+            out.leftovers = left;
+        }
+    }
+    out
+}
+
+/// Removes [paths] (files, links or folders). Returns how many were there.
+fn remove_leftovers(paths: &[PathBuf]) -> Result<usize, String> {
+    let mut n = 0;
+    for p in paths {
+        let Ok(m) = std::fs::symlink_metadata(p) else { continue };
+        let r = if m.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+        r.map_err(|e| format!("cannot remove {}: {e}", p.display()))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// The file a version probe of [path] reads: an npm shim's program, else the file itself.
+fn stamp_of(path: &Path) -> Stamp {
+    let file = shim_program(path).unwrap_or_else(|| path.to_path_buf());
+    let m = std::fs::metadata(file).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
 /// Removes the app's private copy of a CLI (its shims and its package folder). The user's own copy is never touched.
 fn remove_private(prefix: &Path, cmd: &str, pkg: &str) -> Result<(), String> {
     let mut gone = false;
@@ -375,7 +559,7 @@ fn read_version(path: &Path) -> Option<String> {
 
 // ---- installing ----
 
-fn run_install(prefix: &Path, log: &Arc<Mutex<Vec<String>>>, ids: &[String], update: bool, runtime: bool) {
+fn run_install(prefix: &Path, log: &Arc<Mutex<Vec<String>>>, ids: &[String], update: bool, runtime: bool, repair: bool) {
     let note = |s: String| HarnessInstall::note(log, s);
     let mut npm = find_npm(prefix);
     if npm.is_none() {
@@ -408,16 +592,36 @@ fn run_install(prefix: &Path, log: &Arc<Mutex<Vec<String>>>, ids: &[String], upd
     };
     let targets: Vec<&(&str, &str, &str, &str)> = KNOWN.iter().filter(|k| ids.is_empty() || ids.iter().any(|i| i == k.0)).collect();
     for (id, _, cmd, pkg) in targets {
-        if !update && find_cli(prefix, cmd).is_some() {
+        // Ticket cb8e3048: "already installed" means its command is there AND runs; a CLI whose files are there but broken is
+        // repaired (its leftovers removed, npm run again), never skipped.
+        let ins = inspect(prefix, cmd, pkg);
+        let why = match (&ins.problem, &ins.path) {
+            (Some(why), _) => Some(why.clone()),
+            (None, Some(p)) if !update || repair => read_version(p).is_none().then(|| format!("`{cmd} --version` failed")),
+            _ => None,
+        };
+        if !update && !repair && why.is_none() && ins.path.is_some() {
             note(format!("{id}: skipped - already installed"));
             continue;
         }
+        let repairing = repair || why.is_some();
+        if repairing {
+            note(format!("[{id}] repairing: {}", why.unwrap_or_else(|| "reinstalling from scratch".into())));
+            match remove_leftovers(&ins.leftovers) {
+                Ok(0) => {}
+                Ok(n) => note(format!("[{id}] removed {n} leftover(s): {}", ins.leftovers.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "))),
+                Err(e) => note(format!("[{id}] {e}; trying the install anyway")),
+            }
+        }
         note(format!("[{id}] npm install -g {pkg}"));
         match npm_install(&npm, prefix, pkg, log.clone()) {
-            Ok(()) => match find_cli(prefix, cmd).and_then(|p| read_version(&p)) {
-                Some(v) => note(format!("{id}: installed {v}")),
-                None => note(format!("{id}: failed - npm finished but {cmd} does not run")),
-            },
+            Ok(()) => {
+                let after = inspect(prefix, cmd, pkg);
+                match after.path.filter(|_| after.problem.is_none()).and_then(|p| read_version(&p)) {
+                    Some(v) => note(format!("{id}: installed {v}{}", if repairing { " (repaired)" } else { "" })),
+                    None => note(format!("{id}: failed - npm finished but {cmd} does not run")),
+                }
+            }
             Err(e) => note(format!("{id}: failed - {e}")),
         }
     }
@@ -756,11 +960,202 @@ exit 1
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+    /// A CLI that prints a version (runnable on Unix too: ticket cb8e3048 makes "installed" mean "it runs").
     fn fake_cli(dir: &Path, name: &str) -> PathBuf {
+        script(dir, name, if cfg!(windows) { "@echo 1.0.0\r\n" } else { "#!/bin/sh\necho 1.0.0\n" })
+    }
+
+    /// `<dir>/<name>` (`.cmd` on Windows) with [body], executable.
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         std::fs::create_dir_all(dir).unwrap();
         let f = dir.join(if cfg!(windows) { format!("{name}.cmd") } else { name.to_string() });
-        std::fs::write(&f, "echo 1.0.0").unwrap();
+        std::fs::write(&f, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         f
+    }
+
+    const BROKEN: &str = if cfg!(windows) { "@exit /b 1\r\n" } else { "#!/bin/sh\nexit 1\n" };
+    const CLAUDE_PKG: &str = "@anthropic-ai/claude-code";
+
+    /// A sandbox: `<root>/npm` is the only PATH dir (the registry merge disarmed), `<root>/harness-tools` the app's folder.
+    struct Sandbox {
+        root: PathBuf,
+        bin: PathBuf,
+        before: Option<std::ffi::OsString>,
+    }
+
+    impl Sandbox {
+        fn new(tag: &str) -> Sandbox {
+            let root = std::env::temp_dir().join(format!("inf-hi-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            // Unix npm layout: `<prefix>/bin/<cmd>` links into `<prefix>/lib/node_modules`; Windows: `<prefix>/<cmd>.cmd` + `<prefix>/node_modules`.
+            let bin = if cfg!(windows) { root.join("npm") } else { root.join("npm").join("bin") };
+            std::fs::create_dir_all(&bin).unwrap();
+            let before = std::env::var_os("PATH");
+            Self::pin(&bin);
+            Sandbox { root, bin, before }
+        }
+        fn pin(bin: &Path) {
+            std::env::set_var("PATH", bin);
+            infantry_proc::user_path::refresh_with(Vec::new, true);
+        }
+        fn prefix(&self) -> PathBuf {
+            self.root.join("harness-tools")
+        }
+        fn install(&self) -> Arc<HarnessInstall> {
+            let u = HarnessInstall::new(&self.root, Arc::new(|| {}), Arc::new(|| {}));
+            Self::pin(&self.bin); // `new` merges the registry PATH back in (the machine's real CLIs): take it out again
+            u
+        }
+        fn modules(&self) -> PathBuf {
+            if cfg!(windows) { self.bin.join("node_modules") } else { self.bin.parent().unwrap().join("lib").join("node_modules") }
+        }
+        /// npm's layout for claude: the package folder with its `cli.js`, and the shims that run it.
+        fn npm_claude(&self) -> PathBuf {
+            let pkg = package_dir(&self.modules(), CLAUDE_PKG);
+            std::fs::create_dir_all(&pkg).unwrap();
+            std::fs::write(pkg.join("cli.js"), "console.log('2.0.0')").unwrap();
+            if cfg!(windows) {
+                std::fs::write(self.bin.join("claude.cmd"), "@ECHO off\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n").unwrap();
+                std::fs::write(self.bin.join("claude.ps1"), "& \"node$exe\"  \"$basedir/node_modules/@anthropic-ai/claude-code/cli.js\" $args").unwrap();
+                std::fs::write(self.bin.join("claude"), "#!/bin/sh\nexec node  \"$basedir/node_modules/@anthropic-ai/claude-code/cli.js\" \"$@\"\n").unwrap();
+            } else {
+                #[cfg(unix)]
+                std::os::unix::fs::symlink("../lib/node_modules/@anthropic-ai/claude-code/cli.js", self.bin.join("claude")).unwrap();
+            }
+            pkg
+        }
+        fn row(&self, r: &Value) -> Value {
+            r["harnesses"].as_array().unwrap().iter().find(|h| h["id"] == "claude").unwrap().clone()
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            restore_path(self.before.take());
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn owner_ctx() -> FrameCtx {
+        FrameCtx { conn_id: 1, owner: true, bus: infantry_core::bus::EventBus::default() }
+    }
+
+    /// Ticket cb8e3048: a CLI that stops running reads broken (not a cached "installed"), and Install repairs it instead of skipping.
+    #[test]
+    fn a_cli_that_stops_running_reads_broken_and_install_runs_npm_again() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sb = Sandbox::new("broken");
+        let cli = script(&sb.bin, "claude", if cfg!(windows) { "@echo 2.0.0\r\n" } else { "#!/bin/sh\necho 2.0.0\n" });
+        let u = sb.install();
+        let ok = sb.row(&u.report());
+        assert_eq!((ok["state"].as_str(), ok["installedVersion"].as_str(), ok["repair"].as_bool()), (Some("installed"), Some("2.0.0"), Some(false)), "{ok}");
+        script(&sb.bin, "claude", BROKEN);
+        let bad = sb.row(&u.report());
+        assert_eq!((bad["state"].as_str(), bad["repair"].as_bool()), (Some("broken"), Some(true)), "{bad}");
+        assert!(bad["problem"].as_str().unwrap().contains("--version"), "{bad}");
+        // The served answer (files + the probe cache) shows it too, with no probe on the caller's thread.
+        assert_eq!(sb.row(&u.status_report())["state"], "broken");
+        // A plain Install no longer says "skipped - already installed": it repairs (the fake npm fails, so the line is a failure).
+        script(&sb.bin, "npm", BROKEN);
+        let log: Arc<Mutex<Vec<String>>> = Arc::default();
+        run_install(&sb.prefix(), &log, &["claude".to_string()], false, false, false);
+        let l = log.lock().unwrap().clone();
+        assert!(l.iter().any(|x| x.starts_with("[claude] repairing: ")), "{l:?}");
+        assert!(l.iter().any(|x| x.starts_with("claude: failed - npm exited")), "{l:?}");
+        assert!(!l.iter().any(|x| x.contains("skipped")), "{l:?}");
+        drop(cli);
+    }
+
+    /// Ticket cb8e3048: a deleted CLI reads missing at once in the served status (no 5-minute stale snapshot).
+    #[test]
+    fn a_deleted_cli_reads_missing_at_once() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sb = Sandbox::new("deleted");
+        let cli = fake_cli(&sb.bin, "claude");
+        let u = sb.install();
+        let t = Instant::now();
+        while u.snapshot.lock().unwrap().is_none() {
+            assert!(t.elapsed() < Duration::from_secs(20), "the warm-up probe never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(sb.row(&u.status_report())["state"], "installed");
+        std::fs::remove_file(&cli).unwrap();
+        let r = sb.row(&u.status_report());
+        assert_eq!((r["state"].as_str(), r["path"].is_null()), (Some("missing"), true), "{r}");
+        assert!(u.launch_problem("claude").unwrap().contains("not installed"), "a start is refused in plain words");
+        assert_eq!(u.launch_problem("stub"), None, "an id the installer does not know is not its business");
+    }
+
+    /// Ticket cb8e3048: npm's shims left behind with the package folder deleted read broken; a start is refused pointing at Repair;
+    /// Uninstall cleans what is left (shims, staging folder) and succeeds, after which it reads missing.
+    #[test]
+    fn a_deleted_npm_package_reads_broken_and_uninstall_cleans_its_leftovers() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sb = Sandbox::new("leftover");
+        let pkg = sb.npm_claude();
+        let u = sb.install();
+        // A whole install: the files show nothing wrong (the fake shim cannot really run node, so no probe here).
+        assert_eq!(inspect(&sb.prefix(), "claude", CLAUDE_PKG), Inspect { path: Some(sb.bin.join(if cfg!(windows) { "claude.cmd" } else { "claude" })), ..Inspect::default() });
+        assert_eq!(u.launch_problem("claude"), None);
+        std::fs::remove_dir_all(&pkg).unwrap();
+        let staging = package_dir(&sb.modules(), "@anthropic-ai/.claude-code-AbC123");
+        std::fs::create_dir_all(&staging).unwrap();
+        let r = sb.row(&u.status_report());
+        assert_eq!((r["state"].as_str(), r["repair"].as_bool()), (Some("broken"), Some(true)), "{r}");
+        let why = u.launch_problem("claude").unwrap();
+        assert!(why.contains("broken") && why.contains("Repair"), "{why}");
+        let ins = inspect(&sb.prefix(), "claude", CLAUDE_PKG);
+        assert!(ins.leftovers.contains(&staging), "{:?}", ins.leftovers);
+        let ack = u.handle(&Envelope::new(pf::HARNESS_INSTALL, json!({"remove": ["claude"]}).to_string()), &owner_ctx()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&ack[0].data).unwrap()["removed"], json!(["claude"]));
+        assert!(!staging.exists());
+        assert!(std::fs::symlink_metadata(sb.bin.join("claude")).is_err(), "the shim that ran nothing is gone");
+        if cfg!(windows) {
+            assert!(!sb.bin.join("claude.cmd").exists() && !sb.bin.join("claude.ps1").exists());
+        }
+        let after = sb.row(&u.status_report());
+        assert_eq!(after["state"], "missing", "{after}");
+        // A second uninstall of a CLI with nothing left still succeeds.
+        assert!(u.handle(&Envelope::new(pf::HARNESS_INSTALL, json!({"remove": ["claude"]}).to_string()), &owner_ctx()).is_ok());
+    }
+
+    /// Ticket cb8e3048: Repair with a fake installer: the leftovers go first, npm runs, the CLI is back; repair=true reinstalls even a
+    /// working CLI, and a plain install of a working one is still skipped.
+    #[test]
+    fn repair_removes_the_leftovers_and_reinstalls() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sb = Sandbox::new("repair");
+        let pkg = sb.npm_claude();
+        std::fs::remove_dir_all(&pkg).unwrap();
+        // The fake npm "installs" claude: it writes a claude that prints 9.9.9 next to itself.
+        let npm_body = if cfg!(windows) {
+            "@echo off\r\n> \"%~dp0claude.cmd\" echo @echo 9.9.9\r\nexit /b 0\r\n".to_string()
+        } else {
+            "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '#!/bin/sh\\necho 9.9.9\\n' > \"$d/claude\"\nchmod +x \"$d/claude\"\n".to_string()
+        };
+        script(&sb.bin, "npm", &npm_body);
+        let log: Arc<Mutex<Vec<String>>> = Arc::default();
+        run_install(&sb.prefix(), &log, &["claude".to_string()], false, false, true);
+        let l = log.lock().unwrap().clone();
+        assert!(l.iter().any(|x| x.starts_with("[claude] repairing: ") && x.contains("gone")), "{l:?}");
+        assert!(l.iter().any(|x| x.starts_with("[claude] removed ")), "{l:?}");
+        assert_eq!(l.last().map(String::as_str), Some("claude: installed 9.9.9 (repaired)"), "{l:?}");
+        let u = sb.install();
+        assert_eq!(sb.row(&u.report())["state"], "installed");
+        assert_eq!(u.launch_problem("claude"), None);
+        // A plain install of a CLI that works: nothing to do. Repair: npm runs again anyway.
+        log.lock().unwrap().clear();
+        run_install(&sb.prefix(), &log, &["claude".to_string()], false, false, false);
+        assert_eq!(*log.lock().unwrap(), vec!["claude: skipped - already installed".to_string()]);
+        log.lock().unwrap().clear();
+        run_install(&sb.prefix(), &log, &["claude".to_string()], false, false, true);
+        let l = log.lock().unwrap().clone();
+        assert!(l.contains(&"[claude] repairing: reinstalling from scratch".to_string()) && l.last().is_some_and(|x| x.ends_with("(repaired)")), "{l:?}");
     }
 
     fn restore_path(before: Option<std::ffi::OsString>) {
@@ -817,7 +1212,7 @@ exit 1
         let before = std::env::var_os("PATH");
         std::env::set_var("PATH", &user_dir);
         let log: Arc<Mutex<Vec<String>>> = Arc::default();
-        run_install(&prefix, &log, &["codex".to_string()], false, false);
+        run_install(&prefix, &log, &["codex".to_string()], false, false, false);
         assert_eq!(*log.lock().unwrap(), vec!["codex: skipped - already installed".to_string()]);
         let u = HarnessInstall::new(&root, Arc::new(|| {}), Arc::new(|| {}));
         std::env::set_var("PATH", &user_dir);

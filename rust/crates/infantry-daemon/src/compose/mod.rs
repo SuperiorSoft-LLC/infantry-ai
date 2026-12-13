@@ -1040,6 +1040,11 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         })
     });
     tools.set_harness_install(harness_install.clone());
+    // Ticket cb8e3048: a local start of a harness whose CLI is gone or broken is refused with a pointer to Repair.
+    daemon.set_cli_problem({
+        let h = Arc::downgrade(&harness_install);
+        Arc::new(move |id| h.upgrade().and_then(|h| h.launch_problem(id)))
+    });
     units.push(cli_locations::CliLocations::new(db.clone(), harness_install.clone()));
     units.push(harness_install);
     units.push(harness_list);

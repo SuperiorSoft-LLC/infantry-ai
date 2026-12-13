@@ -33,6 +33,7 @@ import {
   STARTER_PROJECT,
   statusText,
   installed,
+  broken,
   isLocalRunner,
   LOCAL_RUNNER,
   type CatalogGroup,
@@ -366,8 +367,8 @@ function Wizard({ report, secrets, providers, catalog, recheck, onClose, st, tit
         (pickedInstalled ? (
           <Button onClick={() => setStep("sign-in")}>Next</Button>
         ) : (
-          <Button disabled={report.busy || !pick} onClick={() => pick && installHarnesses(st.install, [pick])}>
-            {report.busy ? "Installing..." : `Install ${picked?.label ?? ""}`.trim()}
+          <Button disabled={report.busy || !pick} onClick={() => pick && installHarnesses(st.install, [pick], { repair: !!picked && broken(picked) })}>
+            {report.busy ? (picked && broken(picked) ? "Repairing..." : "Installing...") : `${picked && broken(picked) ? "Repair" : "Install"} ${picked?.label ?? ""}`.trim()}
           </Button>
         ))}
       {/* An optional sign-in never blocks: Continue tries the first agent, which says plainly if it cannot answer. */}

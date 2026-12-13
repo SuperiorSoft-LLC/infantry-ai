@@ -11,8 +11,12 @@ export interface HarnessInstallStatus {
   id: string;
   label: string;
   npmPackage: string;
-  /** installed | missing | unreadable (found, version could not be read) | outdated | user-managed */
+  /** installed | missing | broken (traces left but it cannot run: see problem; Repair fixes it) | outdated | user-managed */
   state: string;
+  /** Why a broken CLI cannot run (its program was deleted, `--version` fails), in the daemon's words. */
+  problem?: string | null;
+  /** The daemon offers a repair: reinstall from scratch after removing what is left. */
+  repair?: boolean;
   installedVersion?: string | null;
   path?: string | null;
   managed?: boolean;
@@ -55,7 +59,10 @@ export const STARTER_PROJECT = "My first project";
 /** The first agent's task: short, so the reply arrives fast and costs next to nothing. */
 export const HELLO_PROMPT = "Say hello in one short sentence and tell me you are ready to help.";
 
-export const installed = (s: HarnessInstallStatus): boolean => !!s.path && s.state !== "missing";
+export const installed = (s: HarnessInstallStatus): boolean => !!s.path && s.state !== "missing" && s.state !== "broken";
+
+/** A CLI whose files are left but which cannot run (ticket cb8e3048): it gets Repair, never a stale "Installed". */
+export const broken = (s: HarnessInstallStatus): boolean => s.state === "broken" || !!s.repair;
 
 /** The free models [id] offers: the provider's default and listed models, plus the catalog groups, whose id contains "free". */
 export function freeModels(id: string, providers: HarnessInfo[], catalog: CatalogGroup[] = []): string[] {
@@ -257,6 +264,8 @@ export function statusText(s: HarnessInstallStatus): string {
       return "Outdated" + versionSuffix(s) + (s.wanted ?? s.latest ? ` (want ${s.wanted ?? s.latest})` : "");
     case "missing":
       return "Not installed";
+    case "broken":
+      return `Missing or broken${s.problem ? `: ${s.problem}` : ""}. Press Repair.`;
     case "user-managed":
       return s.installedVersion ? "Your install: works" + versionSuffix(s) : `Your install: ${s.note ?? "the check failed"}`;
     default:
@@ -265,7 +274,7 @@ export function statusText(s: HarnessInstallStatus): string {
 }
 
 /** The button label for [s], or null when there is nothing to do. */
-export const action = (s: HarnessInstallStatus): string | null => (s.state === "missing" ? "Install" : s.state === "outdated" ? "Update" : null);
+export const action = (s: HarnessInstallStatus): string | null => (broken(s) ? "Repair" : s.state === "missing" ? "Install" : s.state === "outdated" ? "Update" : null);
 
 export interface InstallOutcome {
   ok: boolean;

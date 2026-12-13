@@ -114,7 +114,7 @@ Tickets:
                       anything else is refused. Setting processes.autoReap (default off) reaps rogue ones on a timer
   agent-def list|show <id>|enable <id>|disable <id>   The agent registry: every agent (built-in roles, plugin
                       agents), one in full, or the user's enable/disable (refused for an agent caller)
-  harness-status      Which harness CLIs are installed / missing / outdated; harness-install [id...] [--update] installs them via npm
+  harness-status      Which harness CLIs are installed / missing / outdated; harness-install [id...] [--update] [--repair] [--remove] installs (repairs, removes) them via npm
   epics --project <id> List that project's epics, with each one's goal and story count
   epic show <id|prefix> [--project <id>]   One epic: its title, then its tickets as ID | STATUS | TITLE | AGENT
   epic create --title <t> [--desc <d>] [--project <id>]   Save an epic; prints its id

@@ -413,6 +413,9 @@ pub struct Daemon {
     provider_env: std::sync::OnceLock<Arc<dyn Fn(&str) -> Vec<(String, String)> + Send + Sync>>,
     /// HARNESS-OVERRIDE-USE-1: the owner's saved CLI location for a harness id (`cli.executable.<id>`), None = not set.
     cli_override: std::sync::OnceLock<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
+    /// Ticket cb8e3048: why a harness id's CLI cannot start on this machine (gone, or its program deleted), read from the files
+    /// without starting it; None = it looks fine, or the id is not one the installer knows. Unset = no check.
+    cli_problem: std::sync::OnceLock<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
     /// The default context limit for a session the spawn did not pin: `(project, role)` to `(tokens, source)`; 0 tokens = off.
     context_default: std::sync::OnceLock<ContextDefault>,
     /// PARITY-AUDIT-1 #28: the start allowlists `(models, roles)`, read at each start; unset or empty = everything allowed.
@@ -556,6 +559,7 @@ impl Daemon {
             env_extra: std::sync::OnceLock::new(),
             provider_env: std::sync::OnceLock::new(),
             cli_override: std::sync::OnceLock::new(),
+            cli_problem: std::sync::OnceLock::new(),
             context_default: std::sync::OnceLock::new(),
             start_allow: std::sync::OnceLock::new(),
             lender: std::sync::OnceLock::new(),
@@ -1645,6 +1649,11 @@ impl Daemon {
         let _ = self.cli_override.set(f);
     }
 
+    /// Where a local start asks whether the harness CLI is there and whole (ticket cb8e3048).
+    pub fn set_cli_problem(&self, f: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>) {
+        let _ = self.cli_problem.set(f);
+    }
+
     pub fn set_provider_env(&self, f: Arc<dyn Fn(&str) -> Vec<(String, String)> + Send + Sync>) {
         let _ = self.provider_env.set(f);
     }
@@ -1768,6 +1777,13 @@ impl Daemon {
         } else {
             saved_program(&e.rec.provider, self.cli_override.get().and_then(|f| f(&e.rec.provider)))?
         };
+        // Ticket cb8e3048: a CLI that is gone (or whose program was deleted) is refused here in plain words that point at
+        // Repair, instead of a process start that fails obscurely. A saved location was already checked above.
+        if program.is_none() && entry.kind != "remote" {
+            if let Some(why) = self.cli_problem.get().and_then(|f| f(&e.rec.provider)) {
+                return Err(why);
+            }
+        }
         let req = OpenRequest {
             program,
             runner: entry.runner,

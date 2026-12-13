@@ -451,16 +451,17 @@ fn harness_tool_catalog() -> Vec<ToolInfo> {
     vec![
         ToolInfo {
             name: "infantry_harness_status".into(),
-            description: "Which harness CLIs are installed on the daemon's machine, their versions, where each runs from, and whether Node/npm is there: the report the setup wizard shows (harness_install_status). Install missing ones with infantry_harness_install.".into(),
+            description: "Which harness CLIs are installed on the daemon's machine, their versions, where each runs from, and whether Node/npm is there: the report the setup wizard shows (harness_install_status). state is installed, missing, or broken (traces left but it cannot run: problem says why, repair is true). Install missing ones and repair broken ones with infantry_harness_install.".into(),
             input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
             read_only: true,
         },
         ToolInfo {
             name: "infantry_harness_install".into(),
-            description: "Owner only. Start installing harness CLIs on the daemon's machine into Infantry AI's own folder (no admin rights; the user's own installs are never shadowed). ids: which ones (default: every missing one). update=true also refreshes outdated ones. Runs in the background: poll infantry_harness_status until it is no longer busy. Sign-in stays the user's.".into(),
+            description: "Owner only. Start installing harness CLIs on the daemon's machine into Infantry AI's own folder (no admin rights; the user's own installs are never shadowed). ids: which ones (default: every missing one). update=true also refreshes outdated ones. repair=true reinstalls from scratch: removes what a deleted or broken CLI left (shims, its npm folder, npm staging folders) and runs the installer again; a plain install already repairs a broken one. Runs in the background: poll infantry_harness_status until it is no longer busy. Sign-in stays the user's.".into(),
             input_schema: json!({"type": "object", "properties": {
                 "ids": {"type": "array", "items": {"type": "string"}, "description": "Harness ids (infantry_harness_status lists them). Default: all missing."},
-                "update": {"type": "boolean", "description": "Also update outdated CLIs (default false)."}}, "additionalProperties": false}),
+                "update": {"type": "boolean", "description": "Also update outdated CLIs (default false)."},
+                "repair": {"type": "boolean", "description": "Reinstall from scratch after removing the leftovers of a deleted or broken CLI (default false)."}}, "additionalProperties": false}),
             read_only: false,
         },
     ]
@@ -472,7 +473,7 @@ fn harness_tool_call(h: &super::harness_install::HarnessInstall, name: &str, arg
         "infantry_harness_install" if !owner => Some(ToolResult::err("infantry_harness_install refused: installing software on the daemon's machine needs the owner credential; agents do not hold it")),
         "infantry_harness_install" => {
             let ids: Vec<String> = args.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
-            Some(match h.begin(ids, matches!(args.get("update"), Some(Value::Bool(true)))) {
+            Some(match h.begin(ids, matches!(args.get("update"), Some(Value::Bool(true))), matches!(args.get("repair"), Some(Value::Bool(true)))) {
                 Ok(()) => ToolResult::ok(json!({"started": true}).to_string()),
                 Err(e) => ToolResult::err(format!("infantry_harness_install refused: {e}")),
             })

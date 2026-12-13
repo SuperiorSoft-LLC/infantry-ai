@@ -3,7 +3,7 @@
 // Ports Kotlin SetupWizardTest. The key-row and "unprobed sign-in" cases have no Rust twin: the Rust daemon reads a
 // harness's sign-in straight from its files (providers[].available), so there is no probe state to wait for.
 import { describe, expect, it } from "vitest";
-import { createHarnessInstallStore, installHarnesses, type Envelope, action, defaultPick, signInChoices, loginRow, installProgress, elapsedText, signInPhase, signInRow, tokenSecretName, firstModel, firstStep, followInstalled, installed, needed, nodeNote, opensNow, outcomeFor, statusText, unprobed, type HarnessInstallReport, type HarnessInstallStatus, type SecretRow } from "../src";
+import { createHarnessInstallStore, installHarnesses, type Envelope, action, broken, defaultPick, signInChoices, loginRow, installProgress, elapsedText, signInPhase, signInRow, tokenSecretName, firstModel, firstStep, followInstalled, installed, needed, nodeNote, opensNow, outcomeFor, statusText, unprobed, type HarnessInstallReport, type HarnessInstallStatus, type SecretRow } from "../src";
 
 const h = (id: string, isInstalled: boolean): HarnessInstallStatus => ({ id, label: id, npmPackage: `pkg-${id}`, state: isInstalled ? "installed" : "missing", path: isInstalled ? `/bin/${id}` : null });
 const report = (hs: HarnessInstallStatus[], npm: string | null = "/usr/bin/npm"): HarnessInstallReport => ({ harnesses: hs, prefixDir: "/p", npmPath: npm, nodeInstallable: false, busy: false, log: [] });
@@ -111,6 +111,17 @@ describe("setup wizard", () => {
     expect(action(h("claude", false))).toBe("Install");
     expect(action(h("claude", true))).toBeNull();
   });
+
+  // Ticket cb8e3048: a CLI whose files are left but which cannot run is never "Installed": it reads broken and offers Repair.
+  it("words a broken CLI with the daemon's reason and offers Repair, not a stale Installed", () => {
+    const b: HarnessInstallStatus = { ...h("claude", true), state: "broken", repair: true, problem: "claude.cmd is there but the program it runs is gone" };
+    expect(installed(b)).toBe(false);
+    expect(broken(b)).toBe(true);
+    expect(statusText(b)).toBe("Missing or broken: claude.cmd is there but the program it runs is gone. Press Repair.");
+    expect(action(b)).toBe("Repair");
+    expect(followInstalled("claude", report([b, h("codex", true)]))).toBe("codex");
+    expect(firstStep(report([b]))).toBe("harness");
+  });
 });
 
 describe("harness install store", () => {
@@ -126,6 +137,13 @@ describe("harness install store", () => {
     const before = sent.filter((e) => e.type === "harness_install_status").length;
     push({ type: "harness_install_result", data: JSON.stringify({ started: true }), requestId: sent[sent.length - 1].requestId });
     expect(sent.filter((e) => e.type === "harness_install_status").length).toBe(before + 1);
+  });
+
+  it("sends repair: true for a Repair, so the daemon reinstalls from scratch (ticket cb8e3048)", () => {
+    const sent: Envelope[] = [];
+    const s = createHarnessInstallStore({ sendFrame: (e: Envelope) => (sent.push(e), true), onFrame: () => () => undefined });
+    installHarnesses(s, ["claude"], { repair: true });
+    expect(JSON.parse(sent[sent.length - 1].data)).toEqual({ ids: ["claude"], update: false, runtime: false, repair: true });
   });
 
   it("shows the install as busy the moment it is sent, before any status answer (INSTALL-PROGRESS-2)", () => {

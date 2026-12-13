@@ -43,6 +43,8 @@ const FLAGS: &[(&str, Kind, &str)] = &[
     ("--out", Kind::Value, "--out expects a file path"),
     ("--allow-missing", Kind::Bool, ""),
     ("--update", Kind::Bool, ""),
+    ("--repair", Kind::Bool, ""),
+    ("--remove", Kind::Bool, ""),
     ("--check", Kind::Bool, ""),
     ("--live", Kind::Bool, ""),
     ("--profiles", Kind::Bool, ""),

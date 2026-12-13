@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
-//! `infantry harness-status` and `infantry harness-install [id...] [--update] [--runtime]` (Kotlin `HarnessInstallCli`):
+//! `infantry harness-status` and `infantry harness-install [id...] [--update] [--runtime] [--repair] [--remove]` (Kotlin `HarnessInstallCli`):
 //! the daemon's agent-CLI install report, and an install that prints the daemon's log lines until it ends. The install
 //! itself runs in the daemon (`harness_install`); this only starts it and follows `harness_install_status`.
-//! Exit 1 when a line says `<id>: failed - ...`.
+//! Exit 1 when a line says `<id>: failed - ...`. `--repair` reinstalls from scratch after removing what a deleted or broken CLI
+//! left; `--remove` uninstalls (for a gone or broken CLI: cleans what is left of it) and prints the daemon's answer.
 
 use super::args::Parsed;
 use super::conn::Envelope;
@@ -29,6 +30,9 @@ fn print_report(ctx: &mut Ctx, r: &Value) {
     for h in r["harnesses"].as_array().into_iter().flatten() {
         let v = h["installedVersion"].as_str().map(|v| format!(" {v}")).unwrap_or_default();
         ctx.out(format!("{:<10} {}{}  {}", h["id"].as_str().unwrap_or(""), h["state"].as_str().unwrap_or(""), v, h["path"].as_str().unwrap_or("")));
+        if let Some(why) = h["problem"].as_str() {
+            ctx.out(format!("{:<10} problem: {why} (repair: infantry harness-install {} --repair)", "", h["id"].as_str().unwrap_or("")));
+        }
     }
     ctx.out(format!("npm: {}", r["npmPath"].as_str().unwrap_or("not found")));
     ctx.out(format!("prefix: {}", r["prefixDir"].as_str().unwrap_or("")));
@@ -44,8 +48,16 @@ fn run_status(ctx: &mut Ctx, _: &Parsed) -> CmdResult {
 }
 
 fn run_install(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
+    if p.flag("remove") {
+        let body = json!({ "remove": p.args });
+        let ans = ctx.stream().request(&Envelope::new("harness_install", &body.to_string()), "harness_install_result", "harness_install", false)?;
+        ctx.out(ans.data.clone());
+        let r = status(ctx)?;
+        print_report(ctx, &r);
+        return Ok(0);
+    }
     let before = status(ctx)?["log"].as_array().map_or(0, Vec::len);
-    let body = json!({ "ids": p.args, "update": p.flag("update"), "runtime": p.flag("runtime") });
+    let body = json!({ "ids": p.args, "update": p.flag("update"), "runtime": p.flag("runtime"), "repair": p.flag("repair") });
     ctx.stream().request(&Envelope::new("harness_install", &body.to_string()), "harness_install_result", "harness_install", false)?;
     let start = Instant::now();
     let (mut printed, mut failed) = (before, false);
