@@ -60,6 +60,9 @@ jobs:
         with: { package_json_file: app/package.json }
       - uses: actions/setup-node@v4
         with: { node-version: '22', cache: pnpm, cache-dependency-path: app/pnpm-lock.yaml }
+      # stage.sh and the infantry-plugins stage scripts call `python`, which an ubuntu runner does not promise (only python3)
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: wasm32-wasip2 }
       - uses: Swatinem/rust-cache@v2
