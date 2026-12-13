@@ -5,7 +5,9 @@
 # scripts/bos-package.py, checks that no native file imports the dynamic VC++ runtime (scripts/bos-crt-check.py), signs
 # the package, and makes the GitHub release os-app-v<version> holding the .bosapp, its .sig, feed.json,
 # catalog-entry.json and public.key. AND-10: the same run also packs the page-only phone package (android-aarch64) into
-# the same feed.json.
+# the same feed.json. INFANTRY-LINUX-1: and the linux-x86_64 package the browser version (bos-server) runs: the `linux` job
+# builds the SAME infantry-distribution cdylib (libinfantry_distribution.so), the CLI and the plugins on Linux (a plugin's
+# native sidecar, such as Infantry_Sites, must be a Linux program), and the package job packs and signs it beside the others.
 #
 # Rules that keep the standalone app's updater safe (a workflow-text test pins them):
 #   1. The release is a PRERELEASE and never latest (`gh release create --prerelease --latest=false`): this repo's "latest"
@@ -41,7 +43,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # INFANTRY-LINUX-1: the Linux native part. ubuntu-22.04 (glibc 2.35) so the library loads on the bos-server image (Debian
+  # bookworm, glibc 2.36) and older. Same prod rule as the package job (SITES-ENV-1).
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    env: { INFANTRY_BUILD_ENV: prod }
+    steps:
+      - uses: actions/checkout@v4
+      - name: "Checkout the infantry-plugins repo (bundled-external.json plugins are built from it)"
+        uses: actions/checkout@v4
+        with: { repository: SuperiorSoft-LLC/infantry-plugins, path: infantry-plugins, token: '${{ secrets.INFANTRY_PLUGINS_TOKEN || github.token }}' }
+      - run: echo "INFANTRY_PLUGINS_REPO=$GITHUB_WORKSPACE/infantry-plugins" >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@v4
+        with: { package_json_file: app/package.json }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22', cache: pnpm, cache-dependency-path: app/pnpm-lock.yaml }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: wasm32-wasip2 }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rust }
+      - run: pnpm install --frozen-lockfile
+        working-directory: app
+      - name: Build the daemon library and the CLI (linux-x86_64)
+        working-directory: rust
+        env: { CARGO_BUILD_JOBS: '4' }
+        run: cargo build --release -p infantry-distribution -p infantry-cli
+      - name: Stage the plugins (Linux sidecars)
+        run: bash rust/plugins/stage.sh "$RUNNER_TEMP/linux/plugins" release
+      - name: The staged plugins carry no local or staging endpoint
+        run: bash scripts/check-staged-endpoints.sh "$RUNNER_TEMP/linux/plugins"
+      - name: Collect the native part
+        run: |
+          set -euo pipefail
+          target="$(cd rust && cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          cp "$target/release/libinfantry_distribution.so" "$target/release/infantry" "$RUNNER_TEMP/linux/"
+          # the OS loads the library through the app ABI; refuse a build that does not export it
+          for s in battalion_abi_version battalion_app_run battalion_app_stop; do nm -D --defined-only "$RUNNER_TEMP/linux/libinfantry_distribution.so" | grep -qw "$s" || { echo "::error::libinfantry_distribution.so does not export $s"; exit 1; }; done
+          ls -la "$RUNNER_TEMP/linux"
+      - uses: actions/upload-artifact@v4
+        with: { name: os-app-linux, path: '${{ runner.temp }}/linux', if-no-files-found: error }
+
   package:
+    needs: linux
     runs-on: windows-2022
     timeout-minutes: 90
     defaults: { run: { shell: bash } }
@@ -54,6 +99,9 @@ jobs:
         uses: actions/checkout@v4
         with: { repository: SuperiorSoft-LLC/infantry-plugins, path: infantry-plugins, token: '${{ secrets.INFANTRY_PLUGINS_TOKEN || github.token }}' }
       - run: echo "INFANTRY_PLUGINS_REPO=$GITHUB_WORKSPACE/infantry-plugins" >> "$GITHUB_ENV"
+      - name: The Linux native part (the linux job)
+        uses: actions/download-artifact@v4
+        with: { name: os-app-linux, path: '${{ runner.temp }}/linux' }
       - name: Version
         id: v
         run: |
@@ -110,6 +158,13 @@ jobs:
             notes="$notes SIGNED WITH A THROWAWAY KEY: not trusted by a real install."
           fi
           python scripts/bos-package.py "${args[@]}" --notes "$notes"
+          # INFANTRY-LINUX-1: the browser version's package (linux-x86_64): the SAME app.json, shell and key, the Linux library,
+          # CLI and plugins from the linux job. It joins the same feed.json.
+          linux=(--platform linux-x86_64 --library "$RUNNER_TEMP/linux/libinfantry_distribution.so" --cli "$RUNNER_TEMP/linux/infantry"
+                 --plugins "$RUNNER_TEMP/linux/plugins" --dist app/shell/dist --version "$VERSION" --out dist-bosapp
+                 --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/os-app-v${VERSION}/")
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then linux+=(--tauri-sign); fi
+          python scripts/bos-package.py "${linux[@]}" --notes "$notes"
           # AND-10: the phone package (android-aarch64): the SAME app.json, id and key, the page only (no lib/, no bin/), its shell
           # built to pair with the PC's daemon. It joins the same feed.json (one entry per platform), signed the same way.
           (cd app && VITE_INFANTRY_BOS_REMOTE=1 pnpm --filter ./shell exec vite build --outDir "$RUNNER_TEMP/shell-remote" --emptyOutDir)

@@ -9,7 +9,8 @@
   "contract": { "min": 1, "max": 1 },
   "minOs": "0.1.0",
   "process": {
-    "windows-x86_64": { "library": "lib/infantry_distribution.dll", "args": [], "env": {}, "envScrub": ["INFANTRY_", "AGENTHQ_"], "readyTimeoutMs": 60000, "stopTimeoutMs": 15000 }
+    "windows-x86_64": { "library": "lib/infantry_distribution.dll", "args": [], "env": {}, "envScrub": ["INFANTRY_", "AGENTHQ_"], "readyTimeoutMs": 60000, "stopTimeoutMs": 15000 },
+    "linux-x86_64": { "library": "lib/libinfantry_distribution.so", "args": [], "env": {}, "envScrub": ["INFANTRY_", "AGENTHQ_"], "readyTimeoutMs": 60000, "stopTimeoutMs": 15000 }
   },
   "ui": {
     "entry": "shell/dist/index.html",

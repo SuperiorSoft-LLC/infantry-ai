@@ -4,7 +4,7 @@
 """BOS-9: pack Infantry AI as a BattalionOS app.
 
   scripts/bos-package --library L --cli C --plugins P --dist S [--version V] [--out DIR] [--base-url URL]
-                      [--tauri-sign | --minisign-key FILE] [--notes TEXT] [--platform windows-x86_64]
+                      [--tauri-sign | --minisign-key FILE] [--notes TEXT] [--platform windows-x86_64|linux-x86_64]
 
   scripts/bos-package --page-only --dist S [--platform android-aarch64] ...   (AND-10: the phone package)
 
@@ -15,6 +15,11 @@ also admits ws:, wss:, http: and https: (the PC's address is only known at pairi
 
 Output in --out (default <repo>/dist-bosapp):
   infantry-ai-<version>-<platform>.bosapp       a zip: app.json, assets/icon.png, lib/ (the app library), bin/ (the CLI), plugins/, shell/dist/
+
+INFANTRY-LINUX-1: --platform linux-x86_64 packs the package the browser version (bos-server on Linux) runs: the SAME app.json
+(its process.linux-x86_64 names lib/libinfantry_distribution.so, the same infantry-distribution cdylib built for Linux), the
+Linux CLI as bin/infantry (the app.json written into that package names it), the same plugins/ and shell/dist/. It joins the
+same feed.json as the Windows package, signed with the same key.
   infantry-ai-<version>-<platform>.bosapp.sig   minisign signature of the zip
   feed.json                                     feed v1 (one platform entry) the Armory reads
   catalog-entry.json                            the catalog app entry, with the public key to pin
@@ -35,7 +40,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 PLATFORM = "windows-x86_64"
-EXE = {"windows-x86_64": ".exe"}
+EXE = {"windows-x86_64": ".exe", "linux-x86_64": ""}
 PAGE_PLATFORMS = ("android-aarch64",)
 # AND-10: a phone reaches the PC at an address known only at pairing (LAN, tailnet, a hosted daemon).
 REMOTE_CONNECT = ["ws:", "wss:", "http:", "https:"]
@@ -156,7 +161,13 @@ def add_tree(z, src, prefix):
     n = 0
     for p in sorted(Path(src).rglob("*")):
         if p.is_file() and not p.is_symlink():
-            z.write(p, f"{prefix}/{p.relative_to(src).as_posix()}")
+            rel = p.relative_to(src).as_posix()
+            # INFANTRY-LINUX-1: a plugin's native sidecar (<Module>/bin/...) must stay runnable on Linux; a zip made on Windows
+            # carries no execute bit unless it is set here.
+            if "bin" in rel.split("/")[:-1]:
+                write_program(z, p, f"{prefix}/{rel}")
+            else:
+                z.write(p, f"{prefix}/{rel}")
             n += 1
     return n
 
@@ -180,13 +191,36 @@ def page_manifest(manifest):
     return m
 
 
+def platform_manifest(manifest, platform):
+    """INFANTRY-LINUX-1: the app.json of one native package. The CLI's file is bin/infantry<ext> of THAT platform (app.json
+    names the Windows one); everything else is app.json as it is."""
+    if platform not in manifest.get("process", {}):
+        fail(f"packaging/app.json has no process.{platform}")
+    m = json.loads(json.dumps(manifest))
+    for c in m.get("cli", []):
+        if c.get("exec") == "bin/infantry.exe":
+            c["exec"] = f"bin/infantry{EXE[platform]}"
+    return m
+
+
+def write_program(z, src, arc):
+    """A native file that must stay runnable once unpacked (Unix mode 0755 in the zip; Windows ignores it)."""
+    info = zipfile.ZipInfo.from_file(src, arc)
+    info.external_attr = (0o100755 & 0xFFFF) << 16
+    # "made by Unix": the OS's unzip (the zip crate's unix_mode) reads the mode only then; Python on Windows writes 0 (FAT).
+    info.create_system = 3
+    info.compress_type = zipfile.ZIP_DEFLATED
+    with open(src, "rb") as f:
+        z.writestr(info, f.read())
+
+
 def build_zip(pkg, manifest, platform, library, cli, plugins, dist, icon):
     ext = EXE[platform]
     with zipfile.ZipFile(pkg, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("app.json", json.dumps(manifest, indent=2) + "\n")
         z.write(icon, manifest["icon"])
-        z.write(library, manifest["process"][platform]["library"])
-        z.write(cli, f"bin/infantry{ext}")
+        write_program(z, library, manifest["process"][platform]["library"])
+        write_program(z, cli, f"bin/infantry{ext}")
         if not add_tree(z, plugins, "plugins"):
             fail(f"{plugins} holds no files")
         if not add_tree(z, dist, "shell/dist"):
@@ -205,7 +239,7 @@ def need_file(p, what):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--page-only", action="store_true", help="AND-10: the page only (no lib/, bin/, plugins/), for a phone")
-    ap.add_argument("--library", help="the infantry-distribution library (target/<profile>/infantry_distribution.dll)")
+    ap.add_argument("--library", help="the infantry-distribution library (target/<profile>/infantry_distribution.dll; libinfantry_distribution.so for linux-x86_64)")
     ap.add_argument("--cli")
     ap.add_argument("--plugins", help="output of rust/plugins/stage.sh (official/<Module>/...)")
     ap.add_argument("--dist", required=True, help="the built shell (app/shell/dist)")
@@ -225,7 +259,7 @@ def main(argv=None):
             fail("--page-only takes no --library, --cli or --plugins (the phone package holds the page only)")
     else:
         if a.platform not in EXE:
-            fail(f"platform {a.platform} is not packed yet (windows-x86_64 only; android-aarch64 with --page-only)")
+            fail(f"platform {a.platform} is not packed yet ({', '.join(EXE)}; android-aarch64 with --page-only)")
         for v, w in ((a.library, "--library"), (a.cli, "--cli"), (a.plugins, "--plugins")):
             if not v:
                 fail(f"{w} is required (or --page-only)")
@@ -250,6 +284,7 @@ def main(argv=None):
         manifest = page_manifest(manifest)
         build_page_zip(pkg, manifest, dist, icon)
     else:
+        manifest = platform_manifest(manifest, a.platform)
         build_zip(pkg, manifest, a.platform, library, cli, plugins, dist, icon)
     # BOS-CRT: a native file that imports the dynamic VC++ runtime stops on a clean Windows (STATUS_DLL_NOT_FOUND).
     chk = subprocess.run([sys.executable, str(REPO / "scripts/bos-crt-check.py"), str(pkg)], capture_output=True, text=True)

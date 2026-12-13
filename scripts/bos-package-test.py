@@ -17,6 +17,8 @@ def run_packager(tmp, version="9.8.7"):
     inp = Path(tmp) / "in"
     (inp / "plugins/official/Mod").mkdir(parents=True)
     (inp / "plugins/official/Mod/module.json").write_text("{}")
+    (inp / "plugins/official/Mod/bin").mkdir()
+    (inp / "plugins/official/Mod/bin/mod-sidecar").write_bytes(b"sidecar")
     (inp / "dist").mkdir()
     (inp / "dist/index.html").write_text("<html></html>")
     (inp / "d.dll").write_bytes(b"MZ library")
@@ -122,6 +124,46 @@ class Package(unittest.TestCase):
             # state.dir is the folder the 0.7 app already uses, so nothing is moved
             self.assertEqual(m["state"]["dir"]["windows"], "%LOCALAPPDATA%\\SuperiorSoft\\InfantryAI-Rust")
 
+    def test_linux_package_holds_the_so_and_the_linux_cli_and_joins_the_same_feed(self):
+        """INFANTRY-LINUX-1: linux-x86_64 for the browser version (bos-server): same app.json, the .so, bin/infantry."""
+        feedmod = load("bos-feed")
+        with tempfile.TemporaryDirectory() as tmp:
+            r, out = run_packager(tmp)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            inp = Path(tmp) / "in"
+            (inp / "libd.so").write_bytes(b"\x7fELF library")
+            (inp / "infantry").write_bytes(b"\x7fELF cli")
+            base = "https://github.com/o/r/releases/download/os-app-v9.8.7/"
+            r = subprocess.run([sys.executable, str(SCRIPT), "--platform", "linux-x86_64", "--library", str(inp / "libd.so"), "--cli", str(inp / "infantry"),
+                                "--plugins", str(inp / "plugins"), "--dist", str(inp / "dist"), "--version", "9.8.7", "--out", str(out), "--base-url", base],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with zipfile.ZipFile(out / "infantry-ai-9.8.7-linux-x86_64.bosapp") as z:
+                names = z.namelist()
+                m = json.loads(z.read("app.json"))
+                modes = {i.filename: (i.external_attr >> 16) & 0o777 if i.create_system == 3 else None for i in z.infolist()}
+            self.assertEqual(m["process"]["linux-x86_64"]["library"], "lib/libinfantry_distribution.so")
+            self.assertIn("lib/libinfantry_distribution.so", names)
+            self.assertEqual(m["cli"][0]["exec"], "bin/infantry")
+            self.assertIn("bin/infantry", names)
+            self.assertEqual(modes["bin/infantry"], 0o755)
+            self.assertEqual(modes["lib/libinfantry_distribution.so"], 0o755)
+            self.assertEqual(modes["plugins/official/Mod/bin/mod-sidecar"], 0o755)  # a plugin's native sidecar stays runnable
+            self.assertFalse([n for n in names if n.endswith((".dll", ".exe"))], names)
+            self.assertIn("plugins/official/Mod/module.json", names)
+            self.assertIn("shell/dist/index.html", names)
+            # the rest of app.json is the one every package carries (the Windows package still names bin/infantry.exe)
+            base_m = json.loads((REPO / "packaging/app.json").read_text(encoding="utf-8"))
+            for k in ("id", "name", "publisher", "contract", "process", "state", "permissions", "ui"):
+                self.assertEqual(m[k], base_m[k], k)
+            with zipfile.ZipFile(out / "infantry-ai-9.8.7-windows-x86_64.bosapp") as z:
+                self.assertEqual(json.loads(z.read("app.json"))["cli"][0]["exec"], "bin/infantry.exe")
+            d = json.loads((out / "feed.json").read_text())
+            self.assertEqual(sorted(d["platforms"]), ["linux-x86_64", "windows-x86_64"])
+            d["platforms"]["windows-x86_64"]["url"] = base + "infantry-ai-9.8.7-windows-x86_64.bosapp"
+            (out / "feed.json").write_text(json.dumps(d))
+            self.assertEqual(sorted(feedmod.build_feed(out, "o/r", (out / "public.key").read_text())["platforms"]), ["linux-x86_64", "windows-x86_64"])
+
     def test_a_missing_input_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = subprocess.run([sys.executable, str(SCRIPT), "--library", str(Path(tmp) / "no.dll"), "--cli", "x", "--plugins", tmp, "--dist", tmp], capture_output=True, text=True)
@@ -222,6 +264,12 @@ class Workflows(unittest.TestCase):
         self.assertEqual(len(uploads), 1)
         self.assertTrue(uploads[0].startswith('gh release upload "$ch" ') and uploads[0].endswith("feed.json\" --clobber"), uploads[0])
         self.assertIn("ch=bos-prerelease", code)
+        # INFANTRY-LINUX-1: the browser version's package is built on Linux and packed into the same feed, signed the same way
+        self.assertEqual(d["jobs"]["package"]["needs"], "linux")
+        self.assertTrue(d["jobs"]["linux"]["runs-on"].startswith("ubuntu-"))
+        self.assertEqual(d["jobs"]["linux"]["env"]["INFANTRY_BUILD_ENV"], "prod")
+        self.assertIn("--platform linux-x86_64", code)
+        self.assertIn("libinfantry_distribution.so", code)
         for s in d["jobs"].values():
             self.assertNotIn("workflow_call", str(s))
 
