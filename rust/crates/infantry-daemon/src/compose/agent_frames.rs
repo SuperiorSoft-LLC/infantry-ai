@@ -183,7 +183,7 @@ impl AgentFrames {
             Some(_) => None,
             None => existing.as_ref().and_then(|e| e.runner.clone()),
         };
-        let stored = AgentProfile { id: Some(id.clone()), name, role, provider, model, instructions, project_id, effort, trait_ids, skill_ids, runner };
+        let stored = AgentProfile { id: Some(id.clone()), name, role, provider, model, instructions, project_id, effort, trait_ids, skill_ids, runner, last_activity: None };
         self.profiles.save_agent(&stored, super::now_ms())?;
         self.profiles.agent(&id)?.ok_or_else(|| format!("profile {id} was saved but cannot be read back"))
     }

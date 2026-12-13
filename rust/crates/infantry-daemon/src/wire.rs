@@ -31,6 +31,8 @@ pub const REPLAY_GAP: &str = "replay_gap";
 pub const REPLAY_DONE: &str = "replay_done";
 pub const AGENT_LIST: &str = "agent_list";
 pub const AGENTS: &str = "agents";
+/// AGENT-ACTIVITY-1: one agent profile, pushed when its last activity moves (a session of it was removed).
+pub const AGENT: &str = "agent";
 pub const PROJECT_LIST: &str = "project_list";
 pub const PROJECTS: &str = "projects";
 pub const PROJECT_GET: &str = "project_get";

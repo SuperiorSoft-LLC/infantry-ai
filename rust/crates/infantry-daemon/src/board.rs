@@ -7,7 +7,7 @@
 //!
 //! A connection is opened per request (a listing is rare and the file is small); no file = no projects.
 
-use infantry_protocol::agents::AgentProfile;
+use infantry_protocol::agents::{AgentActivity, AgentProfile};
 use infantry_protocol::projects::{Project, RoutingRule};
 use rusqlite::{Connection, OpenFlags, Row};
 use std::path::{Path, PathBuf};
@@ -17,9 +17,15 @@ pub const DB_FILE: &str = "infantry.db";
 /// How long a read waits on a db another process is writing.
 pub const BUSY_TIMEOUT_MS: u64 = 5_000;
 
+#[derive(Clone)]
 pub struct Board {
     db: PathBuf,
 }
+
+/// AGENT-ACTIVITY-1: one row per agent, its newest turn across all its sessions. Its own table (not a column of
+/// `agents`), so the Kotlin-shaped profile rows stay as they are; created on the first write.
+const ACTIVITY_TABLE: &str = "CREATE TABLE IF NOT EXISTS agent_activity (agent_id TEXT NOT NULL PRIMARY KEY, at INTEGER NOT NULL,
+    session_id TEXT NOT NULL, ticket_id TEXT)";
 
 /// A JSON column, or its default when it is empty or not JSON (one bad row does not cost the listing).
 fn json<T: serde::de::DeserializeOwned + Default>(row: &Row, col: &str) -> T {
@@ -63,6 +69,7 @@ fn agent(row: &Row) -> rusqlite::Result<AgentProfile> {
         trait_ids: list("trait_ids"),
         skill_ids: list("skill_ids"),
         runner: opt(row, "runner"),
+        last_activity: None,
     })
 }
 
@@ -133,6 +140,9 @@ impl Board {
         if !Self::has_table(&c, "agents") {
             return Ok(false);
         }
+        if Self::has_table(&c, "agent_activity") {
+            c.execute("DELETE FROM agent_activity WHERE agent_id = ?1", [id]).map_err(|e| e.to_string())?;
+        }
         Ok(c.execute("DELETE FROM agents WHERE id = ?1", [id]).map_err(|e| e.to_string())? > 0)
     }
 
@@ -144,7 +154,35 @@ impl Board {
         }
         let mut st = c.prepare("SELECT * FROM agents ORDER BY name ASC, id ASC").map_err(|e| e.to_string())?;
         let rows = st.query_map([], agent).map_err(|e| e.to_string())?;
-        Ok(rows.filter_map(Result::ok).filter(|a| project_id.is_none_or(|p| a.project_id.as_deref() == Some(p))).collect())
+        let mut list: Vec<AgentProfile> = rows.filter_map(Result::ok).filter(|a| project_id.is_none_or(|p| a.project_id.as_deref() == Some(p))).collect();
+        if Self::has_table(&c, "agent_activity") {
+            let mut st = c.prepare("SELECT agent_id, at, session_id, ticket_id FROM agent_activity").map_err(|e| e.to_string())?;
+            let acts: std::collections::HashMap<String, AgentActivity> = st
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, AgentActivity { at: r.get(1)?, session_id: r.get(2)?, ticket_id: r.get(3)? })))
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .collect();
+            for a in &mut list {
+                a.last_activity = a.id.as_ref().and_then(|i| acts.get(i)).cloned();
+            }
+        }
+        Ok(list)
+    }
+
+    /// AGENT-ACTIVITY-1: notes that agent `agent_id` worked at `a.at`; an older time than the one stored changes nothing
+    /// (so the order of writes does not matter). True when the row changed. No db = nothing to note.
+    pub fn record_agent_activity(&self, agent_id: &str, a: &AgentActivity) -> Result<bool, String> {
+        let Some(c) = self.open()? else { return Ok(false) };
+        c.execute(ACTIVITY_TABLE, []).map_err(|e| e.to_string())?;
+        let n = c
+            .execute(
+                "INSERT INTO agent_activity (agent_id, at, session_id, ticket_id) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(agent_id) DO UPDATE SET at = excluded.at, session_id = excluded.session_id, ticket_id = excluded.ticket_id
+                 WHERE excluded.at > agent_activity.at",
+                rusqlite::params![agent_id, a.at, a.session_id, a.ticket_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(n > 0)
     }
 }
 

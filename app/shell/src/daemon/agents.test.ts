@@ -3,7 +3,7 @@
 // SESSION-NAME-1: the card shows the session's display name; blank falls back to the role name, the role stays.
 import { describe, expect, it } from "vitest";
 import { applyToView, Frame, type Envelope, type SessionView } from "@infantry/client";
-import { COMPACTING_LABEL, toAgent } from "./agents";
+import { agentLatest, COMPACTING_LABEL, toAgent } from "./agents";
 
 const view = (displayName?: string | null): SessionView =>
   ({
@@ -61,5 +61,39 @@ describe("toAgent compacting", () => {
     let v = applyToView(base(), [frame(Frame.STATUS, { state: "BUSY", detail: "", compacting: true }, 1)]);
     v = applyToView(v, [frame(Frame.FINISHED, { outcome: "COMPLETED" }, 2)]);
     expect(toAgent(v, {}, {}).statusLine).not.toBe(COMPACTING_LABEL);
+  });
+});
+
+// AGENT-ACTIVITY-1: the card shows the agent's newest activity across all its sessions, including a ticket worker
+// session removed after its ticket (the daemon keeps it as the profile's lastActivity).
+describe("agent latest activity", () => {
+  const H = 3_600_000;
+  const now = 10 * H;
+  const old = {
+    record: { id: "ca0226a1-old", provider: "claude", workingDir: "/w", spawnedAt: 0, lastHeartbeat: now - 8 * H, state: "EXITED", role: "devops", agentId: "agent-dev", ticketId: "ticket-07ba6cd6" },
+    items: [], cursor: 0, status: null, usage: {}, lastLine: "", activityAt: now - 8 * H, activityLog: [],
+  } as unknown as SessionView;
+  const profile = (lastActivity?: { at: number; sessionId: string; ticketId?: string }) => ({
+    "agent-dev": { id: "agent-dev", name: "Devops", role: "devops", lastActivity },
+  });
+  it("a removed worker session's newer turn is what the card shows", () => {
+    const profiles = profile({ at: now - 2 * H, sessionId: "w0rker99-gone", ticketId: "ticket-abcdef12" });
+    const latest = agentLatest([old], profiles);
+    const a = toAgent(old, profiles, { "ticket-abcdef12": { id: "ticket-abcdef12", title: "Ship it" } }, [], latest["agent-dev"]);
+    expect(a.activityAt).toBe(now - 8 * H);
+    expect(a.agentActivity).toEqual({ at: now - 2 * H, sessionId: "w0rker99", ticketId: "abcdef12", ticketTitle: "Ship it" });
+  });
+  it("a newer live session of the same agent counts too", () => {
+    const live = { ...old, record: { ...old.record, id: "live-session", state: "IDLE", ticketId: "ticket-11112222" }, activityAt: now - 60_000 } as unknown as SessionView;
+    const latest = agentLatest([old, live], profile({ at: now - 2 * H, sessionId: "gone" }));
+    expect(latest["agent-dev"]).toEqual({ at: now - 60_000, sessionId: "live-session", ticketId: "ticket-11112222" });
+    expect(toAgent(live, profile(), {}, [], latest["agent-dev"]).agentActivity).toBeUndefined();
+  });
+  it("an older kept activity never replaces the session's own newer one", () => {
+    const profiles = profile({ at: now - 9 * H, sessionId: "gone" });
+    expect(toAgent(old, profiles, {}, [], agentLatest([old], profiles)["agent-dev"]).agentActivity).toBeUndefined();
+  });
+  it("a session with no saved agent profile is left alone", () => {
+    expect(agentLatest([old], {})).toEqual({});
   });
 });

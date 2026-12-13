@@ -38,6 +38,8 @@ export interface Agent {
   age: string;
   /** When the agent last made any event (ms); the card shows it live. */
   activityAt: number;
+  /** AGENT-ACTIVITY-1: the agent's newer activity in ANOTHER of its sessions (one since removed, too); the card shows it. */
+  agentActivity?: { at: number; sessionId: string; ticketId?: string; ticketTitle?: string };
   lastLine: string;
   group: "running" | "quiet";
   provider: string;

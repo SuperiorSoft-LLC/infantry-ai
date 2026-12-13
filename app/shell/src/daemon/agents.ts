@@ -5,7 +5,7 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ago } from "@infantry/ui";
-import { holdOf, inProject, isRunning, withoutAssistant, type AgentProfile, type ProjectSummary, type SessionView, type TicketSummary } from "@infantry/client";
+import { holdOf, inProject, isRunning, withoutAssistant, type AgentLastActivity, type AgentProfile, type ProjectSummary, type SessionView, type TicketSummary } from "@infantry/client";
 import type { Agent, AgentStatus } from "@/mock/types";
 import { useDaemon } from "./daemon";
 import { useProjects } from "@/components/git/use-projects";
@@ -82,13 +82,40 @@ export function sessionLabel(r: SessionView["record"], profiles: Record<string, 
   return `${agentName(r, profiles)} · ${shortSessionId(r.id)}`;
 }
 
+/** The time a session view was last active: the one rule for the card's timer and for an agent's latest activity. */
+function viewActivityAt(v: SessionView): number {
+  return v.activityAt ?? v.record.lastEventAt ?? v.record.lastHeartbeat;
+}
+
+/**
+ * AGENT-ACTIVITY-1: each saved agent's newest activity across ALL its sessions: the sessions this window holds, and the
+ * daemon's kept `lastActivity` (it outlives a ticket worker session removed after its ticket). Keyed by agent id.
+ */
+export function agentLatest(views: SessionView[], profiles: Record<string, AgentProfile>): Record<string, AgentLastActivity> {
+  const out: Record<string, AgentLastActivity> = {};
+  const offer = (agentId: string, a: AgentLastActivity) => {
+    const cur = out[agentId];
+    if (!cur || a.at > cur.at) out[agentId] = a;
+  };
+  for (const [id, p] of Object.entries(profiles)) if (p.lastActivity) offer(id, p.lastActivity);
+  for (const v of views) {
+    const id = v.record.agentId;
+    if (id && profiles[id]) offer(id, { at: viewActivityAt(v), sessionId: v.record.id, ticketId: v.record.ticketId ?? null });
+  }
+  return out;
+}
+
 export function toAgent(
   v: SessionView,
   profiles: Record<string, AgentProfile>,
   tickets: Record<string, TicketSummary>,
   projects: ProjectSummary[] = [],
+  latest?: AgentLastActivity,
 ): Agent {
   const r = v.record;
+  const activityAt = viewActivityAt(v);
+  // AGENT-ACTIVITY-1: the agent worked later in another of its sessions (one since removed, too): the card shows that.
+  const other = latest && latest.sessionId !== r.id && latest.at > activityAt ? latest : undefined;
   let tin = 0, tout = 0;
   for (const u of Object.values(v.usage)) {
     tin += u.input;
@@ -106,7 +133,15 @@ export function toAgent(
     ticketTitle: r.ticketId ? tickets[r.ticketId]?.title : undefined,
     progress: r.progress && isRunning(r) ? (r.progress.percent ?? null) : undefined,
     age: ago(r.lastHeartbeat),
-    activityAt: v.activityAt ?? r.lastEventAt ?? r.lastHeartbeat,
+    activityAt,
+    agentActivity: other
+      ? {
+          at: other.at,
+          sessionId: shortSessionId(other.sessionId),
+          ticketId: other.ticketId ? other.ticketId.replace(/^ticket-/, "").slice(0, 8) : undefined,
+          ticketTitle: other.ticketId ? tickets[other.ticketId]?.title : undefined,
+        }
+      : undefined,
     lastLine: v.lastLine || r.lastAction || r.workingDir,
     group: status === "working" || status === "waiting" || status === "needs-input" ? "running" : "quiet",
     provider: r.provider,
@@ -123,18 +158,22 @@ export function toAgent(
   };
 }
 
-const cache = new WeakMap<SessionView, { profiles: unknown; tickets: unknown; projects: unknown; agent: Agent }>();
+const cache = new WeakMap<SessionView, { profiles: unknown; tickets: unknown; projects: unknown; latest?: AgentLastActivity; agent: Agent }>();
+
+const sameLatest = (a?: AgentLastActivity, b?: AgentLastActivity) => a?.at === b?.at && a?.sessionId === b?.sessionId;
 
 function cachedAgent(
   v: SessionView,
   profiles: Record<string, AgentProfile>,
   tickets: Record<string, TicketSummary>,
   projects: ProjectSummary[],
+  latest: Record<string, AgentLastActivity> = {},
 ): Agent {
+  const mine = v.record.agentId ? latest[v.record.agentId] : undefined;
   const hit = cache.get(v);
-  if (hit && hit.profiles === profiles && hit.tickets === tickets && hit.projects === projects) return hit.agent;
-  const agent = toAgent(v, profiles, tickets, projects);
-  cache.set(v, { profiles, tickets, projects, agent });
+  if (hit && hit.profiles === profiles && hit.tickets === tickets && hit.projects === projects && sameLatest(hit.latest, mine)) return hit.agent;
+  const agent = toAgent(v, profiles, tickets, projects, mine);
+  cache.set(v, { profiles, tickets, projects, latest: mine, agent });
   return agent;
 }
 
@@ -175,13 +214,13 @@ export function useAgentList(): Agent[] {
   const tickets = useTicketSource();
   const projects = useProjects((s) => s.projects);
   const projectId = useProjects((s) => s.currentId);
-  return useMemo(
-    () =>
-      syncing ? [] : inProject(withoutAssistant(Object.values(sessions)), projectId)
-        .sort((a, b) => b.record.spawnedAt - a.record.spawnedAt)
-        .map((v) => cachedAgent(v, agents, tickets, projects)),
-    [sessions, agents, tickets, projects, projectId, syncing],
-  );
+  return useMemo(() => {
+    if (syncing) return [];
+    const latest = agentLatest(Object.values(sessions), agents);
+    return inProject(withoutAssistant(Object.values(sessions)), projectId)
+      .sort((a, b) => b.record.spawnedAt - a.record.spawnedAt)
+      .map((v) => cachedAgent(v, agents, tickets, projects, latest));
+  }, [sessions, agents, tickets, projects, projectId, syncing]);
 }
 
 /** One session as an Agent (null when it is gone). */
@@ -189,9 +228,24 @@ export function useAgent(id: string): Agent | null {
   const { view, agents } = useDaemon(
     useShallow((s) => ({ view: s.sessions[id], agents: s.agents })),
   );
+  // AGENT-ACTIVITY-1: the same latest-activity rule as the lists; picked as plain fields so other sessions' flushes
+  // re-render this one only when its agent's latest activity moved.
+  const latestAt = useDaemon((s) => latestField(s.sessions, s.agents, id, "at"));
+  const latestSid = useDaemon((s) => latestField(s.sessions, s.agents, id, "sessionId"));
+  const latestTicket = useDaemon((s) => latestField(s.sessions, s.agents, id, "ticketId"));
   const tickets = useTicketSource();
   const projects = useProjects((s) => s.projects);
-  return view ? cachedAgent(view, agents, tickets, projects) : null;
+  if (!view) return null;
+  const agentId = view.record.agentId;
+  const latest = agentId && latestAt !== undefined ? { [agentId]: { at: latestAt as number, sessionId: latestSid as string, ticketId: latestTicket as string | null } } : {};
+  return cachedAgent(view, agents, tickets, projects, latest);
+}
+
+function latestField(sessions: Record<string, SessionView>, agents: Record<string, AgentProfile>, id: string, k: keyof AgentLastActivity) {
+  const agentId = sessions[id]?.record.agentId;
+  if (!agentId || !agents[agentId]) return undefined;
+  const mine = Object.values(sessions).filter((v) => v.record.agentId === agentId);
+  return agentLatest(mine, { [agentId]: agents[agentId] })[agentId]?.[k];
 }
 
 /** Every session of every project as an Agent, newest first (the Global Workers board). */
@@ -201,10 +255,10 @@ export function useAllAgentList(): Agent[] {
   );
   const tickets = useTicketSource();
   const projects = useProjects((s) => s.projects);
-  return useMemo(
-    () => Object.values(sessions).sort((a, b) => b.record.spawnedAt - a.record.spawnedAt).map((v) => cachedAgent(v, agents, tickets, projects)),
-    [sessions, agents, tickets, projects],
-  );
+  return useMemo(() => {
+    const latest = agentLatest(Object.values(sessions), agents);
+    return Object.values(sessions).sort((a, b) => b.record.spawnedAt - a.record.spawnedAt).map((v) => cachedAgent(v, agents, tickets, projects, latest));
+  }, [sessions, agents, tickets, projects]);
 }
 
 /** STATUS-ONE-1: the one "working" rule for every count (header counter, sidebar, Global Workers, board). */

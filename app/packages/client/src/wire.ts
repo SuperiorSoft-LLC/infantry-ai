@@ -173,6 +173,15 @@ export interface AgentProfile {
   provider?: string | null;
   model?: string | null;
   projectId?: string | null;
+  /** AGENT-ACTIVITY-1: the agent's newest turn across all its sessions, kept by the daemon after a session is removed. */
+  lastActivity?: AgentLastActivity | null;
+}
+
+/** AGENT-ACTIVITY-1: when an agent last worked (epoch ms), in which session, on which ticket. */
+export interface AgentLastActivity {
+  at: number;
+  sessionId: string;
+  ticketId?: string | null;
 }
 
 export interface TicketSummary {

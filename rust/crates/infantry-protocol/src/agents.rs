@@ -17,6 +17,20 @@ dto! {
         #[serde(default)] pub trait_ids: Option<Vec<String>>,
         #[serde(default)] pub skill_ids: Option<Vec<String>>,
         #[serde(default)] pub runner: Option<String>,
+        /// AGENT-ACTIVITY-1: the agent's newest turn across ALL its sessions, kept when a session is removed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pub last_activity: Option<AgentActivity>,
+    }
+}
+dto! {
+    /// AGENT-ACTIVITY-1: when an agent last worked (epoch ms), in which session, on which ticket.
+    pub struct AgentActivity {
+        pub at: i64,
+        pub session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pub ticket_id: Option<String>,
     }
 }
 dto! { pub struct RosterRequest { #[serde(default)] pub project_id: Option<String> } }

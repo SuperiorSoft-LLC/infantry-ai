@@ -11,7 +11,7 @@ use crate::held;
 use crate::store::JsonSessionStore;
 use crate::wire;
 use infantry_protocol::session::{AgentWatch, KillOutcome, QueuedTurn, SessionRecord, SessionState};
-use infantry_protocol::agents::{AgentListRequest, SessionSwap};
+use infantry_protocol::agents::{AgentActivity, AgentListRequest, SessionSwap};
 use infantry_protocol::Envelope;
 use serde::Deserialize;
 use serde_json::json;
@@ -1983,6 +1983,7 @@ impl Daemon {
         self.emit(e, wire::STATUS, wire::status_run("FAILED", "finished", now, e.turn_started));
         self.emit(e, wire::FINISHED, wire::finished(None, "FAILED", &err));
         self.notify(|o| o.on_turn_end(&e.rec, "FAILED", &err));
+        self.note_agent_activity(&e.rec);
     }
 
     fn on_event(self: &Arc<Self>, id: &str, ev: HarnessEvent) {
@@ -2133,6 +2134,7 @@ impl Daemon {
             e.bg_done_held = end == TurnEnd::Completed;
         }
         self.notify(|o| o.on_turn_end(&e.rec, outcome, &detail));
+        self.note_agent_activity(&e.rec);
         if std::mem::take(&mut e.reap_pending) {
             self.reap_later(&e.rec.id.clone());
         } else if !e.rec.queued.is_empty() {
@@ -2172,6 +2174,7 @@ impl Daemon {
     fn release_held_done(self: &Arc<Self>, e: &mut Entry) {
         if e.rec.background_tasks.is_empty() && std::mem::take(&mut e.bg_done_held) && !e.turn_active {
             self.notify(|o| o.on_turn_end(&e.rec, "SUCCEEDED", ""));
+            self.note_agent_activity(&e.rec);
         }
     }
 
@@ -2237,6 +2240,7 @@ impl Daemon {
         let word = if force { "KILLED_FORCED" } else { "KILLED_GRACEFUL" };
         self.emit(&mut e, wire::FINISHED, wire::finished(None, word, ""));
         self.tunnel.revoke(&e.rec.id);
+        self.note_agent_activity(&e.rec);
         self.notify(|o| {
             o.on_turn_end(&e.rec, word, "");
             o.on_exit(&e.rec);
@@ -2266,6 +2270,41 @@ impl Daemon {
         Ok(())
     }
 
+    /// AGENT-ACTIVITY-1: the agent's activity this record carries (its newest turn or output), when it belongs to a
+    /// saved agent profile. A session that never ran a turn carries none.
+    fn agent_activity_of(rec: &SessionRecord) -> Option<(String, AgentActivity)> {
+        let agent = rec.agent_id.clone().filter(|a| !a.trim().is_empty() && !a.starts_with("role:"))?;
+        let at = rec.last_output_at.unwrap_or(0).max(rec.last_turn_at.unwrap_or(0));
+        (at > 0).then(|| (agent, AgentActivity { at, session_id: rec.id.clone(), ticket_id: rec.ticket_id.clone() }))
+    }
+
+    /// AGENT-ACTIVITY-1: a turn ended: the agent's last activity is written off the session's lock (a db write).
+    fn note_agent_activity(&self, rec: &SessionRecord) {
+        if let Some((agent, act)) = Self::agent_activity_of(rec) {
+            let board = self.board.clone();
+            spawn_bg(async move {
+                if let Err(e) = board.record_agent_activity(&agent, &act) {
+                    infantry_core::ilog!(info, "[infantry] agent activity of {agent} not kept: {e}");
+                }
+            });
+        }
+    }
+
+    /// AGENT-ACTIVITY-1: a session is removed: its last turn is written now, and a newer one is pushed to every client
+    /// as the agent's `agent` frame, so its card keeps the agent's real latest activity.
+    fn keep_agent_activity(&self, rec: &SessionRecord) {
+        let Some((agent, act)) = Self::agent_activity_of(rec) else { return };
+        match self.board.record_agent_activity(&agent, &act) {
+            Ok(true) => {
+                if let Ok(Some(p)) = self.board.agent(&agent) {
+                    self.broadcast(wire::AGENT, serde_json::to_string(&p).unwrap_or_default());
+                }
+            }
+            Ok(false) => {}
+            Err(e) => infantry_core::ilog!(info, "[infantry] agent activity of {agent} not kept: {e}"),
+        }
+    }
+
     /// Removes a session (ends its process first); the `session_delete` frame and `infantry_session_remove` share it.
     pub fn delete_session(&self, sid: &str) -> Result<(), String> {
         self.delete(sid)
@@ -2280,12 +2319,13 @@ impl Daemon {
                     drop(list);
                     // SESSION-GHOST-1: an id only the list copy still holds is taken off the list.
                     let mut cache = self.cache.lock().unwrap();
-                    let before = cache.len();
+                    let gone = cache.iter().find(|r| r.id == sid).cloned();
                     cache.retain(|r| r.id != sid);
-                    if cache.len() == before {
-                        return Err("session_delete refused: no such session".into());
-                    }
                     drop(cache);
+                    let Some(gone) = gone else {
+                        return Err("session_delete refused: no such session".into());
+                    };
+                    self.keep_agent_activity(&gone);
                     self.dirty.store(true, Ordering::SeqCst);
                     self.broadcast(wire::SESSIONS, self.sessions_json());
                     return Ok(());
@@ -2302,7 +2342,10 @@ impl Daemon {
             // Under the session's lock (lock order: session, then cache), so no write of it can land after this.
             self.cache.lock().unwrap().retain(|r| r.id != sid);
         }
-        let wd = entry.lock().unwrap().rec.working_dir.clone();
+        let rec = entry.lock().unwrap().rec.clone();
+        // AGENT-ACTIVITY-1: the agent keeps this session's last turn after the session is gone.
+        self.keep_agent_activity(&rec);
+        let wd = rec.working_dir;
         self.drop_own_folder(&wd, sid);
         Stats::remove(&self.cfg.state_dir, sid);
         crate::frame_log::remove(&self.cfg.state_dir, sid);
@@ -2699,6 +2742,82 @@ mod ghost_tests {
         d.delete_session(&sid).expect("removing a list-only id is OK");
         assert!(d.record(&sid).is_none());
         assert!(d.delete_session(&sid).unwrap_err().contains("no such session"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod agent_activity_tests {
+    //! AGENT-ACTIVITY-1: an agent's ticket worker session that is removed after its ticket keeps its last turn on the
+    //! agent, so the agent's card never falls back to an older session that is still listed.
+    use super::*;
+
+    fn daemon_with_profile() -> (Arc<Daemon>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("infantry-agent-activity-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = rusqlite::Connection::open(dir.join(crate::board::DB_FILE)).unwrap();
+        c.execute_batch(
+            "CREATE TABLE agents (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, provider TEXT, model TEXT,
+               instructions TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, project_id TEXT, effort TEXT,
+               trait_ids TEXT NOT NULL DEFAULT '[]', skill_ids TEXT NOT NULL DEFAULT '[]', runner TEXT);
+             INSERT INTO agents (id, name, role, created_at, updated_at, project_id) VALUES ('agent-dev', 'Devops', 'devops', 1, 1, 'project-a');",
+        )
+        .unwrap();
+        drop(c);
+        (Daemon::new(Arc::new(crate::harness::stub::Stub::default()), Config::new(dir.clone(), dir.clone())).unwrap(), dir)
+    }
+
+    fn session(d: &Arc<Daemon>, ticket: &str, turn_at: i64) -> String {
+        let opts = NewOpts { agent_id: Some("agent-dev".into()), ticket_id: Some(ticket.into()), project_id: Some("project-a".into()), ..Default::default() };
+        let mut rec = d.new_record(&opts, "IDLE", "session").unwrap();
+        rec.last_turn_at = Some(turn_at);
+        rec.last_output_at = Some(turn_at + 5);
+        d.list_idle(rec)
+    }
+
+    fn last(d: &Daemon) -> Option<AgentActivity> {
+        d.board.agent("agent-dev").unwrap().unwrap().last_activity
+    }
+
+    #[test]
+    fn a_removed_worker_session_keeps_the_agents_newer_turn() {
+        let (d, dir) = daemon_with_profile();
+        let _old = session(&d, "ticket-old", 1_000);
+        let worker = session(&d, "ticket-new", 50_000);
+        assert_eq!(last(&d), None, "nothing noted before a turn ends or a session goes");
+        d.delete_session(&worker).unwrap();
+        let a = last(&d).expect("the removed worker's last turn is kept on the agent");
+        assert_eq!((a.at, a.session_id.as_str(), a.ticket_id.as_deref()), (50_005, worker.as_str(), Some("ticket-new")));
+        // The agent list carries it too (the card reads the list).
+        assert_eq!(d.board.agents(Some("project-a")).unwrap()[0].last_activity.as_ref().map(|a| a.at), Some(50_005));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_older_session_removed_later_never_hides_the_newer_turn() {
+        let (d, dir) = daemon_with_profile();
+        let old = session(&d, "ticket-old", 1_000);
+        let worker = session(&d, "ticket-new", 50_000);
+        d.delete_session(&worker).unwrap();
+        d.delete_session(&old).unwrap();
+        assert_eq!(last(&d).map(|a| a.at), Some(50_005));
+        // Deleting the agent's profile drops its activity row too.
+        assert!(d.board.delete_agent("agent-dev").unwrap());
+        assert!(d.board.agent("agent-dev").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_session_with_no_agent_or_no_turn_notes_nothing() {
+        let (d, dir) = daemon_with_profile();
+        let mut rec = d.new_record(&NewOpts::default(), "IDLE", "session").unwrap();
+        rec.last_turn_at = Some(9_000);
+        assert!(Daemon::agent_activity_of(&rec).is_none(), "no agent profile");
+        rec.agent_id = Some("role:qa".into());
+        assert!(Daemon::agent_activity_of(&rec).is_none(), "a role-only id is not a profile");
+        rec.agent_id = Some("agent-dev".into());
+        rec.last_turn_at = None;
+        assert!(Daemon::agent_activity_of(&rec).is_none(), "never ran a turn");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

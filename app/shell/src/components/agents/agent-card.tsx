@@ -44,6 +44,14 @@ export function cardStateClasses(working: boolean, stale: boolean): string {
   return cn(working && "border-pulse", stale && "ring-1 ring-danger/50");
 }
 
+/** AGENT-ACTIVITY-1: the card's timer: the agent's newest activity, from this session or another of its sessions. */
+export function cardActivity(agent: Pick<Agent, "activityAt" | "agentActivity">): { at: number; title: string } {
+  const o = agent.agentActivity;
+  if (!o) return { at: agent.activityAt, title: "Last activity" };
+  const ticket = o.ticketId ? ` on ticket ${o.ticketId}${o.ticketTitle ? ` (${o.ticketTitle})` : ""}` : "";
+  return { at: o.at, title: `Last activity of this agent: session ${o.sessionId}${ticket}` };
+}
+
 /** Memoised: a card re-renders only when its own session (or the selection) changed. */
 export const AgentCard = memo(function AgentCard({ agent, selected, onSelect }: { agent: Agent; selected: boolean; onSelect: (id: string) => void }) {
   const working = agent.status === "working";
@@ -53,6 +61,7 @@ export const AgentCard = memo(function AgentCard({ agent, selected, onSelect }: 
   const threshold = useStaleRunningMinutes();
   const now = useNow(working && threshold > 0);
   const stale = staleRunningMinutes(agent.status, agent.activityAt, now, threshold);
+  const shown = cardActivity(agent);
   return (
     <div className="group/card relative" onContextMenu={(e) => (e.preventDefault(), setMenu(true))}>
     <button
@@ -78,9 +87,9 @@ export const AgentCard = memo(function AgentCard({ agent, selected, onSelect }: 
             <span className="min-w-0 truncate text-[15px] font-semibold">{agent.name}</span>
             <span
               className={cn("shrink-0 text-xs", stale !== null ? "font-medium text-danger" : "text-muted-foreground")}
-              title={stale !== null ? `Running ${stale} min without a new turn` : "Last activity"}
+              title={stale !== null ? `Running ${stale} min without a new turn` : shown.title}
               data-testid="card-timer"
-            ><ActivityAgo at={agent.activityAt} />
+            ><ActivityAgo at={stale !== null ? agent.activityAt : shown.at} />
           </span>
           </div>
 
