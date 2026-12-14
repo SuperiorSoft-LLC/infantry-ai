@@ -159,6 +159,10 @@ pub trait WatchPorts: Send + Sync {
     fn idle_work_limit(&self) -> Option<i64> {
         None
     }
+    /// `session.backgroundMaxMinutes` in ms when set (0 = off); None keeps the [`WatchConfig`] value.
+    fn background_max_limit(&self) -> Option<i64> {
+        None
+    }
     /// Sends the session one nudge; false = it could not be sent.
     fn nudge(&self, _rec: &SessionRecord, _body: &str) -> bool {
         false
@@ -190,12 +194,15 @@ pub struct WatchConfig {
     /// SESSION-GHOST-1 B: a worker at rest whose work is still open, with no turn and no output this long, raises ONE
     /// notice (`session.idleWorkMinutes`, 0 = off). A new turn re-arms it.
     pub idle_work_ms: i64,
+    /// INFANTRY BUG 3d496b35: a background task of the agent CLI with no end seen this long is dropped as "probably
+    /// ended" (`session.backgroundMaxMinutes`, 0 = off): a task the CLI never reports on is never counted forever.
+    pub background_max_ms: i64,
 }
 
 impl Default for WatchConfig {
     fn default() -> Self {
         const MIN: i64 = 60_000;
-        WatchConfig { poll_ms: 30_000, quiet_ms: 15 * MIN, hung_kill_ms: 30 * MIN, stall_ms: 5 * MIN, nudge_interval_ms: 5 * MIN, blocked_ms: 5 * MIN, idle_work_ms: 20 * MIN }
+        WatchConfig { poll_ms: 30_000, quiet_ms: 15 * MIN, hung_kill_ms: 30 * MIN, stall_ms: 5 * MIN, nudge_interval_ms: 5 * MIN, blocked_ms: 5 * MIN, idle_work_ms: 20 * MIN, background_max_ms: 240 * MIN }
     }
 }
 
@@ -337,6 +344,7 @@ impl Daemon {
         if let Some(mut hs) = e.hs.take() {
             hs.close(true);
         }
+        self.drop_tasks(&mut *e, "the session was restarted");
         e.turn_active = false;
         e.gen += 1;
         e.carry = None;
@@ -448,6 +456,7 @@ impl Daemon {
             e.rec.is_process_alive = false;
             e.rec.child_pid = None;
         }
+        self.drop_tasks(&mut *e, "its CLI was replaced (switch)");
         e.rec.model = clean(&req.model);
         e.rec.effort = clean(&req.effort);
         if crosses || role_changes {
@@ -618,10 +627,33 @@ impl Daemon {
         });
     }
 
+    /// INFANTRY BUG 3d496b35: the background count shows only tasks that really run. A session whose CLI process is gone
+    /// (no handle, the handle reports it dead, or its local pid no longer runs) loses every task; a task with no end seen
+    /// past `background_max_ms` is dropped as probably ended. Same code on Windows and Linux (`job::alive`).
+    fn sweep_tasks(self: &Arc<Self>, e: &mut Entry, cfg: &WatchConfig, now: i64) {
+        if e.rec.background_tasks.is_empty() {
+            return;
+        }
+        let handle_alive = e.hs.as_ref().is_some_and(|h| h.process_alive());
+        let pid_dead = e.rec.runner == infantry_runner_source::LOCAL
+            && e.rec.child_pid.and_then(|p| u32::try_from(p).ok()).is_some_and(|p| !infantry_runner::job::alive(p));
+        if !handle_alive || pid_dead {
+            self.drop_tasks(e, "its CLI process is gone");
+            return;
+        }
+        if cfg.background_max_ms > 0 {
+            let old: Vec<String> = e.rec.background_tasks.iter().filter(|t| now - t.started_at >= cfg.background_max_ms).map(|t| t.id.clone()).collect();
+            if !old.is_empty() {
+                let why = format!("no end seen in {} min, probably ended", cfg.background_max_ms / 60_000);
+                self.drop_some_tasks(e, &old, &why);
+            }
+        }
+    }
+
     /// One watchdog pass: `session.watch` on every record whose watch changed, then the nudges and attention items.
     pub fn watch_tick(self: &Arc<Self>, ports: &dyn WatchPorts, cfg: &WatchConfig, now: i64) {
         let (quiet, hung) = ports.limits();
-        let cfg = &WatchConfig { quiet_ms: quiet.unwrap_or(cfg.quiet_ms), hung_kill_ms: hung.unwrap_or(cfg.hung_kill_ms), blocked_ms: ports.blocked_limit().unwrap_or(cfg.blocked_ms), idle_work_ms: ports.idle_work_limit().unwrap_or(cfg.idle_work_ms), ..cfg.clone() };
+        let cfg = &WatchConfig { quiet_ms: quiet.unwrap_or(cfg.quiet_ms), hung_kill_ms: hung.unwrap_or(cfg.hung_kill_ms), blocked_ms: ports.blocked_limit().unwrap_or(cfg.blocked_ms), idle_work_ms: ports.idle_work_limit().unwrap_or(cfg.idle_work_ms), background_max_ms: ports.background_max_limit().unwrap_or(cfg.background_max_ms), ..cfg.clone() };
         let entries: Vec<_> = self.list.lock().unwrap().iter().map(|(_, e)| e.clone()).collect();
         let mut acts = Vec::new();
         for entry in entries {
@@ -629,6 +661,7 @@ impl Daemon {
             if e.removed {
                 continue;
             }
+            self.sweep_tasks(&mut e, cfg, now);
             let (mut watch, key) = if ports.enabled(e.rec.project_id.as_deref()) {
                 let pending = if e.rec.state == SessionState::Idle || e.turn_active { ports.pending(&e.rec, now) } else { None };
                 evaluate(&e.rec, e.turn_active, e.turn_started, pending.as_ref(), now, cfg)
@@ -970,6 +1003,95 @@ mod idle_work_tests {
         d.watch_tick(&p, &WatchConfig { idle_work_ms: 0, ..WatchConfig::default() }, t0 + 60 * MIN);
         assert_eq!(p.raised.lock().unwrap().len(), 0, "0 = off");
         assert_eq!(tick(&d, &p, t0 + 60 * MIN), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod background_sweep_tests {
+    //! INFANTRY BUG 3d496b35 ("19 background"): the watchdog keeps the background count to tasks that really run. A
+    //! session whose CLI is gone (no handle, a dead handle, a dead local pid) loses them all; a task with no end seen past
+    //! `session.backgroundMaxMinutes` is dropped as probably ended; a live CLI under the bound keeps its tasks.
+    use super::*;
+    use crate::harness::{HarnessSession, RunStart, Turn};
+    use crate::sessions::{Config, NewOpts};
+    use infantry_protocol::session::BackgroundTaskView;
+
+    struct Fake;
+    impl WatchPorts for Fake {
+        fn raise(&self, _r: &SessionRecord, _o: &str, _d: &str) {}
+    }
+
+    /// A CLI process that is up (the stub's never is).
+    struct Alive;
+    impl HarnessSession for Alive {
+        fn send_turn(&mut self, _t: Turn) -> Result<RunStart, String> {
+            Err("not used".into())
+        }
+        fn interrupt(&mut self) -> bool {
+            false
+        }
+        fn close(&mut self, _force: bool) {}
+        fn process_alive(&self) -> bool {
+            true
+        }
+    }
+
+    const MIN: i64 = 60_000;
+
+    fn setup(alive: bool, started: &[i64]) -> (Arc<Daemon>, String, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("infantry-bg-sweep-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = Daemon::new(Arc::new(crate::harness::stub::Stub::default()), Config::new(dir.clone(), dir.clone())).unwrap();
+        let sid = d.launch(NewOpts::default()).unwrap();
+        {
+            let en = d.find(&sid).unwrap();
+            let mut e = en.lock().unwrap();
+            e.turn_active = false;
+            if alive {
+                e.hs = Some(Box::new(Alive));
+            }
+            e.rec.background_tasks = started.iter().enumerate().map(|(i, at)| BackgroundTaskView { id: format!("b{i}"), label: format!("task {i}"), started_at: *at }).collect();
+        }
+        (d, sid, dir)
+    }
+
+    fn ids(d: &Daemon, sid: &str) -> Vec<String> {
+        d.find(sid).unwrap().lock().unwrap().rec.background_tasks.iter().map(|t| t.id.clone()).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_whose_cli_is_gone_loses_every_task() {
+        let (d, sid, dir) = setup(false, &[1_000, 2_000]);
+        d.watch_tick(&Fake, &WatchConfig::default(), 3_000);
+        assert!(ids(&d, &sid).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dead_local_pid_drops_the_tasks_even_with_a_handle() {
+        let (d, sid, dir) = setup(true, &[1_000]);
+        // A pid that ran and exited: a finished child of this test.
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" }).args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] }).spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        drop(child);
+        d.find(&sid).unwrap().lock().unwrap().rec.child_pid = Some(pid as i64);
+        d.watch_tick(&Fake, &WatchConfig::default(), 2_000);
+        assert!(ids(&d, &sid).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_task_with_no_end_seen_past_the_bound_expires_and_a_younger_one_stays() {
+        let t0 = 10_000_000;
+        let (d, sid, dir) = setup(true, &[t0, t0 + 100 * MIN]);
+        d.watch_tick(&Fake, &WatchConfig::default(), t0 + 239 * MIN);
+        assert_eq!(ids(&d, &sid).len(), 2, "under the bound both run");
+        d.watch_tick(&Fake, &WatchConfig::default(), t0 + 240 * MIN);
+        assert_eq!(ids(&d, &sid), vec!["b1".to_string()]);
+        d.watch_tick(&Fake, &WatchConfig { background_max_ms: 0, ..WatchConfig::default() }, t0 + 999 * MIN);
+        assert_eq!(ids(&d, &sid).len(), 1, "0 = off");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

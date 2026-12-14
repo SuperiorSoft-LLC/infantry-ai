@@ -404,6 +404,9 @@ impl HarnessDriver {
         }
         self.deliver_outbound().await;
         if exited {
+            // The CLI is gone and the runner releases its process tree: its background tasks end with it.
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+            self.pending.extend(self.tracker.drain(now, "its CLI exited").into_iter().map(HarnessEvent::Background));
             self.drop_live().await;
             if self.turn_active && !out.iter().any(|e| matches!(e, HarnessEvent::TurnEnded { .. })) {
                 out.push(HarnessEvent::TurnEnded {
@@ -519,6 +522,8 @@ impl HarnessDriver {
             let _ = self.runner.release(&live.id).await; // kills (tree) a process still running
         }
         self.hook_calls.clear();
+        // A task of the released process cannot end later: a fresh process starts with an empty tracker.
+        self.tracker = Default::default();
     }
 
     /// Ends the session: its process (killed) and hook channel.

@@ -73,6 +73,10 @@ impl WatchPorts for Ports {
         self.settings.app("session.idleWorkMinutes").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|x| x.trim().parse().ok()))).filter(|n| *n >= 0).map(|n| n * 60_000)
     }
 
+    fn background_max_limit(&self) -> Option<i64> {
+        self.settings.app("session.backgroundMaxMinutes").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|x| x.trim().parse().ok()))).filter(|n| *n >= 0).map(|n| n * 60_000)
+    }
+
     fn limits(&self) -> (Option<i64>, Option<i64>) {
         let mins = |k: &str| self.settings.app(k).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|x| x.trim().parse().ok()))).filter(|n| *n >= 0).map(|n| n * 60_000);
         (mins("session.stalledMinutes"), mins("session.hungKillMinutes"))

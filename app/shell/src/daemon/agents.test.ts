@@ -39,6 +39,16 @@ describe("toAgent background at rest", () => {
   it("a running turn still reads working", () => {
     expect(toAgent(bgView("BUSY", true), {}, {}).status).toBe("working");
   });
+  // INFANTRY BUG 3d496b35: the count is the record's list, nothing kept on the client: once the daemon drops the tasks
+  // (they ended, their CLI is gone, or no end was seen past the bound) the tag and the "N background" line go.
+  it("tasks the daemon dropped leave no count behind", () => {
+    const v = bgView("IDLE", false);
+    expect(toAgent(v, {}, {}).backgroundTasks?.length).toBe(2);
+    const dropped = { ...v, record: { ...v.record, backgroundTasks: [] } } as unknown as SessionView;
+    const a = toAgent(dropped, {}, {});
+    expect(a.backgroundTasks).toBeUndefined();
+    expect(a.statusLine).toBe("idle");
+  });
 });
 
 // PARITY-AUDIT-1 #18: the compacting status shows on the card line and clears on its end or the turn's finish.

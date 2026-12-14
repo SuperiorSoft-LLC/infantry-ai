@@ -527,6 +527,11 @@ impl Daemon {
             }
             rec.is_process_alive = false;
             rec.child_pid = None;
+            // INFANTRY BUG 3d496b35: a local CLI ended with the daemon that ran it, and its tasks with it; nothing could
+            // ever end a stored task again (no process, no tracker). A re-attached remote one keeps them for the sweep.
+            if !reattach.contains(&rec.id) {
+                rec.background_tasks.clear();
+            }
             cache.push(rec.clone());
             let mut entry = Entry::new(rec, false, 0);
             entry.stats = Stats::load(&cfg.state_dir, &entry.rec.id);
@@ -1436,6 +1441,7 @@ impl Daemon {
             if let Some(mut hs) = e.hs.take() {
                 hs.close(true);
             }
+            self.drop_tasks(&mut *e, "its CLI was killed (hung)");
             if let Some(p) = pid.and_then(|p| u32::try_from(p).ok()) {
                 infantry_runner::job::kill_pid(p);
             }
@@ -1448,6 +1454,7 @@ impl Daemon {
             if let Some(mut hs) = e.hs.take() {
                 hs.close(false);
             }
+            self.drop_tasks(&mut *e, "its CLI was replaced (plan mode changed)");
             e.rec.child_pid = None;
             e.rec.is_process_alive = false;
             warm = false;
@@ -1876,6 +1883,7 @@ impl Daemon {
             if let Some(mut hs) = e.hs.take() {
                 hs.close(true);
             }
+            self.drop_tasks(&mut *e, "its runner went offline");
             self.end_turn(&mut e, TurnEnd::Failed, None, Some(msg), false);
         }
     }
@@ -2068,11 +2076,7 @@ impl Daemon {
                 // Logging only: a session that dies (a remote start that exits at once included) is named in daemon.log.
                 infantry_core::ilog!(info, "[infantry] session {} ({} on runner {}) exited with code {}", e.rec.id, e.rec.provider, e.rec.runner, code.map_or("none".to_string(), |c| c.to_string()));
                 // Tasks of a CLI that is gone are gone with it.
-                if !e.rec.background_tasks.is_empty() {
-                    e.rec.background_tasks.clear();
-                    self.push(&mut e);
-                    self.release_held_done(&mut e);
-                }
+                self.drop_tasks(&mut e, "its CLI exited");
                 self.tunnel.revoke(&e.rec.id);
                 self.notify(|o| o.on_exit(&e.rec));
                 if e.turn_active {
@@ -2112,6 +2116,7 @@ impl Daemon {
             if let Some(mut hs) = e.hs.take() {
                 hs.close(false);
             }
+            self.drop_tasks(&mut *e, "its CLI was closed (the turn failed)");
             alive = false;
         }
         e.rec.last_exit_code = code;
@@ -2176,12 +2181,41 @@ impl Daemon {
                 line
             }
             BackgroundChange::Finished { task, status, exit_code, ran_ms } => {
+                // Already dropped (its process went first): nothing changes, no second line.
+                if !e.rec.background_tasks.iter().any(|t| t.id == task.id) {
+                    return;
+                }
                 e.rec.background_tasks.retain(|t| t.id != task.id);
                 finished_line(&task, &status, exit_code, ran_ms)
             }
         };
         e.rec.last_output_at = Some(now_ms());
         self.emit(e, wire::STDERR, format!("[infantry] {line}"));
+        self.push(e);
+        self.release_held_done(e);
+    }
+
+    /// INFANTRY BUG 3d496b35: the session's CLI process is gone (exited, killed, replaced, restarted), so every background
+    /// task it ran is gone too: one chat-log line per task, one push, and the held done report goes out. The ONE path that
+    /// drops tasks wholesale; a no-op when none run.
+    fn drop_tasks(self: &Arc<Self>, e: &mut Entry, why: &str) {
+        let ids: Vec<String> = e.rec.background_tasks.iter().map(|t| t.id.clone()).collect();
+        self.drop_some_tasks(e, &ids, why);
+    }
+
+    /// Drops the tasks named in `ids` (the watchdog's sweep: no end seen past the bound), one line each with `why`.
+    fn drop_some_tasks(self: &Arc<Self>, e: &mut Entry, ids: &[String], why: &str) {
+        let now = now_ms();
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut e.rec.background_tasks).into_iter().partition(|t| ids.contains(&t.id));
+        e.rec.background_tasks = kept;
+        if gone.is_empty() {
+            return;
+        }
+        for t in gone {
+            let task = infantry_harness::background::BackgroundTask { id: t.id, label: t.label, started_at: t.started_at };
+            let line = infantry_harness::background::finished_line(&task, why, None, (now - task.started_at).max(0));
+            self.emit(e, wire::STDERR, format!("[infantry] {line}"));
+        }
         self.push(e);
         self.release_held_done(e);
     }
@@ -2240,6 +2274,7 @@ impl Daemon {
         if let Some(mut hs) = e.hs.take() {
             hs.close(force);
         }
+        self.drop_tasks(&mut *e, "the session was killed");
         let now = now_ms();
         e.turn_active = false;
         e.gen += 1;

@@ -98,7 +98,9 @@ impl HarnessSession for StubSession {
         self.run = Some(replay.clone());
         let (cfg, sink) = (self.cfg, self.sink.clone());
         // A prompt with `[stub-bg]` leaves one background task running past the turn end; it ends 1.5 s later.
-        let bg = turn.prompt.contains("[stub-bg]");
+        // `[stub-bg-hang]` leaves one that never reports an end (the CLI sends no notice for it).
+        let hang = turn.prompt.contains("[stub-bg-hang]");
+        let bg = hang || turn.prompt.contains("[stub-bg]");
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(cfg.start_ms)).await;
             for line in STDOUT {
@@ -125,7 +127,7 @@ impl HarnessSession for StubSession {
             sink.emit(HarnessEvent::TurnEnded { end: TurnEnd::Completed, exit_code: Some(0), reason: None, process_alive: false });
             task
             };
-            if bg {
+            if bg && !hang {
                 tokio::time::sleep(Duration::from_millis(1500)).await;
                 sink.emit(HarnessEvent::Background(infantry_harness::background::BackgroundChange::Finished { task, status: "completed".into(), exit_code: Some(0), ran_ms: 252_000 }));
             }
