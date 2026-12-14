@@ -1154,6 +1154,19 @@ impl Daemon {
         crate::start_allow::check(&models, &roles, model, role, verb)
     }
 
+    /// The one CLI check for a local start (a new session and a turn's open): a saved location is `saved_program`'s to check;
+    /// otherwise the installer reads the files and says why the CLI is gone or broken (pointing at Repair).
+    fn cli_refusal(&self, provider: &str) -> Result<(), String> {
+        let saved = self.cli_override.get().and_then(|f| f(provider));
+        if saved.is_some() {
+            return saved_program(provider, saved).map(|_| ());
+        }
+        match self.cli_problem.get().and_then(|f| f(provider)) {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+
     /// A new session's record (not yet listed).
     fn new_record(&self, opts: &NewOpts, state: &str, verb: &str) -> Result<SessionRecord, String> {
         let id = uuid::Uuid::new_v4().to_string();
@@ -1173,6 +1186,12 @@ impl Daemon {
         let harness = self.harness_for(opts.provider.as_deref()).ok_or_else(|| {
             format!("{verb} refused: no harness named `{}` (this daemon runs {})", opts.provider.as_deref().unwrap_or(""), self.providers().join(", "))
         })?;
+        // A local start of a CLI that is gone or broken is refused HERE, before the session exists, so a ticket start, a spawn
+        // and a `new` answer in plain words (and the board leaves the ticket as it was) instead of creating a dead session
+        // whose first turn fails. `open` checks again for a CLI that broke after the session was made.
+        if placed.is_none() {
+            self.cli_refusal(harness.name())?;
+        }
         let now = now_ms();
         let mut rec: SessionRecord = serde_json::from_value(json!({
             "id": id, "provider": harness.name(), "workingDir": cwd.to_string_lossy(),
@@ -1787,9 +1806,7 @@ impl Daemon {
         // Ticket cb8e3048: a CLI that is gone (or whose program was deleted) is refused here in plain words that point at
         // Repair, instead of a process start that fails obscurely. A saved location was already checked above.
         if program.is_none() && entry.kind != "remote" {
-            if let Some(why) = self.cli_problem.get().and_then(|f| f(&e.rec.provider)) {
-                return Err(why);
-            }
+            self.cli_refusal(&e.rec.provider)?;
         }
         let req = OpenRequest {
             program,
@@ -2897,5 +2914,46 @@ mod agent_token_tests {
             assert_eq!(get(k), vec![""], "{k}");
         }
         assert_eq!(get("X"), vec!["1"]);
+    }
+}
+
+#[cfg(test)]
+mod broken_cli_start_tests {
+    //! A start on a broken or emptied harness CLI is refused in plain words, before any session exists (ticket c035fa19):
+    //! the ticket start (`launch` with the brief), a spawn and a bare `new` all answer the refusal, the list stays empty and
+    //! a working CLI still starts.
+    use super::*;
+
+    const BROKEN: &str = "Claude Code (claude) is broken on this machine: the program is empty. Open Setup and press Repair.";
+
+    fn daemon(problem: Option<&'static str>) -> (Arc<Daemon>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("infantry-broken-cli-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = Daemon::new(Arc::new(crate::harness::stub::Stub::default()), Config::new(dir.clone(), dir.clone())).unwrap();
+        d.set_cli_problem(Arc::new(move |_| problem.map(str::to_string)));
+        (d, dir)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_ticket_start_a_spawn_and_a_new_on_a_broken_cli_are_refused_with_no_session() {
+        let (d, dir) = daemon(Some(BROKEN));
+        for (what, opts) in [
+            ("ticket start", NewOpts { ticket_id: Some("t1".into()), prompt: Some("work".into()), ..Default::default() }),
+            ("spawn", NewOpts { prompt: Some("work".into()), unattended: true, ..Default::default() }),
+            ("new", NewOpts::default()),
+        ] {
+            let err = d.launch(opts).unwrap_err();
+            assert_eq!(err, BROKEN, "{what}");
+        }
+        assert!(d.records().is_empty(), "a refused start left a dead session behind");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_working_cli_still_starts() {
+        let (d, dir) = daemon(None);
+        assert!(d.launch(NewOpts::default()).is_ok());
+        assert_eq!(d.records().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
