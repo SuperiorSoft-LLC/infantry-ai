@@ -277,7 +277,15 @@ impl FrameUnit for HarnessInstall {
                         let Some((_, _, cmd, pkg)) = KNOWN.iter().find(|k| k.0 == id) else { return Err(Refusal::new(pf::HARNESS_INSTALL, format!("unknown harness '{id}'"))) };
                         // Ticket cb8e3048: a CLI that is gone or broken has no working copy to keep: removing it cleans what is left
                         // (shims whose program is gone, its package folder, npm's staging folders) and succeeds.
-                        let ins = inspect(&self.prefix, cmd, pkg);
+                        let mut ins = inspect(&self.prefix, cmd, pkg);
+                        // WIN-SANDBOX-REPAIR-1: a program that is there but fails `--version` reads broken in the report too, so
+                        // removing it cleans what is left instead of refusing with "no private copy found".
+                        if let (None, Some(p)) = (&ins.problem, ins.path.clone()) {
+                            if self.version_of(&p, true) == Some(None) {
+                                ins.leftovers = leftovers_in(p.parent().unwrap_or(Path::new("")), cmd, pkg);
+                                ins.problem = Some(format!("`{cmd} --version` failed"));
+                            }
+                        }
                         if ins.path.is_none() || ins.problem.is_some() {
                             let n = remove_leftovers(&ins.leftovers).map_err(|e| Refusal::new(pf::HARNESS_INSTALL, format!("{id}: {e}")))?;
                             Self::note(&self.log, if n == 0 { format!("{id}: removed - nothing of it was left") } else { format!("{id}: removed what was left of it ({n} item(s))") });
@@ -472,6 +480,11 @@ fn inspect(prefix: &Path, cmd: &str, pkg: &str) -> Inspect {
             let dir = p.parent().unwrap_or(Path::new(""));
             if let Some(target) = shim_program(p).filter(|t| !t.exists()) {
                 out.problem = Some(format!("{} is there but the program it runs is gone ({})", p.display(), target.display()));
+                out.leftovers = leftovers_in(dir, cmd, pkg);
+            } else if let Some(target) = shim_program(p).filter(|t| std::fs::metadata(t).is_ok_and(|m| m.is_file() && m.len() == 0)) {
+                // WIN-SANDBOX-REPAIR-1: a program file cut to zero bytes is damaged, proven from the files (no process start), so a
+                // session start is refused, Repair cleans it and Remove succeeds.
+                out.problem = Some(format!("{} is there but the program it runs is empty ({})", p.display(), target.display()));
                 out.leftovers = leftovers_in(dir, cmd, pkg);
             } else if cfg!(windows) && p.extension().is_none() && std::fs::read(p).is_ok_and(|b| b.starts_with(b"#!")) {
                 // Only npm's sh shim is left (the `.cmd` was deleted): Windows cannot run it.
@@ -1122,6 +1135,24 @@ exit 1
         assert_eq!(after["state"], "missing", "{after}");
         // A second uninstall of a CLI with nothing left still succeeds.
         assert!(u.handle(&Envelope::new(pf::HARNESS_INSTALL, json!({"remove": ["claude"]}).to_string()), &owner_ctx()).is_ok());
+    }
+
+    /// WIN-SANDBOX-REPAIR-1: a program file cut to zero bytes reads broken from the files alone, a start is refused pointing at
+    /// Repair, and Remove cleans it up (it used to answer "no private copy found"). Windows only: the `.cmd` shim names the program.
+    #[cfg(windows)]
+    #[test]
+    fn a_truncated_program_reads_broken_and_remove_succeeds() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sb = Sandbox::new("truncated");
+        let pkg = sb.npm_claude();
+        let u = sb.install();
+        std::fs::write(pkg.join("cli.js"), "").unwrap();
+        let r = sb.row(&u.status_report());
+        assert_eq!(r["state"], "broken", "{r}");
+        let why = u.launch_problem("claude").unwrap();
+        assert!(why.contains("empty") && why.contains("Repair"), "{why}");
+        assert!(u.handle(&Envelope::new(pf::HARNESS_INSTALL, json!({"remove": ["claude"]}).to_string()), &owner_ctx()).is_ok());
+        assert_eq!(sb.row(&u.status_report())["state"], "missing");
     }
 
     /// Ticket cb8e3048: Repair with a fake installer: the leftovers go first, npm runs, the CLI is back; repair=true reinstalls even a
