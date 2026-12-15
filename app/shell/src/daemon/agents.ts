@@ -82,9 +82,18 @@ export function sessionLabel(r: SessionView["record"], profiles: Record<string, 
   return `${agentName(r, profiles)} · ${shortSessionId(r.id)}`;
 }
 
-/** The time a session view was last active: the one rule for the card's timer and for an agent's latest activity. */
+/**
+ * The time a session view was last active: the one rule for the card's timer and for an agent's latest activity.
+ * INFANTRY-UPDATE-0822: the session's own record is the truth: its latest turn start (`lastTurnAt`) or turn output /
+ * end (`lastOutputAt`), the same pair the daemon keeps as the agent's activity. The window's live stamp
+ * (`activityAt`, set when a live frame arrives) only moves it later, never back: a window that missed live frames
+ * (a reconnect, frames dropped or replayed) took a newer record from the session list yet showed "17h ago".
+ */
 function viewActivityAt(v: SessionView): number {
-  return v.activityAt ?? v.record.lastEventAt ?? v.record.lastHeartbeat;
+  const r = v.record;
+  const turn = Math.max(Number(r.lastTurnAt ?? 0), Number(r.lastOutputAt ?? 0));
+  const live = v.activityAt ?? r.lastEventAt ?? r.lastHeartbeat;
+  return turn > 0 ? Math.max(turn, live ?? 0) : live;
 }
 
 /**

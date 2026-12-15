@@ -107,3 +107,33 @@ describe("agent latest activity", () => {
     expect(agentLatest([old], {})).toEqual({});
   });
 });
+
+// INFANTRY-UPDATE-0822: a long-lived PM session that took a turn minutes ago read "17h ago": the window's live stamp
+// was stale (frames missed or replayed) while the session list had already brought the newer record.
+describe("card time from the session's own record", () => {
+  const H = 3_600_000;
+  const now = 100 * H;
+  const pm = (rec: Record<string, unknown>, activityAt: number) =>
+    ({
+      record: { id: "e0448476-pm", provider: "claude", workingDir: "/w", spawnedAt: now - 90 * H, lastHeartbeat: now - 17 * H, state: "IDLE", role: "pm", ...rec },
+      items: [], cursor: 0, status: null, usage: {}, lastLine: "", activityAt, activityLog: [],
+    }) as unknown as SessionView;
+  it("a newer turn in the record wins over a stale live stamp", () => {
+    const v = pm({ lastTurnAt: now - 3 * 60_000, lastOutputAt: now - 2 * 60_000, lastEventAt: now - 2 * 60_000 }, now - 17 * H);
+    expect(toAgent(v, {}, {}).activityAt).toBe(now - 2 * 60_000);
+  });
+  it("a session record pushed by the daemon moves the card (a session frame alone stamps nothing)", () => {
+    const stale = pm({}, now - 17 * H);
+    const rec = { ...stale.record, lastTurnAt: now - 60_000, lastEventAt: now - 60_000 };
+    const v = applyToView(stale, [{ type: Frame.SESSION, sessionId: rec.id, data: JSON.stringify(rec) } as Envelope]);
+    expect(toAgent(v, {}, {}).activityAt).toBe(now - 60_000);
+  });
+  it("a live frame newer than the record keeps the card ticking from it", () => {
+    const v = pm({ lastTurnAt: now - 10 * 60_000 }, now - 5_000);
+    expect(toAgent(v, {}, {}).activityAt).toBe(now - 5_000);
+  });
+  it("the agent's latest activity uses the same rule", () => {
+    const v = pm({ agentId: "agent-pm", lastTurnAt: now - 60_000 }, now - 17 * H);
+    expect(agentLatest([v], { "agent-pm": { id: "agent-pm", name: "PM", role: "pm" } } as never)["agent-pm"].at).toBe(now - 60_000);
+  });
+});
