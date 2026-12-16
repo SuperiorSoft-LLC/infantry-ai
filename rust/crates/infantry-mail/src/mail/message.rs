@@ -113,6 +113,14 @@ impl Message {
     pub fn open_question(&self) -> bool {
         self.needs_input && !matches!(self.state, MessageState::Answered | MessageState::Undeliverable)
     }
+    /// INFANTRY-MAIL-1: the answer to a mail that was already there: the stored message, marked `duplicate`.
+    pub fn duplicate_json(&self) -> serde_json::Value {
+        let mut v = serde_json::to_value(self).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.insert("duplicate".into(), true.into());
+        }
+        v
+    }
     /// The 8-character id `infantry read` takes.
     pub fn short_id(&self) -> &str {
         let end = self.id.char_indices().nth(8).map(|(i, _)| i).unwrap_or(self.id.len());

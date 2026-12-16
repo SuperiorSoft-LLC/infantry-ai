@@ -67,6 +67,7 @@ uses when the key is unset, where it sits next to the key; otherwise read the co
 | `limits.health.stopBoundSec` | `20` | `rust/crates/infantry-daemon/src/hang.rs` |
 | `limits.log.files` | `5` | `rust/crates/infantry-core/src/log.rs` |
 | `limits.log.maxBytes` | `10 * 1024 * 1024` | `rust/crates/infantry-core/src/log.rs` |
+| `limits.mail.duplicateWindowSec` |  | `rust/crates/infantry-mail/src/mail/mailbox.rs` |
 | `limits.mail.maxPerThread` |  | `rust/crates/infantry-mail/src/mail/mailbox.rs` |
 | `limits.mail.perSenderPerWindow` |  | `rust/crates/infantry-mail/src/mail/mailbox.rs` |
 | `limits.mail.windowMinutes` |  | `rust/crates/infantry-mail/src/mail/mailbox.rs` |

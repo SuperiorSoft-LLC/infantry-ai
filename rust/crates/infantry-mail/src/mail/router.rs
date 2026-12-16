@@ -6,8 +6,13 @@
 //! Sessions are reached through two seams the daemon implements: [`SessionDirectory`] (who exists, who is busy,
 //! which project) and [`TurnSink`] (inject a turn). Timers are explicit: the daemon calls [`MailRouter::tick`] on
 //! its scheduler and [`MailRouter::session_idle`] when a turn ends; nothing here spawns a thread.
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, RwLock};
+//!
+//! INFANTRY-MAIL-1: a send is answered once the mail is stored. The hook and the delivery run afterwards on the runner the
+//! daemon hands to [`MailRouter::run_in_background`], one receiver's mails one after the other, receivers side by side.
+//! Without a runner (tests) they run inside the call.
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use infantry_protocol::MessageOrigin;
 use regex::Regex;
@@ -67,6 +72,32 @@ pub enum IncomingVerdict {
 
 type IncomingHook = Arc<dyn Fn(&Message) -> IncomingVerdict + Send + Sync>;
 type SentListener = Arc<dyn Fn(&Message) + Send + Sync>;
+/// One piece of delivery work.
+pub type Job = Box<dyn FnOnce() + Send>;
+
+struct Background {
+    router: Weak<MailRouter>,
+    run: Box<dyn Fn(Job) + Send + Sync>,
+}
+
+/// Takes `recipient` out of the running pumps when the pump ends, a panic included: a name left in there would never get
+/// mail again.
+struct Pumping<'a>(&'a Mutex<HashSet<String>>, &'a str);
+
+impl Drop for Pumping<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(self.1);
+    }
+}
+
+/// Lets a held message go when the hook is done with it, a panic included.
+struct Held<'a>(&'a Mailbox, &'a str);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.release(self.1);
+    }
+}
 
 /// Wake policy (`mail.wakeMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -113,6 +144,9 @@ pub struct MailRouter {
     incoming: RwLock<Option<IncomingHook>>,
     sent: RwLock<Vec<SentListener>>,
     pumping: Mutex<HashSet<String>>,
+    background: RwLock<Option<Background>>,
+    /// Stored mail on its way through the hook, per receiver; a receiver is in here while a job works on its mails.
+    arriving: Mutex<HashMap<String, VecDeque<Message>>>,
     bg_final: Regex,
 }
 
@@ -126,12 +160,32 @@ impl MailRouter {
             incoming: RwLock::new(None),
             sent: RwLock::new(Vec::new()),
             pumping: Mutex::new(HashSet::new()),
+            background: RwLock::new(None),
+            arriving: Mutex::new(HashMap::new()),
             bg_final: Regex::new(r"bg job \S+ (finished|ended without an exit code|still running after)").unwrap(),
         }
     }
 
     pub fn mailbox(&self) -> &Arc<Mailbox> {
         &self.mailbox
+    }
+
+    /// Runs the hook and the delivery with `run` (each job on a thread that may block) instead of inside the call.
+    pub fn run_in_background(self: &Arc<Self>, run: impl Fn(Job) + Send + Sync + 'static) {
+        *self.background.write().unwrap() = Some(Background { router: Arc::downgrade(self), run: Box::new(run) });
+    }
+
+    /// `work` on the runner; false when there is none.
+    fn later(&self, work: impl FnOnce(&MailRouter) + Send + 'static) -> bool {
+        let g = self.background.read().unwrap();
+        let Some(b) = g.as_ref() else { return false };
+        let router = b.router.clone();
+        (b.run)(Box::new(move || {
+            if let Some(r) = router.upgrade() {
+                work(&r);
+            }
+        }));
+        true
     }
 
     pub fn on_incoming(&self, hook: impl Fn(&Message) -> IncomingVerdict + Send + Sync + 'static) {
@@ -211,7 +265,7 @@ impl MailRouter {
 
     // ---- send ----
 
-    /// Resolves, guards and sends; queued mail is pumped right away (subject to the wake policy).
+    /// Resolves, guards and stores; the hook and the delivery (subject to the wake policy) follow.
     pub fn send(&self, request: &MailSendRequest, automation: bool) -> MailResult {
         let mut req = request.clone();
         if req.reply_to.as_deref().map(str::trim).is_none_or(str::is_empty) {
@@ -230,7 +284,7 @@ impl MailRouter {
                 }
             }
         }
-        let result = self.mailbox.send(&req, automation);
+        let result = self.mailbox.send_held(&req, automation);
         if let MailResult::Sent(m) = &result {
             self.after_send(m);
         }
@@ -272,7 +326,7 @@ impl MailRouter {
             }
         }
         req.recipients = resolved;
-        let result = self.mailbox.fan_out(&req, automation);
+        let result = self.mailbox.fan_out_held(&req, automation);
         if let FanOutResult::Sent(ms) = &result {
             for m in ms {
                 self.after_send(m);
@@ -299,16 +353,52 @@ impl MailRouter {
         for l in self.sent.read().unwrap().clone() {
             l(m);
         }
-        let hook = self.incoming.read().unwrap().clone();
-        if let Some(h) = hook {
-            self.mailbox.hold(&m.id);
-            let verdict = h(m);
-            self.mailbox.release(&m.id);
-            match verdict {
-                IncomingVerdict::Handled => {
-                    self.mailbox.mark_handled(&m.id);
-                    return;
+        // The owner reads in the inbox: no hook and no turn to wait for, and the sender is told DELIVERED (MSG-DROP-1).
+        if m.to_owner() || self.background.read().unwrap().is_none() {
+            return self.arrive(m);
+        }
+        let first = {
+            let mut g = self.arriving.lock().unwrap();
+            let working = g.contains_key(&m.to);
+            g.entry(m.to.clone()).or_default().push_back(m.clone());
+            !working
+        };
+        if first {
+            let to = m.to.clone();
+            self.later(move |r| r.work_off(&to));
+        }
+    }
+
+    /// Takes the stored mails of one receiver through the hook and the delivery, oldest first, until none is left.
+    fn work_off(&self, to: &str) {
+        loop {
+            let next = {
+                let mut g = self.arriving.lock().unwrap();
+                let next = g.get_mut(to).and_then(VecDeque::pop_front);
+                if next.is_none() {
+                    g.remove(to);
                 }
+                next
+            };
+            let Some(m) = next else { return };
+            if catch_unwind(AssertUnwindSafe(|| self.arrive(&m))).is_err() {
+                infantry_core::ilog!(warn, "[infantry] mail {} to {to}: its hook or delivery broke off; the mail stays queued and is tried again", m.short_id());
+            }
+        }
+    }
+
+    /// One stored (held) mail: the hook, then the delivery.
+    fn arrive(&self, m: &Message) {
+        let hook = self.incoming.read().unwrap().clone();
+        let held = Held(&self.mailbox, &m.id);
+        if let Some(h) = hook {
+            let verdict = h(m);
+            if verdict == IncomingVerdict::Handled {
+                self.mailbox.mark_handled(&m.id);
+                return;
+            }
+            drop(held);
+            match verdict {
                 IncomingVerdict::Replace(text) => {
                     let recipient = m.to.clone();
                     if self.deliverable_now(&recipient) && self.turns.inject(&recipient, &text, &render::origin_of(m, self.is_session(&m.from))).is_ok() {
@@ -316,8 +406,10 @@ impl MailRouter {
                     }
                     return;
                 }
-                IncomingVerdict::Pass => {}
+                IncomingVerdict::Pass | IncomingVerdict::Handled => {}
             }
+        } else {
+            drop(held);
         }
         self.pump(&m.to);
     }
@@ -337,6 +429,7 @@ impl MailRouter {
         if !self.pumping.lock().unwrap().insert(recipient.to_string()) {
             return;
         }
+        let _running = Pumping(&self.pumping, recipient);
         let delivery = Delivery { router: self, now: self.mailbox.now(), cfg: (self.config)() };
         self.mailbox.deliver_queued(recipient, &delivery);
         // Mail addressed to the session's agent id waits in that queue too.
@@ -345,7 +438,6 @@ impl MailRouter {
                 self.mailbox.deliver_queued(&agent, &AgentQueue { inner: &delivery, session: recipient });
             }
         }
-        self.pumping.lock().unwrap().remove(recipient);
     }
 
     /// A session's turn ended: deliver what waited for it.
@@ -356,8 +448,12 @@ impl MailRouter {
     /// Scheduler tick: pumps every recipient with queued mail, so debounce windows and the hard wake bound apply.
     pub fn tick(&self) {
         // Only the recipient ids, never a copy of every message (RUST-BUG e0c433c9: that clone ran out of memory).
+        // INFANTRY-MAIL-1: side by side, so a session that hangs while it takes its mail holds up nobody else's.
         for r in self.mailbox.queued_recipients() {
-            self.pump(&r);
+            let to = r.clone();
+            if !self.later(move |me| me.pump(&to)) {
+                self.pump(&r);
+            }
         }
     }
 
@@ -723,5 +819,115 @@ mod tests {
         assert_eq!(o.from, "owner");
         let MailResult::Sent(sy) = r.send_as("system", &MailSendRequest { to: "pm".into(), body: "n".into(), ..Default::default() }) else { panic!() };
         assert_eq!(sy.from, "system");
+    }
+
+    fn in_threads(r: &Arc<MailRouter>) {
+        r.run_in_background(|job| {
+            std::thread::spawn(job);
+        });
+    }
+
+    /// A console that never takes a turn back for one session, and works for the others.
+    struct StuckFor(&'static str, Mutex<std::sync::mpsc::Receiver<()>>, Turns);
+    impl TurnSink for StuckFor {
+        fn inject(&self, s: &str, t: &str, o: &MessageOrigin) -> Result<(), String> {
+            if s == self.0 {
+                let _ = self.1.lock().unwrap().recv();
+            }
+            self.2.inject(s, t, o)
+        }
+    }
+
+    /// INFANTRY-MAIL-1: one session that hangs while it takes its mail does not hold up the mail of every other one.
+    #[test]
+    fn a_stuck_receiver_does_not_hold_up_the_others() {
+        let (mb, clock) = mailbox(MailLimits::default());
+        let dir = Arc::new(Dir::default());
+        *dir.0.lock().unwrap() = vec![s("pm", "p1", "pm", false), s("b", "p1", "dev", false), s("c", "p1", "qa", false)];
+        let (free, stuck) = std::sync::mpsc::channel::<()>();
+        let turns = Arc::new(StuckFor("b", Mutex::new(stuck), Turns::default()));
+        let r = Arc::new(MailRouter::new(mb.clone(), dir, turns.clone(), Arc::new(RouterConfig::default)));
+        in_threads(&r);
+        for to in ["b", "c"] {
+            r.send(&MailSendRequest { from: "pm".into(), to: to.into(), body: format!("go {to}"), ..Default::default() }, false);
+        }
+        clock.fetch_add(20_000, Ordering::SeqCst);
+        let ticking = { let r = r.clone(); std::thread::spawn(move || r.tick()) };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while mb.pending_count("c") > 0 && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let left = mb.pending_count("c");
+        free.send(()).unwrap();
+        ticking.join().unwrap();
+        assert_eq!(left, 0, "c's mail waited for b's hang");
+    }
+
+    /// INFANTRY-MAIL-1: while the mail.incoming hook still looks at a sender's first mail, the second one waits for it.
+    #[test]
+    fn a_later_mail_waits_for_the_hook_on_the_earlier_one() {
+        let (mb, _clock) = mailbox(MailLimits::default());
+        let dir = Arc::new(Dir::default());
+        *dir.0.lock().unwrap() = vec![s("pm", "p1", "pm", false), s("b", "p1", "dev", false)];
+        let turns = Arc::new(Turns::default());
+        let cfg = RouterConfig { wake_debounce_ms: 0, ..Default::default() };
+        let r = Arc::new(MailRouter::new(mb.clone(), dir, turns.clone(), Arc::new(move || cfg.clone())));
+        in_threads(&r);
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let (entered, in_hook) = std::sync::mpsc::channel::<()>();
+        let (gate, entered) = (Mutex::new(gate), Mutex::new(entered));
+        r.on_incoming(move |m| {
+            if m.body == "one" {
+                entered.lock().unwrap().send(()).unwrap();
+                let _ = gate.lock().unwrap().recv();
+            }
+            IncomingVerdict::Pass
+        });
+        let mail = |b: &str| MailSendRequest { from: "pm".into(), to: "b".into(), body: b.into(), ..Default::default() };
+        let first = { let (r, m) = (r.clone(), mail("one")); std::thread::spawn(move || r.send(&m, false)) };
+        in_hook.recv().unwrap();
+        r.send(&mail("two"), false);
+        r.tick();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let early = delivered_text(&turns, "b");
+        go.send(()).unwrap();
+        first.join().unwrap();
+        assert!(!early.contains("two"), "the second mail overtook the first: {early}");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while mb.pending_count("b") > 0 && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let text = delivered_text(&turns, "b");
+        assert!(text.find("\n\none") < text.find("\n\ntwo") && text.contains("\n\none"), "in the order sent: {text}");
+    }
+
+    /// INFANTRY-MAIL-1: the sender has its answer while the hook still works on the mail; a hook that breaks off loses no mail.
+    #[test]
+    fn a_send_is_answered_before_the_hook_is_done() {
+        let (mb, _clock) = mailbox(MailLimits::default());
+        let dir = Arc::new(Dir::default());
+        *dir.0.lock().unwrap() = vec![s("pm", "p1", "pm", false), s("b", "p1", "dev", false)];
+        let turns = Arc::new(Turns::default());
+        let cfg = RouterConfig { wake_debounce_ms: 0, ..Default::default() };
+        let r = Arc::new(MailRouter::new(mb.clone(), dir, turns.clone(), Arc::new(move || cfg.clone())));
+        in_threads(&r);
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        r.on_incoming(move |_| {
+            gate.lock().unwrap().recv().unwrap();
+            panic!("the hook broke off (part of the test)");
+        });
+        // The hook waits for `go`, which is only sent after send returned: a send that waited for it would hang here.
+        let MailResult::Sent(m) = r.send(&MailSendRequest { from: "pm".into(), to: "b".into(), body: "go".into(), ..Default::default() }, false) else { panic!() };
+        r.tick();
+        assert_eq!(mb.message(&m.id).unwrap().state, MessageState::Queued, "stored, and held for the hook");
+        go.send(()).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while mb.pending_count("b") > 0 && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            r.tick();
+        }
+        assert_eq!(mb.message(&m.id).unwrap().state, MessageState::Delivered);
+        assert_eq!(turns.0.lock().unwrap().len(), 1, "delivered once");
     }
 }

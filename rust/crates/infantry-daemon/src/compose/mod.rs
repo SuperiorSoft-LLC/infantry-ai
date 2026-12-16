@@ -314,7 +314,14 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     let orchestrator = Arc::new(LocalOrchestrator::with_dispatcher(dispatcher.clone(), bus.clone()));
 
     // ---- mail + notifications -------------------------------------------------------------------------------
-    let mailbox = Arc::new(Mailbox::new(Arc::new(JsonMailStore::in_state_dir(state_dir))));
+    let mailbox = {
+        // INFANTRY-MAIL-1: read on every send, so a change applies at once.
+        use infantry_mail::mail::mailbox::{now_ms, MailLimits, KEY_DUPLICATE_WINDOW_SEC};
+        let s = settings::SettingsUnit { db: db.clone() };
+        let window = move || s.app(KEY_DUPLICATE_WINDOW_SEC).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())));
+        let limits = move || MailLimits::of(|k| (k == KEY_DUPLICATE_WINDOW_SEC).then(&window).flatten());
+        Arc::new(Mailbox::with(Arc::new(JsonMailStore::in_state_dir(state_dir)), Arc::new(limits), Arc::new(now_ms), Arc::new(|| uuid::Uuid::new_v4().to_string())))
+    };
     mailbox.load();
     let ticket_starter: Arc<dyn Fn(&str) -> Option<String> + Send + Sync> = {
         let b = board.clone();
@@ -324,6 +331,12 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     let turns = Arc::new(adapters::Turns { daemon: daemon.clone(), handle: handle.clone() });
     let mail = Arc::new(MailRouter::new(mailbox, dir, turns, Arc::new(RouterConfig::default)));
     MailUnit::attach_bus(&mail, bus.clone());
+    {
+        let h = handle.clone();
+        mail.run_in_background(move |job| {
+            h.spawn_blocking(job);
+        });
+    }
 
     let attention = Arc::new(AttentionStore::new(db.clone(), clock()).map_err(|e| format!("attention: {e}"))?);
     {

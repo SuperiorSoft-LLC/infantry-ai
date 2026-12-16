@@ -106,6 +106,11 @@ impl FrameUnit for MailUnit {
                         e.session_id = Some(cur.to.clone());
                         e
                     }
+                    MailResult::Duplicate(m) => {
+                        let mut e = reply(env, f::MAIL, m.duplicate_json().to_string());
+                        e.session_id = Some(m.to.clone());
+                        e
+                    }
                     MailResult::Refused(reason) => reply(env, f::MAIL_REFUSED, json(&MailRefused { from: req.from, to: req.to, thread_id: req.thread_id, reason })),
                 }])
             }

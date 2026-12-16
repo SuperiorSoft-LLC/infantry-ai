@@ -41,6 +41,7 @@ async fn send(State(r): State<Arc<MailRouter>>, body: Bytes) -> Response {
     };
     match r.send_as(&req.from, &req) {
         MailResult::Sent(m) => Json(r.mailbox().message(&m.id).unwrap_or(m)).into_response(),
+        MailResult::Duplicate(m) => Json(m.duplicate_json()).into_response(),
         MailResult::Refused(reason) => refused(&req.from, &req.to, req.thread_id.clone(), reason),
     }
 }

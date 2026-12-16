@@ -12,6 +12,7 @@ mod fresh_state;
 mod gateway;
 mod hang_watch;
 mod hung_child;
+mod mail_order;
 mod migrated_state;
 mod owner_first;
 mod queue_ack;

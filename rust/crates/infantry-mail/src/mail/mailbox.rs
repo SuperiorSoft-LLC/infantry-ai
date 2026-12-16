@@ -17,16 +17,20 @@ pub struct MailLimits {
     pub per_sender_per_window: usize,
     pub window_ms: i64,
     pub max_per_thread: usize,
+    /// INFANTRY-MAIL-1: the same mail again within this time is the one already stored, not a second one; 0 = off.
+    pub duplicate_window_ms: i64,
 }
 
 pub const KEY_PER_SENDER: &str = "limits.mail.perSenderPerWindow";
 pub const KEY_WINDOW_MINUTES: &str = "limits.mail.windowMinutes";
 pub const KEY_MAX_PER_THREAD: &str = "limits.mail.maxPerThread";
+pub const KEY_DUPLICATE_WINDOW_SEC: &str = "limits.mail.duplicateWindowSec";
 const MS_PER_MINUTE: i64 = 60_000;
+const MS_PER_SECOND: i64 = 1_000;
 
 impl Default for MailLimits {
     fn default() -> Self {
-        MailLimits { per_sender_per_window: 12, window_ms: 10 * MS_PER_MINUTE, max_per_thread: 60 }
+        MailLimits { per_sender_per_window: 12, window_ms: 10 * MS_PER_MINUTE, max_per_thread: 60, duplicate_window_ms: 120 * MS_PER_SECOND }
     }
 }
 
@@ -42,6 +46,7 @@ impl MailLimits {
             },
             window_ms: limit(KEY_WINDOW_MINUTES).map(|m| m.max(1) * MS_PER_MINUTE).unwrap_or(d.window_ms),
             max_per_thread: limit(KEY_MAX_PER_THREAD).map(|n| n.max(1) as usize).unwrap_or(d.max_per_thread),
+            duplicate_window_ms: limit(KEY_DUPLICATE_WINDOW_SEC).map(|s| s.max(0).saturating_mul(MS_PER_SECOND)).unwrap_or(d.duplicate_window_ms),
         }
     }
     pub fn window_minutes(&self) -> i64 {
@@ -68,6 +73,9 @@ fn rate_hint() -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MailResult {
     Sent(Message),
+    /// INFANTRY-MAIL-1: the sender's last mail to this recipient said exactly this a moment ago: nothing new was stored
+    /// and this is that mail.
+    Duplicate(Message),
     Refused(String),
 }
 
@@ -324,6 +332,42 @@ impl Mailbox {
         result
     }
 
+    /// Like [`send`](Self::send), but the message is held from the moment it is stored: no pump delivers it, nor a later
+    /// one of the same sender, until [`release`](Self::release).
+    pub fn send_held(&self, request: &MailSendRequest, automation: bool) -> MailResult {
+        let (result, events) = {
+            let mut g = self.inner.lock().unwrap();
+            let out = self.send_locked(&mut g, request, automation);
+            if let MailResult::Sent(m) = &out.0 {
+                self.hold(&m.id);
+            }
+            out
+        };
+        self.emit(&events);
+        result
+    }
+
+    /// The sender's last mail to `to` when it is this same mail, sent within the window and with nothing from `to` since.
+    /// Only the last one counts: "go on", "stop", "go on" are three mails.
+    fn duplicate_of(g: &Inner, wanted: &Message, window_ms: i64) -> Option<Message> {
+        for m in g.order.iter().rev().filter_map(|id| g.messages.get(id)) {
+            if wanted.sent_at - m.sent_at >= window_ms || (m.from == wanted.to && m.to == wanted.from) {
+                return None;
+            }
+            if m.from == wanted.from && m.to == wanted.to {
+                let same = m.subject == wanted.subject
+                    && m.body == wanted.body
+                    && m.reply_to == wanted.reply_to
+                    && m.checkpoint == wanted.checkpoint
+                    && m.needs_input == wanted.needs_input
+                    && threads::group_of(&m.thread_id) == threads::group_of(&wanted.thread_id)
+                    && !m.failed();
+                return same.then(|| m.clone());
+            }
+        }
+        None
+    }
+
     fn refuse(from: &str, to: &str, reason: String) -> (MailResult, Vec<MailEvent>) {
         let ev = MailEvent::Refused { from: from.into(), to: to.into(), reason: reason.clone() };
         (MailResult::Refused(reason), vec![ev])
@@ -375,6 +419,33 @@ impl Mailbox {
             request.subject.clone()
         };
 
+        let now = (self.clock)();
+        let exempt = automation || is_automation(from);
+        let mut message = Message {
+            id: String::new(),
+            thread_id: thread_id.clone(),
+            seq: 0,
+            from: from.into(),
+            to: recipient.clone(),
+            subject,
+            body: request.body.clone(),
+            sent_at: now,
+            state: MessageState::Queued,
+            reply_to: original.as_ref().map(|o| o.id.clone()),
+            checkpoint: request.checkpoint.clone().filter(|c| !c.is_empty()),
+            needs_input: request.needs_input,
+            delivered_at: None,
+            read_at: None,
+            answered_at: None,
+            failure_reason: None,
+            archived_at: None,
+        };
+        if !exempt && limits.duplicate_window_ms > 0 {
+            if let Some(m) = Self::duplicate_of(g, &message, limits.duplicate_window_ms) {
+                return (MailResult::Duplicate(m), events);
+            }
+        }
+
         let in_thread = g.count_in(&thread_id);
         if in_thread >= limits.max_per_thread {
             let mut reason = format!(
@@ -391,8 +462,6 @@ impl Mailbox {
             return (MailResult::Refused(reason), events);
         }
 
-        let now = (self.clock)();
-        let exempt = automation || is_automation(from);
         if !exempt {
             let window = g.send_history.entry(from.to_string()).or_default();
             while window.front().is_some_and(|t| now - t > limits.window_ms) {
@@ -412,26 +481,8 @@ impl Mailbox {
             window.push_back(now);
         }
 
-        let seq = g.next_seq(&thread_id);
-        let message = Message {
-            id: (self.ids)(),
-            thread_id,
-            seq,
-            from: from.into(),
-            to: recipient,
-            subject,
-            body: request.body.clone(),
-            sent_at: now,
-            state: MessageState::Queued,
-            reply_to: original.as_ref().map(|o| o.id.clone()),
-            checkpoint: request.checkpoint.clone().filter(|c| !c.is_empty()),
-            needs_input: request.needs_input,
-            delivered_at: None,
-            read_at: None,
-            answered_at: None,
-            failure_reason: None,
-            archived_at: None,
-        };
+        message.seq = g.next_seq(&thread_id);
+        message.id = (self.ids)();
         g.insert(message.clone());
         if let Some(o) = original {
             // Answering proves delivery and reading: record both receipts honestly.
@@ -450,11 +501,16 @@ impl Mailbox {
         (MailResult::Sent(message), events)
     }
 
-    /// One message per recipient in a single collecting thread, all or none. N recipients count as N sends.
-    pub fn fan_out(&self, request: &MailFanOutRequest, automation: bool) -> FanOutResult {
+    /// One message per recipient in a single collecting thread, all or none. N recipients count as N sends. Each message
+    /// is held like one of [`send_held`](Self::send_held).
+    pub fn fan_out_held(&self, request: &MailFanOutRequest, automation: bool) -> FanOutResult {
         let (result, events) = {
             let mut g = self.inner.lock().unwrap();
-            self.fan_out_locked(&mut g, request, automation)
+            let out = self.fan_out_locked(&mut g, request, automation);
+            if let FanOutResult::Sent(ms) = &out.0 {
+                ms.iter().for_each(|m| self.hold(&m.id));
+            }
+            out
         };
         self.emit(&events);
         result
@@ -603,7 +659,25 @@ impl Mailbox {
             .collect()
     }
 
-    /// Ids a pre-delivery hook is still deciding: no pump may deliver or fold them meanwhile.
+    /// The QUEUED messages `pick` takes that may go out now, in the order they arrived. INFANTRY-MAIL-1: a held message
+    /// also holds back the later ones of its sender, so a sender's mails arrive in the order they were sent.
+    fn deliverable(&self, g: &Inner, pick: impl Fn(&Message) -> bool) -> Vec<Message> {
+        let held = self.held.lock().unwrap();
+        let mut behind: HashSet<(&str, &str)> = HashSet::new();
+        g.all()
+            .filter(|m| m.state == MessageState::Queued && pick(m))
+            .filter(|m| {
+                let pair = (m.from.as_str(), m.to.as_str());
+                if held.contains(&m.id) {
+                    behind.insert(pair);
+                }
+                !behind.contains(&pair)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Ids a pre-delivery hook is still deciding: no pump may deliver or fold them meanwhile. Lock order: `inner`, `held`.
     pub fn hold(&self, id: &str) {
         self.held.lock().unwrap().insert(id.to_string());
     }
@@ -616,9 +690,8 @@ impl Mailbox {
     pub fn deliver_queued(&self, recipient: &str, delivery: &dyn MailDelivery) {
         loop {
             let queued: Vec<Message> = {
-                let held = self.held.lock().unwrap().clone();
                 let g = self.inner.lock().unwrap();
-                Self::by_time(g.all().filter(|m| m.to == recipient && m.state == MessageState::Queued && !held.contains(&m.id)).cloned().collect())
+                self.deliverable(&g, |m| m.to == recipient)
             };
             let Some(next) = queued.iter().find(|m| delivery.wakes(m)).cloned() else { return };
             let rest: Vec<Message> = queued.into_iter().filter(|m| m.id != next.id).collect();
@@ -683,17 +756,9 @@ impl Mailbox {
 
     /// Hands the still-QUEUED mail of `recipients` (not from system, not held) over inline: DELIVERED, oldest first.
     pub fn claim_queued(&self, recipients: &[&str]) -> Vec<Message> {
-        let held = self.held.lock().unwrap().clone();
         let (events, claimed) = {
             let mut g = self.inner.lock().unwrap();
-            let list = Self::by_time(
-                g.all()
-                    .filter(|m| {
-                        recipients.contains(&m.to.as_str()) && m.state == MessageState::Queued && !held.contains(&m.id) && !m.from.eq_ignore_ascii_case("system")
-                    })
-                    .cloned()
-                    .collect(),
-            );
+            let list = self.deliverable(&g, |m| recipients.contains(&m.to.as_str()) && !m.from.eq_ignore_ascii_case("system"));
             let mut ev = Vec::new();
             for m in &list {
                 ev.extend(self.mark_state_locked(&mut g, &m.id, MessageState::Delivered, None));
@@ -800,7 +865,7 @@ pub(crate) mod tests {
 
     #[test]
     fn rate_limit_and_ceiling_refuse_without_storing() {
-        let (mb, _) = mailbox(MailLimits { per_sender_per_window: 2, window_ms: 60_000, max_per_thread: 60 });
+        let (mb, _) = mailbox(MailLimits { per_sender_per_window: 2, window_ms: 60_000, ..Default::default() });
         assert!(matches!(mb.send(&req("a", "b", "1"), false), MailResult::Sent(_)));
         assert!(matches!(mb.send(&req("a", "c", "2"), false), MailResult::Sent(_)));
         let MailResult::Refused(why) = mb.send(&req("a", "d", "3"), false) else { panic!() };
@@ -808,7 +873,7 @@ pub(crate) mod tests {
         assert!(matches!(mb.send(&req("system", "d", "x"), false), MailResult::Sent(_)));
         assert_eq!(mb.all().len(), 3);
 
-        let (mb, _) = mailbox(MailLimits { per_sender_per_window: 100, window_ms: 60_000, max_per_thread: 2 });
+        let (mb, _) = mailbox(MailLimits { per_sender_per_window: 100, window_ms: 60_000, max_per_thread: 2, ..Default::default() });
         mb.send(&req("a", "b", "1"), false);
         mb.send(&req("b", "a", "2"), false);
         // A new message on a full pair thread rolls over; a reply on the full thread is refused.
@@ -816,6 +881,36 @@ pub(crate) mod tests {
         assert_eq!(m.thread_id, "pair:a|b:2");
         let MailResult::Refused(why) = mb.send(&MailSendRequest { reply_to: Some("m1".into()), ..req("b", "a", "r") }, false) else { panic!() };
         assert!(why.contains("conversation ceiling reached"));
+    }
+
+    /// INFANTRY-MAIL-1: the same mail sent twice in a row is one mail; anything a person could mean as a second one is not.
+    #[test]
+    fn the_same_mail_sent_twice_is_stored_once() {
+        let (mb, clock) = mailbox(MailLimits { per_sender_per_window: 100, ..Default::default() });
+        let send = |from: &str, to: &str, body: &str| mb.send(&req(from, to, body), false);
+        let MailResult::Sent(first) = send("a", "b", "report") else { panic!() };
+        clock.fetch_add(61_000, Ordering::SeqCst);
+        let MailResult::Duplicate(again) = send("a", "b", "report") else { panic!("the retry was stored") };
+        assert_eq!((again.id, mb.all().len()), (first.id.clone(), 1));
+        // Another text, another receiver, a mail back in between, or the window over: a mail of its own each time.
+        assert!(matches!(send("a", "b", "stop"), MailResult::Sent(_)));
+        assert!(matches!(send("a", "b", "report"), MailResult::Sent(_)), "only the last mail counts");
+        assert!(matches!(send("a", "c", "report"), MailResult::Sent(_)));
+        assert!(matches!(send("b", "a", "which one?"), MailResult::Sent(_)));
+        assert!(matches!(send("a", "b", "report"), MailResult::Sent(_)), "said again after an answer");
+        clock.fetch_add(120_000, Ordering::SeqCst);
+        assert!(matches!(send("a", "b", "report"), MailResult::Sent(_)), "the window is over");
+        // Automation repeats itself on purpose.
+        assert!(matches!(send("system", "b", "tick"), MailResult::Sent(_)));
+        assert!(matches!(send("system", "b", "tick"), MailResult::Sent(_)));
+        // A reply sent twice is one reply.
+        let answer = MailSendRequest { reply_to: Some(first.id.clone()), ..req("b", "x", "yes") };
+        assert!(matches!(mb.send(&answer, false), MailResult::Sent(_)));
+        assert!(matches!(mb.send(&answer, false), MailResult::Duplicate(_)));
+        // 0 switches it off.
+        let (mb, _) = mailbox(MailLimits::of(|k| (k == KEY_DUPLICATE_WINDOW_SEC).then_some(0)));
+        assert!(matches!(mb.send(&req("a", "b", "x"), false), MailResult::Sent(_)));
+        assert!(matches!(mb.send(&req("a", "b", "x"), false), MailResult::Sent(_)));
     }
 
     struct Fake(std::cell::RefCell<Vec<String>>, &'static str);

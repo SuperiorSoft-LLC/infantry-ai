@@ -494,6 +494,7 @@ impl AgentTools {
                 }
                 match self.mail.send_as(&from, &req) {
                     MailResult::Sent(m) => Ok(format!("sent {} to {} (thread {})", m.short_id(), m.to, m.thread_id)),
+                    MailResult::Duplicate(m) => Ok(format!("already sent as {} to {}: the same mail was not sent a second time", m.short_id(), m.to)),
                     MailResult::Refused(why) => Err(why),
                 }
             })(),

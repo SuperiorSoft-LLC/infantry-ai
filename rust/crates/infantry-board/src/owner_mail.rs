@@ -261,7 +261,7 @@ impl OwnerMail {
     fn mail_owner(&self, subject: &str, body: &str) -> bool {
         let m = MailSendRequest { from: SYSTEM.into(), to: infantry_mail::mail::unit::OWNER.into(), subject: subject.into(), body: body.into(), ..Default::default() };
         match self.ports.mail.send(&m, true) {
-            infantry_mail::mail::mailbox::MailResult::Sent(_) => true,
+            infantry_mail::mail::mailbox::MailResult::Sent(_) | infantry_mail::mail::mailbox::MailResult::Duplicate(_) => true,
             infantry_mail::mail::mailbox::MailResult::Refused(why) => {
                 infantry_core::ilog!(info, "[infantry] owner mail '{subject}' refused: {why}");
                 false

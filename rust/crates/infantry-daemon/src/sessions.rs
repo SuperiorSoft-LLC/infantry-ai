@@ -784,7 +784,8 @@ impl Daemon {
 
     /// A turn into `id` now when it is at rest, else held in its queue (mail, a board nudge).
     /// OWNER-PRIO-1: daemon input never goes in front of what the owner typed: at rest with an owner prompt waiting in
-    /// the queue, it joins the queue behind it and the owner's prompt is the next turn.
+    /// the queue, it joins the queue behind it and the owner's prompt is the next turn. Older mail waiting there goes
+    /// first too.
     pub fn deliver(self: &Arc<Self>, id: &str, text: &str) -> Result<(), String> {
         self.not_held("prompt", id)?;
         self.enqueue(id, text.to_string(), DELIVERED_PREFIX)
@@ -1305,8 +1306,10 @@ impl Daemon {
         if text.trim().is_empty() {
             return Err("queue_add refused: nothing to queue".into());
         }
-        let owner_waiting = prefix == DELIVERED_PREFIX && e.rec.queued.iter().any(is_owner_turn);
-        if !e.turn_active && !self.turns_paused() && !owner_waiting {
+        // INFANTRY-MAIL-1: whatever waits already goes first, older mail as much as an owner prompt (OWNER-PRIO-1). A mail
+        // that took the turn here overtook the older ones at every turn end, and those arrived hours late.
+        let joins = prefix == DELIVERED_PREFIX && !e.rec.queued.is_empty();
+        if !e.turn_active && !self.turns_paused() && !joins {
             self.turn_into(&mut e, text);
             return Ok(());
         }
@@ -1316,7 +1319,7 @@ impl Daemon {
         let id = format!("{prefix}{}", &uuid::Uuid::new_v4().to_string()[..8]);
         e.rec.queued.push(QueuedTurn { id, text, at: now_ms() });
         self.push(&mut e);
-        if owner_waiting && !e.turn_active {
+        if joins && !e.turn_active {
             drop(e);
             self.drain_later(sid);
         }
