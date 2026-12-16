@@ -45,6 +45,7 @@ use infantry_core::db::Db;
 use infantry_core::frames::{Envelope, FrameCtx, FrameUnit, Refusal, Registry};
 use infantry_core::bus::EventBus;
 use infantry_mail::mail::mailbox::Mailbox;
+use infantry_mail::mail::mailbox::MailLimits;
 use infantry_mail::mail::router::{IncomingVerdict, MailRouter, RouterConfig};
 use infantry_mail::mail::store::JsonMailStore;
 use infantry_mail::notify::approvals::ApprovalRules;
@@ -226,6 +227,11 @@ pub fn build(daemon: &Arc<Daemon>, state_dir: &Path) -> Result<Arc<Composed>, St
     build_with_mode(daemon, state_dir, crate::mode::Mode::Both)
 }
 
+/// The mail limits as the settings hold them now (app scope): a number, or text with one in it; unset = the default.
+fn mail_limits(settings: &settings::SettingsUnit) -> MailLimits {
+    MailLimits::of(|k| settings.app(k).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))))
+}
+
 /// [`build`] for a deployment mode: a runner daemon keeps the orchestration units only to refuse their frames.
 pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode::Mode) -> Result<Arc<Composed>, String> {
     let handle = tokio::runtime::Handle::current();
@@ -316,10 +322,9 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     // ---- mail + notifications -------------------------------------------------------------------------------
     let mailbox = {
         // INFANTRY-MAIL-1: read on every send, so a change applies at once.
-        use infantry_mail::mail::mailbox::{now_ms, MailLimits, KEY_DUPLICATE_WINDOW_SEC};
+        use infantry_mail::mail::mailbox::now_ms;
         let s = settings::SettingsUnit { db: db.clone() };
-        let window = move || s.app(KEY_DUPLICATE_WINDOW_SEC).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())));
-        let limits = move || MailLimits::of(|k| (k == KEY_DUPLICATE_WINDOW_SEC).then(&window).flatten());
+        let limits = move || mail_limits(&s);
         Arc::new(Mailbox::with(Arc::new(JsonMailStore::in_state_dir(state_dir)), Arc::new(limits), Arc::new(now_ms), Arc::new(|| uuid::Uuid::new_v4().to_string())))
     };
     mailbox.load();

@@ -295,6 +295,25 @@ mod tests {
         assert!(u.set("a.b", None, &json!({})).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// INFANTRY-0823-READY: every limits.mail.* setting a refusal names is read, and a change applies at the next send.
+    #[test]
+    fn the_mail_limits_follow_their_settings() {
+        use super::super::{mail_limits, MailLimits};
+        let dir = std::env::temp_dir().join(format!("mail-limits-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(Db::open(dir.join("infantry.db")).unwrap());
+        db.write(|c| c.execute_batch("CREATE TABLE IF NOT EXISTS settings (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)")).unwrap();
+        let u = SettingsUnit { db };
+        assert_eq!(mail_limits(&u), MailLimits::default(), "nothing set: the defaults");
+        for (k, v) in [("perSenderPerWindow", json!(3)), ("windowMinutes", json!("5")), ("maxPerThread", json!(7)), ("duplicateWindowSec", json!(0))] {
+            u.set(&format!("limits.mail.{k}"), Some(&v), &json!({})).unwrap();
+        }
+        assert_eq!(mail_limits(&u), MailLimits { per_sender_per_window: 3, window_ms: 300_000, max_per_thread: 7, duplicate_window_ms: 0 });
+        u.set("limits.mail.perSenderPerWindow", Some(&json!(0)), &json!({})).unwrap();
+        assert_eq!(mail_limits(&u).per_sender_per_window, usize::MAX, "0 = no sender limit");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[cfg(test)]
