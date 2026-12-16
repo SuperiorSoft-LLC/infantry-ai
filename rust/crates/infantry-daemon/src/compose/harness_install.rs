@@ -578,8 +578,9 @@ fn run_install(prefix: &Path, log: &Arc<Mutex<Vec<String>>>, ids: &[String], upd
     let note = |s: String| HarnessInstall::note(log, s);
     let mut npm = find_npm(prefix);
     // INFANTRY-LINUX-1: the app's own Node.js that does not start is no Node.js: it is put in place again (a line that runs).
-    if npm.as_ref().is_some_and(|n| n.starts_with(prefix)) && cfg!(unix) {
-        if let Err(why) = node_starts(&prefix.join("bin").join("node")) {
+    let own_node = prefix.join("bin").join("node");
+    if cfg!(unix) && own_node.is_file() && npm.as_ref().is_some_and(|n| n.starts_with(prefix)) {
+        if let Err(why) = node_starts(&own_node) {
             note(format!("[node] the Node.js in {} does not start ({why}); installing it again", prefix.display()));
             let _ = std::fs::remove_dir_all(prefix.join("lib").join("node_modules").join("npm"));
             npm = None;
