@@ -6,7 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { bosNotifier, browserHost, createWindows, osBackend, osTauriTransport, setPopoutWindows, type Host, type HostOs } from "@infantry/client";
-import { appIdOfLabel, badgeCount, endpointOf, type OsAppStatus } from "./os";
+import { appIdOfLabel, badgeCount, daemonGetAtOwnAddress, endpointOf, type OsAppStatus } from "./os";
 
 export { appIdOfLabel, endpointOf } from "./os";
 
@@ -68,6 +68,7 @@ export function battalionHost(appId: string): Host {
   return {
     ...page,
     kind: "desktop",
+    daemonGet: daemonGetAtOwnAddress(page.daemonGet),
     os: osOf(appId),
     // BOS-NOTIFY-1: os_notify by invoke; a BattalionOS without it refuses and the toast stays in-app. Clicks of this app only.
     notify: bosNotifier(

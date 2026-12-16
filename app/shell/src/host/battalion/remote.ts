@@ -8,7 +8,7 @@
 // bos-android-design-2026-11-25 section 1, permission `secrets`), so this is the one place the token lives on the phone.
 // Built only when the shell is built with VITE_INFANTRY_BOS_REMOTE=1 (scripts/bos-package.py --page-only); the Windows package
 // keeps the frame host (./frame.ts) and its own daemon.
-import { browserTransport, httpBase, socketUrl, type Host, type HostEndpoint, type QrScanner, type RemoteCheck } from "@infantry/client";
+import { browserHost, browserTransport, httpBase, socketUrl, type Host, type HostEndpoint, type QrScanner, type RemoteCheck } from "@infantry/client";
 import { battalionFrameHost, frameCaller, type FrameLink } from "./frame";
 
 /** Where the page keeps its pairing (page storage of the app's own origin). */
@@ -138,6 +138,8 @@ export function battalionRemoteHost(appId: string, link: FrameLink, store: KeySt
   return {
     ...frame,
     kind: "phone",
+    // No program of the app runs on the phone: its page's own address has no plugin files.
+    daemonGet: browserHost().daemonGet,
     scanner: osScanner(link),
     endpoint: async () => remoteEndpoint(loadRemote(store)),
     transport: (url, token) => browserTransport(url, token),

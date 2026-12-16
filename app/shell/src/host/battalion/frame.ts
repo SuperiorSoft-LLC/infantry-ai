@@ -6,7 +6,7 @@
 // desktop knows which app this is from the frame that sent the message, never from the message. In a window of its own (the pop out
 // later) the page keeps using the direct commands (`./index.ts`). No Tauri import here.
 import { bosNotifier, browserHost, type Host, type HostOs, type LoginWindowHandlers } from "@infantry/client";
-import { appIdOfLabel, badgeCount, endpointOf, type OsAppStatus } from "./os";
+import { appIdOfLabel, badgeCount, daemonGetAtOwnAddress, endpointOf, type OsAppStatus } from "./os";
 
 /** The query the OS adds to the page's url in a frame: `?bos-app=<app id>`. It only tells the page it is in the OS; the OS trusts the frame. */
 export const FRAME_FLAG = "bos-app";
@@ -100,6 +100,7 @@ export function battalionFrameHost(appId: string, link: FrameLink): Host {
   return {
     ...page,
     kind: "desktop",
+    daemonGet: daemonGetAtOwnAddress(page.daemonGet),
     os: osOf(appId, call),
     // BOS-NOTIFY-1: OS notifications through the OS (os_notify, a Windows toast for this app); an older OS refuses and the toast stays in-app.
     notify: bosNotifier(
