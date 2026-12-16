@@ -58,7 +58,14 @@ fn exclusive(sock: &socket2::Socket) -> std::io::Result<()> {
     if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
-#[cfg(not(windows))]
+/// INFANTRY-LINUX-1: on Linux two sockets never LISTEN on one port, with or without address reuse; without it a bind is also refused for
+/// about a minute while closed connections of the previous daemon drain (TIME_WAIT), so a restart or an update failed.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn exclusive(sock: &socket2::Socket) -> std::io::Result<()> {
+    sock.set_reuse_address(true)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 fn exclusive(sock: &socket2::Socket) -> std::io::Result<()> {
     sock.set_reuse_address(false)
 }
@@ -156,6 +163,19 @@ mod tests {
         .unwrap();
         println!("plain 0.0.0.0:{port} (no listen) then exclusive 127.0.0.1:{port}: shared={second}");
         assert_eq!(second, cfg!(windows), "the observed behaviour of this OS changed");
+    }
+
+    /// INFANTRY-LINUX-1: the daemon closes its clients' connections and ends; the next one binds although they still drain.
+    #[tokio::test]
+    async fn a_restart_binds_while_the_old_connections_drain() {
+        let old = bind_exclusive("127.0.0.1", 0).unwrap();
+        let addr = old.local_addr().unwrap();
+        let client = std::net::TcpStream::connect(addr).unwrap();
+        let (server, _) = old.accept().await.unwrap();
+        drop(server); // the daemon's side closes first: its end of the connection waits in TIME_WAIT
+        drop(client);
+        drop(old);
+        bind_exclusive_wait("127.0.0.1", addr.port(), Duration::from_millis(500)).expect("the port is free for the next daemon");
     }
 
     #[tokio::test]
