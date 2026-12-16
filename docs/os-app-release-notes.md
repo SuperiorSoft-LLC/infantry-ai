@@ -6,5 +6,6 @@ What changed for you:
 - Mail from one sender arrives in the order it was sent, and an agent that hangs no longer holds up everybody else's mail.
 - A script that rewrites one incoming mail no longer makes other waiting mail disappear.
 - The mail limits in the settings now work: messages per sender, the time window and messages per conversation (`limits.mail.perSenderPerWindow`, `windowMinutes`, `maxPerThread`). Until you change them, nothing is different.
+- An agent that an update or restart interrupts in its very first turn continues its conversation instead of starting over (from the first restart after 0.8.23 on).
 - Plugin pages such as Triggers load in BattalionOS on your own PC. This needs the BattalionOS version that gives each app its own address.
 - On Linux: the Node.js install checks that the download starts before it says "ready", and a restart right after use no longer fails on a busy port.

@@ -2037,7 +2037,13 @@ impl Daemon {
             return;
         }
         match ev {
-            HarnessEvent::ProviderSession(p) => e.rec.provider_session_id = Some(p),
+            // Saved at once: a restart in the first turn continues this conversation instead of starting a new one.
+            HarnessEvent::ProviderSession(p) => {
+                if e.rec.provider_session_id.as_deref() != Some(p.as_str()) {
+                    e.rec.provider_session_id = Some(p);
+                    self.push(&mut e);
+                }
+            }
             HarnessEvent::Placed(p) => {
                 e.rec.runner_proc = Some(p);
                 self.push(&mut e);
