@@ -178,6 +178,35 @@ mod tests {
         bind_exclusive_wait("127.0.0.1", addr.port(), Duration::from_millis(500)).expect("the port is free for the next daemon");
     }
 
+    /// INFANTRY-0823-READY: an agent started while a client is connected neither holds the port nor the connection after the daemon
+    /// let go of both, so the next daemon binds at once although that agent still runs.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_running_child_does_not_keep_the_port() {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+        let inherits = |s: u64| {
+            let mut f = 0u32;
+            // SAFETY: an open socket handle and a 4-byte out value.
+            assert_ne!(unsafe { GetHandleInformation(s as usize as _, &mut f) }, 0);
+            f & HANDLE_FLAG_INHERIT != 0
+        };
+        let old = bind_exclusive("127.0.0.1", 0).unwrap();
+        let addr = old.local_addr().unwrap();
+        let client = std::net::TcpStream::connect(addr).unwrap();
+        let (server, _) = old.accept().await.unwrap();
+        println!("inherited by children: listener {}, connection {}", inherits(old.as_raw_socket()), inherits(server.as_raw_socket()));
+        // A piped child, as an agent is: CreateProcess inherits every handle that allows it.
+        let mut child = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        drop((client, server, old));
+        let next = bind_exclusive_wait("127.0.0.1", addr.port(), Duration::from_secs(2));
+        let running = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(running, "the child was still running");
+        next.expect("the port is free for the next daemon");
+    }
+
     #[tokio::test]
     async fn a_port_held_on_loopback_refuses_every_second_bind() {
         let local = bind_exclusive("127.0.0.1", 0).unwrap();
