@@ -392,25 +392,23 @@ impl MailRouter {
         let hook = self.incoming.read().unwrap().clone();
         let held = Held(&self.mailbox, &m.id);
         if let Some(h) = hook {
-            let verdict = h(m);
-            if verdict == IncomingVerdict::Handled {
-                self.mailbox.mark_handled(&m.id);
-                return;
-            }
-            drop(held);
-            match verdict {
+            match h(m) {
+                IncomingVerdict::Handled => {
+                    self.mailbox.mark_handled(&m.id);
+                    return;
+                }
+                // The script rewrote this one mail: only it is delivered by the turn. It stays held until it is marked, so no
+                // pump sends its original text as well; other mail waiting for the session keeps waiting for its own turn.
                 IncomingVerdict::Replace(text) => {
-                    let recipient = m.to.clone();
-                    if self.deliverable_now(&recipient) && self.turns.inject(&recipient, &text, &render::origin_of(m, self.is_session(&m.from))).is_ok() {
-                        self.mailbox.claim_queued(&[recipient.as_str()]);
+                    if self.deliverable_now(&m.to) && self.turns.inject(&m.to, &text, &render::origin_of(m, self.is_session(&m.from))).is_ok() {
+                        self.mailbox.mark_delivered(&m.id);
                     }
                     return;
                 }
-                IncomingVerdict::Pass | IncomingVerdict::Handled => {}
+                IncomingVerdict::Pass => {}
             }
-        } else {
-            drop(held);
         }
+        drop(held);
         self.pump(&m.to);
     }
 
@@ -929,5 +927,38 @@ mod tests {
         }
         assert_eq!(mb.message(&m.id).unwrap().state, MessageState::Delivered);
         assert_eq!(turns.0.lock().unwrap().len(), 1, "delivered once");
+    }
+
+    /// INFANTRY-0823-READY: a script's `deliver_text` replaces the text of that one mail. Other mail waiting for the session
+    /// is not in that text, so it stays queued and reaches the session in its next turn. (pm = idle, its mail is debounced.)
+    #[test]
+    fn a_rewritten_mail_leaves_the_other_waiting_mail_queued() {
+        let (mb, clock, _dir, turns, r) = router_at(vec![s("pm", "p1", "pm", false), s("b", "p1", "dev", false), s("c", "p1", "qa", false)]);
+        r.on_incoming(|m| if m.body == "rewrite me" { IncomingVerdict::Replace("REWRITTEN".into()) } else { IncomingVerdict::Pass });
+        let send = |from: &str, body: &str| {
+            let MailResult::Sent(m) = r.send(&MailSendRequest { from: from.into(), to: "pm".into(), body: body.into(), ..Default::default() }, from == SYSTEM) else { panic!() };
+            m.id
+        };
+        let waiting = send("b", "an instruction nobody may lose");
+        let rewritten = send("c", "rewrite me");
+        assert_eq!(delivered_text(&turns, "pm"), "REWRITTEN");
+        assert_eq!(mb.message(&rewritten).unwrap().state, MessageState::Delivered);
+        assert_eq!(mb.message(&waiting).unwrap().state, MessageState::Queued, "marked delivered, but nobody saw it");
+        clock.fetch_add(20_000, Ordering::SeqCst);
+        r.tick();
+        assert!(delivered_text(&turns, "pm").contains("an instruction nobody may lose"));
+        assert_eq!(mb.message(&waiting).unwrap().state, MessageState::Delivered);
+    }
+
+    /// INFANTRY-0823-READY: a rewritten mail from the system is delivered too: its original text does not follow later.
+    #[test]
+    fn a_rewritten_system_mail_arrives_once() {
+        let (mb, clock, _dir, turns, r) = router_at(vec![s("pm", "p1", "pm", false)]);
+        r.on_incoming(|_| IncomingVerdict::Replace("REWRITTEN".into()));
+        let MailResult::Sent(m) = r.send(&MailSendRequest { from: SYSTEM.into(), to: "pm".into(), body: "original".into(), ..Default::default() }, true) else { panic!() };
+        clock.fetch_add(200_000, Ordering::SeqCst);
+        r.tick();
+        assert_eq!(delivered_text(&turns, "pm"), "REWRITTEN");
+        assert_eq!(mb.message(&m.id).unwrap().state, MessageState::Delivered);
     }
 }

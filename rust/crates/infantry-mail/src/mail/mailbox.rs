@@ -628,6 +628,13 @@ impl Mailbox {
         })
     }
 
+    /// One QUEUED message reached its session outside [`Mailbox::deliver_queued`] (a script's text took its place).
+    pub fn mark_delivered(&self, id: &str) -> Option<Message> {
+        self.transition(id, |m, now| {
+            (m.state == MessageState::Queued).then(|| Message { state: MessageState::Delivered, delivered_at: Some(now), ..m.clone() })
+        })
+    }
+
     /// DELIVERED -> READ. A QUEUED or UNDELIVERABLE message answers None; READ/ANSWERED answer themselves.
     pub fn mark_read(&self, id: &str) -> Option<Message> {
         self.transition(id, |m, now| match m.state {
