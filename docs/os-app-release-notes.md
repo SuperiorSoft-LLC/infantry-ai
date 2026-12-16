@@ -1,7 +1,8 @@
-Infantry AI 0.8.22 as a BattalionOS app.
+Infantry AI 0.8.23 as a BattalionOS app.
 
 What changed for you:
-- An agent's card shows when it really last worked: a PM that took a turn minutes ago no longer reads "17h ago".
-- The card's time also counts an agent's ticket workers that were removed after their ticket.
-- A deleted, emptied (zero-byte) or broken agent CLI reads broken, not "installed"; Repair reinstalls it, Remove works on it, and a session start on it is refused with the reason before any session is made.
-- The "N background" count on a card drops tasks that no longer run.
+- `infantry send` shows the daemon's real answer. It no longer reports "did not answer within 60000ms" for mail that arrived, and mail handed over in that answer is shown instead of lost.
+- The same mail sent twice in a row within two minutes arrives once (setting `limits.mail.duplicateWindowSec`, 0 = off).
+- Mail from one sender arrives in the order it was sent, and an agent that hangs no longer holds up everybody else's mail.
+- Plugin pages such as Triggers load in BattalionOS on your own PC. This needs the BattalionOS version that gives each app its own address.
+- On Linux: the Node.js install checks that the download starts before it says "ready", and a restart right after use no longer fails on a busy port.
