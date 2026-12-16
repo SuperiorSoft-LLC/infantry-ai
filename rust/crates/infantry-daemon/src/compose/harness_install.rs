@@ -41,6 +41,8 @@ const NODE_DOWNLOAD: &str = "[node] downloading ";
 /// answer never waits for the probes: it is the last good one, and a changed refresh is pushed to the clients.
 const STATUS_TTL_SECS: u64 = 300;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(8);
+/// How many Node.js LTS lines an install tries before it gives up (INFANTRY-LINUX-1: the newest one may not start on a bare server).
+const NODE_LINES_TRIED: usize = 3;
 const NODE_GUIDANCE: &str = "Node.js is not installed on this machine. Infantry AI can install it for you into its own folder (no admin prompt).";
 const NODE_MANUAL: &str = "Install Node.js from nodejs.org, then press Check again.";
 
@@ -575,6 +577,14 @@ fn read_version(path: &Path) -> Option<String> {
 fn run_install(prefix: &Path, log: &Arc<Mutex<Vec<String>>>, ids: &[String], update: bool, runtime: bool, repair: bool) {
     let note = |s: String| HarnessInstall::note(log, s);
     let mut npm = find_npm(prefix);
+    // INFANTRY-LINUX-1: the app's own Node.js that does not start is no Node.js: it is put in place again (a line that runs).
+    if npm.as_ref().is_some_and(|n| n.starts_with(prefix)) && cfg!(unix) {
+        if let Err(why) = node_starts(&prefix.join("bin").join("node")) {
+            note(format!("[node] the Node.js in {} does not start ({why}); installing it again", prefix.display()));
+            let _ = std::fs::remove_dir_all(prefix.join("lib").join("node_modules").join("npm"));
+            npm = None;
+        }
+    }
     if npm.is_none() {
         match node_platform() {
             Some(platform) => match install_node(prefix, platform, &note, Some(log)) {
@@ -778,16 +788,41 @@ fn http_get_with(url: &str, progress: &dyn Fn(u64, Option<u64>)) -> Result<Vec<u
     Ok(buf)
 }
 
-/// The newest release in nodejs.org's `index.json` that is an LTS and ships a [platform] archive.
-fn latest_lts(index: &str, platform: &str) -> Option<String> {
+/// The newest release of each LTS line in nodejs.org's `index.json` (its order, newest first) that ships a [platform] archive.
+fn lts_lines(index: &str, platform: &str) -> Vec<String> {
     let want = node_archive("", platform).1;
-    let releases: Value = serde_json::from_str(index).ok()?;
-    releases.as_array()?.iter().find_map(|r| {
-        let lts = r["lts"].is_string();
+    let Ok(releases) = serde_json::from_str::<Value>(index) else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    for r in releases.as_array().into_iter().flatten() {
         let has = r["files"].as_array().is_some_and(|f| f.iter().any(|x| x.as_str() == Some(want.as_str())));
-        let v = r["version"].as_str()?;
-        (lts && has && v.starts_with('v') && v[1..].split('.').count() == 3 && v[1..].split('.').all(|p| p.parse::<u32>().is_ok())).then(|| v.to_string())
+        let Some(v) = r["version"].as_str().filter(|_| has && r["lts"].is_string()) else { continue };
+        let well_formed = v.starts_with('v') && v[1..].split('.').count() == 3 && v[1..].split('.').all(|p| p.parse::<u32>().is_ok());
+        let line = |v: &str| v.split('.').next().unwrap_or_default().to_string();
+        if well_formed && !out.iter().any(|o| line(o) == line(v)) {
+            out.push(v.to_string());
+        }
+    }
+    out
+}
+
+/// Whether the program [node] starts on this machine; the reason in plain words when it does not (a Linux server without a system
+/// library the official build links to, as `libatomic.so.1`).
+fn node_starts(node: &Path) -> Result<(), String> {
+    let out = infantry_proc::command(node).arg("--version").stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    Err(match missing_library(&err) {
+        Some(lib) => format!("this computer lacks the system library {lib}"),
+        None => err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it ended with an error").to_string(),
     })
+}
+
+/// The library a dynamic linker's message names (`error while loading shared libraries: <lib>: cannot open ...`).
+fn missing_library(err: &str) -> Option<&str> {
+    let rest = err.split("error while loading shared libraries: ").nth(1)?;
+    rest.split(':').next().map(str::trim).filter(|l| !l.is_empty())
 }
 
 /// The hex hash SHASUMS256.txt gives [file] (`<hash>  <file>` lines).
@@ -803,37 +838,72 @@ fn install_node(prefix: &Path, platform: &str, note: &dyn Fn(String), live: Opti
     let result = (|| {
         note("[node] looking up the current Node.js LTS release".into());
         let index = String::from_utf8_lossy(&http_get(&format!("{DIST_BASE}/index.json"))?).to_string();
-        let version = latest_lts(&index, platform).ok_or_else(|| format!("nodejs.org lists no LTS release for {platform}"))?;
-        let (zip_name, _) = node_archive(&version, platform);
-        let sums = String::from_utf8_lossy(&http_get(&format!("{DIST_BASE}/{version}/SHASUMS256.txt"))?).to_string();
-        let want = sha_for(&sums, &zip_name).ok_or_else(|| format!("the Node.js checksums do not list {zip_name}"))?;
-        note(format!("{NODE_DOWNLOAD}{zip_name}"));
-        let bytes = http_get_with(&format!("{DIST_BASE}/{version}/{zip_name}"), &|done, total| {
-            if let Some(live) = live {
-                HarnessInstall::live(live, NODE_DOWNLOAD, format!("{NODE_DOWNLOAD}{zip_name}: {}", download_text(done, total)));
+        let versions = lts_lines(&index, platform);
+        if versions.is_empty() {
+            return Err(format!("nodejs.org lists no LTS release for {platform}"));
+        }
+        let mut last = String::new();
+        for version in versions.iter().take(NODE_LINES_TRIED) {
+            match place_node(prefix, &work, version, platform, note, live)? {
+                None => return Ok(()),
+                Some(why) => {
+                    note(format!("[node] Node.js {version} does not start here: {why}"));
+                    last = why;
+                }
             }
-        })?;
-        let got = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
-        if !got.eq_ignore_ascii_case(&want) {
-            return Err("the Node.js download does not match its checksum".to_string());
         }
-        let zip = work.join(&zip_name);
-        std::fs::write(&zip, &bytes).map_err(|e| format!("cannot write the download: {e}"))?;
-        note(format!("[node] unpacking into {}", prefix.display()));
-        // bsdtar ships with Windows 10+ and reads zip; tar reads the Linux tar.gz; --strip-components drops the top folder.
-        let out = infantry_proc::command("tar").arg("-xf").arg(&zip).arg("-C").arg(prefix).args(["--strip-components", "1"]).output().map_err(|e| format!("cannot run tar: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("unpacking failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
-        }
-        let (node, npm) = if platform.starts_with("win-") { (prefix.join("node.exe"), prefix.join("npm.cmd")) } else { (prefix.join("bin").join("node"), prefix.join("bin").join("npm")) };
-        if !node.is_file() || !npm.exists() {
-            return Err(format!("the Node.js archive did not contain {} and {}", node.file_name().unwrap_or_default().to_string_lossy(), npm.file_name().unwrap_or_default().to_string_lossy()));
-        }
-        note(format!("[node] Node.js {version} is ready"));
-        Ok(())
+        Err(format!("Node.js does not start on this computer: {last}. Ask whoever looks after it to install what is missing, then press Install again"))
     })();
     let _ = std::fs::remove_dir_all(&work);
     result
+}
+
+/// Downloads Node.js [version] and unpacks it into [prefix]. `Some(reason)` = the download is fine but that Node.js does not start on
+/// this machine, and nothing was put into [prefix].
+fn place_node(prefix: &Path, work: &Path, version: &str, platform: &str, note: &dyn Fn(String), live: Option<&Mutex<Vec<String>>>) -> Result<Option<String>, String> {
+    let (zip_name, _) = node_archive(version, platform);
+    let sums = String::from_utf8_lossy(&http_get(&format!("{DIST_BASE}/{version}/SHASUMS256.txt"))?).to_string();
+    let want = sha_for(&sums, &zip_name).ok_or_else(|| format!("the Node.js checksums do not list {zip_name}"))?;
+    note(format!("{NODE_DOWNLOAD}{zip_name}"));
+    let bytes = http_get_with(&format!("{DIST_BASE}/{version}/{zip_name}"), &|done, total| {
+        if let Some(live) = live {
+            HarnessInstall::live(live, NODE_DOWNLOAD, format!("{NODE_DOWNLOAD}{zip_name}: {}", download_text(done, total)));
+        }
+    })?;
+    let got = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    if !got.eq_ignore_ascii_case(&want) {
+        return Err("the Node.js download does not match its checksum".to_string());
+    }
+    let zip = work.join(&zip_name);
+    std::fs::write(&zip, &bytes).map_err(|e| format!("cannot write the download: {e}"))?;
+    // A Linux server may lack a library the build links to: the program alone is unpacked and started first.
+    if !platform.starts_with("win-") {
+        let trial = work.join(version);
+        std::fs::create_dir_all(&trial).map_err(|e| format!("cannot create {}: {e}", trial.display()))?;
+        let member = format!("{}/bin/node", zip_name.trim_end_matches(".tar.gz"));
+        unpack(&zip, &trial, &[&member])?;
+        if let Err(why) = node_starts(&trial.join("bin").join("node")) {
+            return Ok(Some(why));
+        }
+    }
+    note(format!("[node] unpacking into {}", prefix.display()));
+    unpack(&zip, prefix, &[])?;
+    let (node, npm) = if platform.starts_with("win-") { (prefix.join("node.exe"), prefix.join("npm.cmd")) } else { (prefix.join("bin").join("node"), prefix.join("bin").join("npm")) };
+    if !node.is_file() || !npm.exists() {
+        return Err(format!("the Node.js archive did not contain {} and {}", node.file_name().unwrap_or_default().to_string_lossy(), npm.file_name().unwrap_or_default().to_string_lossy()));
+    }
+    note(format!("[node] Node.js {version} is ready"));
+    Ok(None)
+}
+
+/// Unpacks [archive] (only [members] when given) into [dir]. bsdtar ships with Windows 10+ and reads zip; tar reads the Linux tar.gz;
+/// --strip-components drops the top folder.
+fn unpack(archive: &Path, dir: &Path, members: &[&str]) -> Result<(), String> {
+    let out = infantry_proc::command("tar").arg("-xf").arg(archive).arg("-C").arg(dir).args(["--strip-components", "1"]).args(members).output().map_err(|e| format!("cannot run tar: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("unpacking failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -841,14 +911,47 @@ mod tests {
     use super::*;
 
 
+    fn first_lts(index: &str, platform: &str) -> Option<String> {
+        lts_lines(index, platform).into_iter().next()
+    }
+
+    /// INFANTRY-LINUX-1: the lines an install falls back to when the newest one does not start, one release per line.
+    #[test]
+    fn each_lts_line_is_offered_once_newest_first() {
+        let idx = r#"[{"version":"v26.15.0","lts":"A","files":["linux-x64"]},{"version":"v26.14.0","lts":"A","files":["linux-x64"]},
+            {"version":"v25.1.0","lts":false,"files":["linux-x64"]},{"version":"v24.24.0","lts":"B","files":["linux-x64"]},
+            {"version":"v24.23.0","lts":"B","files":["linux-x64"]},{"version":"v22.9.0","lts":"C","files":["win-x64-zip"]}]"#;
+        assert_eq!(lts_lines(idx, "linux-x64"), vec!["v26.15.0", "v24.24.0"]);
+    }
+
+    #[test]
+    fn a_missing_system_library_is_named() {
+        let err = "node: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory";
+        assert_eq!(missing_library(err), Some("libatomic.so.1"));
+        assert_eq!(missing_library("Segmentation fault"), None);
+    }
+
+    /// A Node.js that does not start is never called ready, and says which library is missing.
+    #[cfg(unix)]
+    #[test]
+    fn a_node_that_does_not_start_says_why() {
+        let dir = std::env::temp_dir().join(format!("infantry-node-starts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = script(&dir, "bad", "#!/bin/sh\necho 'node: error while loading shared libraries: libx.so.1: cannot open shared object file' >&2; exit 127");
+        let good = script(&dir, "good", "#!/bin/sh\necho v24.0.0");
+        assert_eq!(node_starts(&bad).unwrap_err(), "this computer lacks the system library libx.so.1");
+        assert_eq!(node_starts(&good), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_newest_lts_with_a_zip_is_picked() {
         let idx = r#"[{"version":"v25.1.0","lts":false,"files":["win-x64-zip"]},
             {"version":"v24.11.0","lts":"Krypton","files":["win-x64-zip","win-arm64-zip"]},
             {"version":"v22.1.0","lts":"Jod","files":["win-x64-zip"]}]"#;
-        assert_eq!(latest_lts(idx, "win-x64").as_deref(), Some("v24.11.0"));
-        assert_eq!(latest_lts(idx, "win-ia32"), None);
-        assert_eq!(latest_lts("not json", "win-x64"), None);
+        assert_eq!(first_lts(idx, "win-x64").as_deref(), Some("v24.11.0"));
+        assert_eq!(first_lts(idx, "win-ia32"), None);
+        assert_eq!(first_lts("not json", "win-x64"), None);
     }
 
     #[test]
@@ -856,9 +959,9 @@ mod tests {
         let idx = r#"[{"version":"v25.1.0","lts":false,"files":["linux-x64"]},
             {"version":"v24.11.0","lts":"Krypton","files":["linux-x64","linux-arm64","win-x64-zip"]},
             {"version":"v22.1.0","lts":"Jod","files":["linux-x64"]}]"#;
-        assert_eq!(latest_lts(idx, "linux-arm64").as_deref(), Some("v24.11.0"));
-        assert_eq!(latest_lts(idx, "linux-x64").as_deref(), Some("v24.11.0"));
-        assert_eq!(latest_lts(idx, "linux-s390x"), None);
+        assert_eq!(first_lts(idx, "linux-arm64").as_deref(), Some("v24.11.0"));
+        assert_eq!(first_lts(idx, "linux-x64").as_deref(), Some("v24.11.0"));
+        assert_eq!(first_lts(idx, "linux-s390x"), None);
         let (name, key) = node_archive("v24.11.0", "linux-x64");
         assert_eq!((name.as_str(), key.as_str()), ("node-v24.11.0-linux-x64.tar.gz", "linux-x64"));
         assert_eq!(node_archive("v24.11.0", "win-x64"), ("node-v24.11.0-win-x64.zip".to_string(), "win-x64-zip".to_string()));
