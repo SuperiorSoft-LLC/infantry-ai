@@ -4,6 +4,7 @@
 //! restart (a new daemon on the same state dir) resumes the cut turn and sends the held message. Over the real route too.
 use infantry_daemon::auth::AccessPolicy;
 use infantry_daemon::harness::stub::Stub;
+use infantry_daemon::harness::{EventSink, Harness, HarnessEvent, HarnessSession, OpenRequest, RunStart, Turn};
 use infantry_daemon::os_app::{OsEnv, OsRuntime};
 use infantry_daemon::os_update::{self, Request, RESUME_FILE};
 use infantry_daemon::server::{self, App};
@@ -74,6 +75,64 @@ fn a_busy_agent_is_given_its_grace_new_turns_wait_and_both_resume_after_the_rest
         ra.run_count >= 2 && rb.run_count >= 1 && rb.queued.is_empty()
     });
     assert!(os_update::after_restart(&dm2).is_none(), "a plain restart resumes nothing");
+}
+
+/// An agent CLI that names its conversation only after its process runs (as they all do), then works on without ending the turn.
+/// The log holds what each turn was told to resume.
+struct LateId(Arc<std::sync::Mutex<Vec<Option<String>>>>);
+struct LateIdSession(Arc<std::sync::Mutex<Vec<Option<String>>>>, EventSink);
+
+impl Harness for LateId {
+    fn name(&self) -> &str {
+        "late"
+    }
+    fn capabilities(&self) -> infantry_daemon::harness::Capabilities {
+        Stub { start_ms: 0, line_ms: 0 }.capabilities()
+    }
+    fn open(&self, _: OpenRequest, sink: EventSink) -> Result<Box<dyn HarnessSession>, String> {
+        Ok(Box::new(LateIdSession(self.0.clone(), sink)))
+    }
+}
+
+impl HarnessSession for LateIdSession {
+    fn send_turn(&mut self, turn: Turn) -> Result<RunStart, String> {
+        self.0.lock().unwrap().push(turn.resume);
+        let sink = self.1.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            sink.emit(HarnessEvent::ProviderSession("conversation-1".into()));
+        });
+        Ok(RunStart::default())
+    }
+    fn interrupt(&mut self) -> bool {
+        true
+    }
+    fn close(&mut self, _force: bool) {}
+    fn process_alive(&self) -> bool {
+        true
+    }
+}
+
+/// INFANTRY-0823-READY: an agent cut in its FIRST turn came back without its conversation, because the id was only in memory.
+#[test]
+fn an_agent_cut_in_its_first_turn_keeps_its_conversation() {
+    let d = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _g = rt.enter();
+    let os = runtime(d.path(), 60_000);
+    let turns = Arc::new(std::sync::Mutex::new(vec![]));
+    let late = || Daemon::new(Arc::new(LateId(turns.clone())), Config::new(d.path().to_path_buf(), d.path().to_path_buf())).unwrap();
+    let dm = late();
+    let a = dm.launch(NewOpts { prompt: Some("long first work".into()), ..Default::default() }).unwrap();
+    wait("A busy", || dm.turn_active(&a) == Some(true));
+    std::thread::sleep(Duration::from_millis(900)); // the id has arrived; nothing else about the session changes
+    assert_eq!(os_update::prepare(&dm, &os, &Request { now: true, ..Default::default() })["ready"], true);
+    dm.shutdown();
+    drop(dm);
+    let dm2 = late();
+    os_update::after_restart(&dm2).expect("a prepared update was found");
+    wait("A resumed", || turns.lock().unwrap().len() >= 2);
+    assert_eq!(*turns.lock().unwrap(), [None, Some("conversation-1".to_string())], "the resumed turn continues the same conversation");
 }
 
 #[test]
