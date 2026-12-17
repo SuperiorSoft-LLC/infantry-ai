@@ -98,6 +98,8 @@ Tickets:
                       ticket workers the pacing rule allows (default <60%: 3, <80%: 2, else 1) vs how many run
   usage set <meter> <pct> [<resetsInMin>] | clear <meter>   Type a percent for a meter with no readable usage
   usage override <meter> <n|none> [<hours>] | override <meter> clear   Allowance override (default: until reset, else 2h)
+  usage balance <meter> <left> <spent|-> <currency> [<hours>] | clear-balance <meter>   Override a re-up (prepaid) balance
+                      figure (spent '-' keeps the source's spent; default 2h)
   usage rule <60:3,80:2,1|on|off|default>   The pacing rule: below:workers tiers, the last one workers alone
   settings [get [<key>]]   The daemon's durable settings, one `key = value` per line
   settings set <key> <value>   Store one (a number, true/false, JSON, or text); a refusal names the accepted range

@@ -234,14 +234,16 @@ fn meter_usage(meter: &str, live: Option<&ProviderLimits>, manual: Option<&Manua
     let judgement = governing.as_ref().map(|(_, j)| j);
     // No reading although one was expected (not read yet, or the read failed and nothing is kept): fail closed to the
     // safe allowance. A provider that is simply not signed in has no reading to wait for and stays unjudged.
-    let expected = live.is_some_and(|l| l.reason.as_deref().is_none_or(|r| r == crate::limits::reason::NOT_READ_YET || crate::limits::reason::is_transient(r)));
+    // A re-up balance meter has no plan window to judge: never let its reading change plan pacing.
+    let expected = !live.is_some_and(|l| l.balance.is_some())
+        && live.is_some_and(|l| l.reason.as_deref().is_none_or(|r| r == crate::limits::reason::NOT_READ_YET || crate::limits::reason::is_transient(r)));
     let closed = if rule.enabled && percent.is_none() && expected { unknown.map(|u| cap_pace(rule, u)) } else { None };
     let rule_allowance = if closed.is_some() { closed } else if !rule.enabled || percent.is_none() { None } else { judgement.map(|j| j.allowance).or_else(|| allowance(rule, percent).map(|a| cap_pace(rule, a))) };
     let fallback = if rule.mode == MODE_PACE { format!("bands fallback, capped at maxWorkers {}", rule.max_workers.max(1)) } else { "bands".into() };
     let reasoning = rule_allowance.map(|_| judgement.map(|j| j.reason.clone()).unwrap_or(fallback));
     let allowance_now = if let Some(o) = ov { o.workers } else { rule_allowance };
     let stale = live.is_some_and(|l| l.stale);
-    let warning = if ov.is_some() {
+    let warning = if ov.is_some() || live.is_some_and(|l| l.balance.is_some()) {
         None
     } else if percent.is_none() && rule.enabled && closed.is_some() {
         Some(format!("usage unknown{}: pacing holds {meter} to {} worker(s) until a reading lands (fail closed)", live.and_then(|l| l.reason.as_ref()).map(|r| format!(" ({r})")).unwrap_or_default(), closed.unwrap_or(1)))
@@ -275,6 +277,7 @@ fn meter_usage(meter: &str, live: Option<&ProviderLimits>, manual: Option<&Manua
         updated_at: if governing.is_some() { live.map(|l| l.observed_at) } else { None },
         projected_percent: judgement.and_then(|j| j.projected),
         reasoning,
+        balance: live.and_then(|l| l.balance.clone()),
     }
 }
 
@@ -321,25 +324,44 @@ pub mod text {
         }
         for m in &report.meters {
             out.push_str(&format!("{}: ", m.meter));
-            out.push_str(&m.percent.map(|p| format!("{}% used", fmt_num(p))).unwrap_or_else(|| "usage unknown".into()));
-            if let Some(w) = &m.window {
-                out.push_str(&format!(" ({w})"));
+            if let Some(b) = &m.balance {
+                let left = match b.left.amount {
+                    Some(a) => format!("left {} {}", crate::balance::fmt_amount(a), b.currency.as_deref().unwrap_or("").trim()),
+                    None => format!("left unknown ({})", b.left.reason.as_deref().unwrap_or("unknown")),
+                };
+                let spent = match b.spent.amount {
+                    Some(a) => format!("spent {} {}", crate::balance::fmt_amount(a), b.currency.as_deref().unwrap_or("").trim()),
+                    None => format!("spent unknown ({})", b.spent.reason.as_deref().unwrap_or("unknown")),
+                };
+                out.push_str(format!("{left}, {spent}").trim());
+            } else {
+                out.push_str(&m.percent.map(|p| format!("{}% used", fmt_num(p))).unwrap_or_else(|| "usage unknown".into()));
+                if let Some(w) = &m.window {
+                    out.push_str(&format!(" ({w})"));
+                }
+                if let Some(d) = m.pace_delta {
+                    out.push_str(&format!(", {}", crate::pace::pace_label(d)));
+                }
+                if let Some(r) = m.resets_at {
+                    out.push_str(&format!(", resets in {}", until(r, now)));
+                }
+                if let Some(p) = m.projected_percent {
+                    out.push_str(&format!(", projected {}% at reset", fmt_num(p)));
+                }
             }
-            if let Some(d) = m.pace_delta {
-                out.push_str(&format!(", {}", crate::pace::pace_label(d)));
+            if m.balance.is_some() {
+                out.push_str(&format!(" | running {}, allowance {}", m.running, m.allowance.map(|a| a.to_string()).unwrap_or_else(|| "no limit".into())));
+            } else {
+                out.push_str(&format!(" [{}] | running {}, allowance {}", m.source, m.running, m.allowance.map(|a| a.to_string()).unwrap_or_else(|| "no limit".into())));
             }
-            if let Some(r) = m.resets_at {
-                out.push_str(&format!(", resets in {}", until(r, now)));
-            }
-            if let Some(p) = m.projected_percent {
-                out.push_str(&format!(", projected {}% at reset", fmt_num(p)));
-            }
-            out.push_str(&format!(" [{}] | running {}, allowance {}", m.source, m.running, m.allowance.map(|a| a.to_string()).unwrap_or_else(|| "no limit".into())));
             if let Some(o) = &m.r#override {
                 out.push_str(&format!(" (override {}, expires in {})", o.workers.map(|w| w.to_string()).unwrap_or_else(|| "no limit".into()), until(o.until, now)));
             }
             out.push_str(if m.can_start { " | may start 1 more" } else { " | FULL: agent ticket starts refused" });
             out.push('\n');
+            if let Some(b) = &m.balance {
+                out.push_str(&format!("    balance: {}\n", crate::balance::text_line(b, now)));
+            }
             if m.windows.len() > 1 {
                 for w in &m.windows {
                     out.push_str(&format!(
@@ -458,6 +480,7 @@ mod tests {
             observed_at: now,
             stale: false,
             retry_at: None,
+            balance: None,
         }];
         let unknown = vec![ProviderLimits::unknown("opencode-go", now, "no_credentials")];
         let all: Vec<ProviderLimits> = live.into_iter().chain(unknown).collect();
@@ -484,6 +507,68 @@ mod tests {
         assert!(c.can_start && c.allowance.is_none());
         assert_eq!(text::override_line(&c, now).unwrap(), "allowance raised to no limit · ends in 2h 0m (pacing rule says 1)");
         assert!(text::render(&p.report()).contains("claude: 85% used (Current week)"));
+    }
+
+    /// USAGE-PREPAID-1 guard: the Claude meter's text, JSON and limits wire shape are byte-identical to before the
+    /// re-up balance capability existed (no balance field, no new line).
+    #[test]
+    fn claude_report_text_and_json_are_byte_identical_to_before_the_balance_meter() {
+        let now = 1_000 * H;
+        let live = vec![ProviderLimits {
+            provider: "claude".into(), status: "ok".into(),
+            windows: vec![w("Current session", 300, 10.0, 4 * H, now), w("Current week", 10_080, 85.0, 120 * H, now)],
+            reason: None, observed_at: now, stale: false, retry_at: None, balance: None,
+        }];
+        let p = UsagePacing {
+            limits: { let l = live.clone(); Arc::new(move || l.clone()) },
+            pacing_limits: Arc::new(Vec::new),
+            rule: Arc::new(PacingRule::default),
+            manual: Arc::new(BTreeMap::new),
+            overrides: Arc::new(BTreeMap::new),
+            worker_meters: Arc::new(|| vec!["claude".into(), "claude".into()]),
+            clock: Arc::new(move || now),
+            unknown_allowance: Arc::new(|| Some(1)),
+        };
+        let r = p.report();
+        assert!(r.meters[0].balance.is_none(), "a plan_window provider has no balance block");
+        assert_eq!(text::render(&r),
+            "pacing rule: pace (up to 5 ticket workers while projected <= 100% at reset, 1 from 95% used; bands fallback without reset data)
+claude: 85% used (Current week), ahead of pace (+56), resets in 5d 0h, projected 297.5% at reset [live] | running 2, allowance 1 | FULL: agent ticket starts refused
+    Current session: 10%, resets in 4h 0m
+    Current week: 85%, resets in 5d 0h");
+        assert_eq!(serde_json::to_string(&r).unwrap(),
+            r#"{"meters":[{"meter":"claude","percent":85.0,"window":"Current week","resetsAt":4032000000,"paceDelta":56.4,"source":"live","windows":[{"provider":"claude","label":"Current session","windowMinutes":300,"percent":10.0,"resetsAt":3614400000,"observedAt":3600000000,"source":"live","paceDelta":-10.0},{"provider":"claude","label":"Current week","windowMinutes":10080,"percent":85.0,"resetsAt":4032000000,"observedAt":3600000000,"source":"live","paceDelta":56.4}],"reason":null,"ruleAllowance":1,"override":null,"allowance":1,"running":2,"canStart":false,"warning":null,"updatedAt":3600000000,"projectedPercent":297.5,"reasoning":"projected 297.5% at reset"}],"rule":{"enabled":true,"tiers":[{"below":60.0,"workers":3},{"below":80.0,"workers":2},{"below":null,"workers":1}],"mode":"pace","maxWorkers":5,"okProjected":100.0,"hardStopPercent":95.0},"observedAt":3600000000}"#);
+        assert_eq!(serde_json::to_string(&live).unwrap(),
+            r#"[{"provider":"claude","status":"ok","windows":[{"provider":"claude","label":"Current session","windowMinutes":300,"percent":10.0,"resetsAt":3614400000,"observedAt":3600000000,"source":"live","paceDelta":-10.0},{"provider":"claude","label":"Current week","windowMinutes":10080,"percent":85.0,"resetsAt":4032000000,"observedAt":3600000000,"source":"live","paceDelta":56.4}],"reason":null,"observedAt":3600000000,"stale":false,"retryAt":null}]"#);
+    }
+
+    /// A re-up balance reading (no plan windows) leaves plan pacing exactly as an unknown reading: fail open, no cap.
+    #[test]
+    fn a_reup_balance_reading_does_not_change_plan_pacing() {
+        let now = 1_000 * H;
+        let reup = ProviderLimits {
+            provider: "pi".into(), status: "ok".into(), windows: vec![], reason: None, observed_at: now, stale: false, retry_at: None,
+            balance: Some(infantry_protocol::usage::ReupBalance {
+                kind: "reup_balance".into(), label: Some("PI".into()), currency: Some("USD".into()),
+                left: infantry_protocol::usage::BalanceFigure { amount: Some(3.23), source: "live".into(), reason: None },
+                spent: infantry_protocol::usage::BalanceFigure { amount: Some(2.46), source: "local".into(), reason: None },
+                granted: None, topped_up: None, period: None, resets_at: None, observed_at: now, stale: false, override_until: None,
+            }),
+        };
+        let p = UsagePacing {
+            limits: { let l = vec![reup]; Arc::new(move || l.clone()) },
+            pacing_limits: Arc::new(Vec::new),
+            rule: Arc::new(PacingRule::default),
+            manual: Arc::new(BTreeMap::new),
+            overrides: Arc::new(BTreeMap::new),
+            worker_meters: Arc::new(|| vec!["pi".into()]),
+            clock: Arc::new(move || now),
+            unknown_allowance: Arc::new(|| Some(1)),
+        };
+        let m = p.report().meters.remove(0);
+        assert_eq!((m.percent, m.allowance, m.can_start), (None, None, true));
+        assert_eq!(m.warning, None, "a re-up balance meter has no plan-percent warning");
+        assert!(m.balance.is_some());
     }
 
     #[test]

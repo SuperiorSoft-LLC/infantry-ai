@@ -1,0 +1,41 @@
+{
+  "providers": {
+    "claude": {
+      "label": "Claude",
+      "serviceKind": "plan_window"
+    },
+    "opencode-go": {
+      "label": "OpenCode Go",
+      "serviceKind": "plan_window"
+    },
+    "pi": {
+      "label": "PI",
+      "serviceKind": "reup_balance",
+      "note": "PI's prepaid credit with its upstream model provider; balance is read from the provider endpoint, spent from PI's own local session records.",
+      "balance": {
+        "url": "https://api.deepseek.com/user/balance",
+        "credentials": [
+          { "secret": "harness.pi.deepseek.key" },
+          { "env": "DEEPSEEK_API_KEY" },
+          { "file": "${PI_CODING_AGENT_DIR}/auth.json", "path": "deepseek.key" },
+          { "file": "~/.pi/agent/auth.json", "path": "deepseek.key" }
+        ],
+        "array": "balance_infos",
+        "currencyField": "currency",
+        "left": "total_balance",
+        "spent": null,
+        "granted": "granted_balance",
+        "toppedUp": "topped_up_balance",
+        "resetsAt": null
+      },
+      "localSpend": {
+        "dirs": ["${PI_CODING_AGENT_DIR}/sessions", "~/.pi/agent/sessions"],
+        "amountPath": "message.usage.cost.total",
+        "filterPath": "message.provider",
+        "filterValues": ["deepseek"],
+        "currency": "USD",
+        "lineHints": ["\"usage\""]
+      }
+    }
+  }
+}

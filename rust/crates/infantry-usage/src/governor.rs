@@ -78,7 +78,7 @@ mod tests {
         let m = MeterUsage {
             meter: "claude".into(), percent: Some(40.0), window: Some("Current week".into()), resets_at: None, pace_delta: Some(-12.0), source: "live".into(),
             windows: vec![w], reason: None, rule_allowance: Some(3), r#override: Some(UsageOverride { workers: Some(4), until: 9 }), allowance: Some(4),
-            running: 1, can_start: true, warning: None, updated_at: None, projected_percent: None, reasoning: None,
+            running: 1, can_start: true, warning: None, updated_at: None, projected_percent: None, reasoning: None, balance: None,
         };
         let r = workers_report(&UsageReport { meters: vec![m], rule: PacingRule::default(), observed_at: 1 });
         let a = &r.meters[0];

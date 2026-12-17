@@ -2,8 +2,13 @@
 // Copyright (c) SuperiorSoft LLC
 import { describe, expect, it } from "vitest";
 import {
+  amountText,
+  balanceFigureText,
+  balanceNote,
+  balanceSourceLine,
   createUsageStore,
   meterLines,
+  meterTitle,
   nextTryLine,
   overrideLine,
   paceWords,
@@ -16,6 +21,7 @@ import {
   type HarnessInfo,
   type MeterUsage,
   type ProviderLimits,
+  type ReupBalance,
 } from "../src";
 
 function link(up = true) {
@@ -85,6 +91,59 @@ describe("harnesses without a meter", () => {
     // a meter that is itself down is still one card, not two
     expect(unmeteredHarnesses([{ id: "claude", available: false }], [meter()])).toEqual([]);
     expect(unmeteredHarnesses([], [meter()])).toEqual([]);
+  });
+});
+
+describe("re-up balance meter", () => {
+  const H = 3_600_000;
+  const NOW = 100 * H;
+  const balance = (extra: Partial<ReupBalance> = {}): ReupBalance => ({
+    kind: "reup_balance", label: "PI", currency: "USD",
+    left: { amount: 3.23, source: "live", reason: null },
+    spent: { amount: 2.46, source: "local", reason: null },
+    granted: 3.24, toppedUp: 0, period: null, resetsAt: null, observedAt: NOW - 4 * 60_000, stale: false, overrideUntil: null,
+    ...extra,
+  });
+
+  it("shows amount + currency, spent, source and updated, and never a fake 0 for unknown", () => {
+    const b = balance();
+    expect(amountText(3.23, "USD")).toBe("3.23 USD");
+    expect(amountText(null, "USD")).toBeNull();
+    expect(balanceFigureText(b.left, "left", b.currency)).toBe("3.23 USD left");
+    expect(balanceFigureText(b.spent, "spent", b.currency)).toBe("2.46 USD spent");
+    expect(balanceFigureText({ amount: null, source: "unknown", reason: "no_credentials" }, "left", "USD")).toBe("left unknown (not signed in)");
+    expect(balanceSourceLine(b, NOW)).toBe("left: live · spent: local records · updated 4m ago");
+    const m = meter({ meter: "pi", percent: null, source: "none", window: null, paceDelta: null, resetsAt: null, balance: b });
+    expect(meterTitle(m)).toBe("PI");
+    expect(balanceNote(m, NOW)).toBeNull();
+    // unknown left with a reason, spent still shown from local records
+    const noCred = balance({ left: { amount: null, source: "unknown", reason: "no_credentials" }, observedAt: NOW });
+    const m2 = meter({ meter: "pi", percent: null, source: "none", balance: noCred });
+    expect(balanceNote(m2, NOW)).toBe("Left: not signed in");
+    expect(balanceSourceLine(noCred, NOW, "no_credentials")).toContain("left: unknown (not signed in)");
+  });
+
+  it("shows stale, override and reset/period without touching a plan-window meter", () => {
+    const stale = balance({ stale: true, left: { amount: 3.23, source: "cached", reason: "rate_limited" }, overrideUntil: NOW + 2 * H });
+    const m = meter({ meter: "pi", percent: null, source: "none", reason: "rate_limited", balance: stale });
+    expect(balanceSourceLine(stale, NOW, "rate_limited")).toBe("left: last good reading · spent: local records · updated 4m ago");
+    expect(balanceNote(m, NOW)).toBe("Showing the last good reading (the provider asked us to slow down) · Override ends in 2h 0m");
+    // plan_window meter: no balance block, unchanged title
+    const claude = meter();
+    expect(claude.balance).toBeUndefined();
+    expect(meterTitle(claude)).toBe("Claude");
+    expect(balanceNote(claude, NOW)).toBeNull();
+  });
+
+  it("sends the owner balance override and clear through usage_set", () => {
+    const l = link();
+    const s = createUsageStore(l, () => NOW);
+    expect(s.getState().overrideBalance("pi", 5, 2.5, "USD", 4)).toBe(true);
+    expect(JSON.parse(l.sent[0].data)).toEqual({ meter: "pi", balanceLeft: 5, balanceSpent: 2.5, balanceCurrency: "USD", balanceUntil: NOW + 4 * H });
+    s.getState().overrideBalance("pi", 1, null, "USD");
+    expect(JSON.parse(l.sent[1].data)).toEqual({ meter: "pi", balanceLeft: 1, balanceCurrency: "USD", balanceUntil: NOW + 2 * H });
+    s.getState().clearBalance("pi");
+    expect(JSON.parse(l.sent[2].data)).toEqual({ meter: "pi", clearBalance: true });
   });
 });
 

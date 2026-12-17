@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { Gauge, RefreshCw } from "lucide-react";
 import { meterName, ruleLine, unmeteredHarnesses, updatedLine, whyUnavailable } from "@infantry/client";
 import { EmptyState, IconButton, PanelCard, RefusalBanner, SectionLabel, cn } from "@infantry/ui";
+import { BalanceCard } from "./balance-card";
 import { PacingCard } from "./pacing-card";
 import { daemonNote } from "@/daemon/daemon";
 import { useLauncher } from "@/components/dialogs/new-agent-dialog";
@@ -40,9 +41,9 @@ export function UsageMeters({ grid }: { grid?: boolean }) {
     return <EmptyState icon={<Gauge className="size-5" />} title="No plan accounts" hint="No live usage source answered and no ticket worker is running." />;
   return (
     <div className={grid ? "grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3" : "space-y-3"}>
-      {report.meters.map((m) => (
-        <PacingCard key={m.meter} m={m} now={now} />
-      ))}
+      {report.meters.map((m) =>
+        m.balance ? <BalanceCard key={m.meter} m={m} now={now} /> : <PacingCard key={m.meter} m={m} now={now} />,
+      )}
       {unmetered.map((h) => {
         const why = whyUnavailable(h);
         return (

@@ -3,4 +3,4 @@
 /**
  * `usage_set` request body (`UsageSet`).
  */
-export type UsageSet = { meter: string, manualPercent: number | null, manualResetsAt: bigint | null, clearManual: boolean, overrideWorkers: number | null, overrideUntil: bigint | null, clearOverride: boolean, rule: unknown | null, };
+export type UsageSet = { meter: string, manualPercent: number | null, manualResetsAt: bigint | null, clearManual: boolean, overrideWorkers: number | null, overrideUntil: bigint | null, clearOverride: boolean, rule: unknown | null, balanceLeft: number | null, balanceSpent: number | null, balanceCurrency: string | null, balanceUntil: bigint | null, clearBalance: boolean, };

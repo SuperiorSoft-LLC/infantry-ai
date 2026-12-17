@@ -62,6 +62,8 @@ pub struct UsageService {
     bus: Arc<Mutex<Option<EventBus>>>,
     /// The job watcher's counters for the meter report (`watch`), set by the composition root.
     watch_counts: std::sync::OnceLock<Arc<dyn Fn() -> Value + Send + Sync>>,
+    /// Credential resolution for data-driven balance descriptors (env + vault + files).
+    creds: Arc<crate::balance::CredentialSources>,
 }
 
 /// The bus event the daemon's `settings_set` emits (`{"key": ...}`).
@@ -77,11 +79,18 @@ impl UsageService {
         let config = UsageConfig::new(store);
         let injected = deps.limits.is_some();
         let limits = deps.limits.unwrap_or_else(|| Arc::new(LimitService::from_env()));
+        let creds = crate::balance::CredentialSources::new(|k| crate::credentials::process_env(k), crate::credentials::user_home());
         // Only the real network sources are gated; an injected (fake) meter is what a test daemon uses for usage.
         if !injected {
             let c = config.clone();
             let default_on = crate::config::default_poll_on(&deps.state_dir, &crate::credentials::process_env);
             limits.set_poll_gate(Arc::new(move || c.poll_enabled(default_on)));
+            // Data-driven `reup_balance` sources from the shipped descriptor file merged with `usage.providers`.
+            let d = config.clone();
+            let http: Arc<dyn crate::limits::LimitHttp> = Arc::new(crate::limits::UreqHttp::new());
+            let cache = Arc::new(crate::balance::LocalSpendCache::default());
+            let src_creds = creds.clone();
+            limits.set_extra_sources(Arc::new(move || crate::balance::sources_from_descriptors(&d.descriptors(), http.clone(), src_creds.clone(), cache.clone())));
         }
         {
             let c = config.clone();
@@ -143,6 +152,7 @@ impl UsageService {
             fit_cache: Mutex::new(None),
             bus,
             watch_counts: std::sync::OnceLock::new(),
+            creds,
         });
         svc
     }
@@ -151,15 +161,26 @@ impl UsageService {
         (self.clock)()
     }
 
+    /// Wire the daemon's vault lookup for descriptor credentials (a secret name -> value).
+    pub fn set_secret_resolver(&self, f: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>) {
+        self.creds.set_secret(f);
+    }
+
+    fn finalize(&self, mut r: UsageReport) -> UsageReport {
+        let now = self.now();
+        crate::balance::finalize_report(&mut r, &self.config.balance_overrides(), now);
+        r
+    }
+
     /// The report from the last live read (never blocks; a stale cache refreshes in the background).
     pub fn report(&self) -> UsageReport {
-        self.pacing.report()
+        self.finalize(self.pacing.report())
     }
 
     /// A fresh live read first (`usage_get` with `force`; inside the manual floor the cache answers). Blocks on HTTP.
     pub fn report_fresh(&self, force: bool) -> UsageReport {
         let l = self.limits.snapshot(force);
-        self.pacing.report_from(&l)
+        self.finalize(self.pacing.report_from(&l))
     }
 
     pub fn set(&self, req: &UsageSet) -> Result<UsageReport, String> {
@@ -269,7 +290,7 @@ impl UsageService {
         }
         let now = self.now();
         let m = meter.trim().to_lowercase();
-        let base = UsageSet { meter: m.clone(), manual_percent: None, manual_resets_at: None, clear_manual: false, override_workers: None, override_until: None, clear_override: false, rule: None };
+        let base = UsageSet { meter: m.clone(), manual_percent: None, manual_resets_at: None, clear_manual: false, override_workers: None, override_until: None, clear_override: false, rule: None, balance_left: None, balance_spent: None, balance_currency: None, balance_until: None, clear_balance: false };
         let v = value.trim().to_lowercase();
         if v == "clear" {
             self.config.apply(&UsageSet { clear_override: true, ..base }, now)?;

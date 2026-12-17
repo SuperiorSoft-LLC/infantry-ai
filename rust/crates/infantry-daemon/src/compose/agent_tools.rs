@@ -577,6 +577,15 @@ impl AgentTools {
                 let rep = self.usage.report();
                 let mut out = Vec::new();
                 for m in &rep.meters {
+                    if let Some(b) = &m.balance {
+                        out.push(format!("{}: {}", m.meter, infantry_usage::balance::text_line(b, rep.observed_at)));
+                        out.push(format!(
+                            "  running {}, allowance {}",
+                            m.running,
+                            m.allowance.map(|x| x.to_string()).unwrap_or_else(|| "-".into())
+                        ));
+                        continue;
+                    }
                     let pct = m.percent.map(|p| format!("{p:.0}%")).unwrap_or_else(|| "unknown".into());
                     let mut l = format!("{}: {pct}", m.meter);
                     if let Some(w) = &m.window {

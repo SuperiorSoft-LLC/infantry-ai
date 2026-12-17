@@ -39,6 +39,28 @@ export interface PacingRule {
   hardStopPercent: number;
 }
 
+export interface BalanceFigure {
+  amount: number | null;
+  source: string;
+  reason: string | null;
+}
+
+/** A re-up / prepaid balance meter (serviceKind `reup_balance`); absent on plan-window meters. */
+export interface ReupBalance {
+  kind: string;
+  label: string | null;
+  currency: string | null;
+  left: BalanceFigure;
+  spent: BalanceFigure;
+  granted: number | null;
+  toppedUp: number | null;
+  period: string | null;
+  resetsAt: number | null;
+  observedAt: number;
+  stale: boolean;
+  overrideUntil: number | null;
+}
+
 export interface MeterUsage {
   meter: string;
   percent: number | null;
@@ -57,6 +79,7 @@ export interface MeterUsage {
   updatedAt: number | null;
   projectedPercent: number | null;
   reasoning: string | null;
+  balance?: ReupBalance | null;
 }
 
 export interface UsageReport {
@@ -85,6 +108,11 @@ export interface UsageSet {
   overrideUntil?: number;
   clearOverride?: boolean;
   rule?: unknown;
+  balanceLeft?: number;
+  balanceSpent?: number;
+  balanceCurrency?: string;
+  balanceUntil?: number;
+  clearBalance?: boolean;
 }
 
 export interface UsageLink {
@@ -113,6 +141,9 @@ export interface UsageActions {
   /** Raise or lower [meter]'s allowance: [workers] null = no limit, for [hours] (default: until the reset, else 2 h). */
   override(meter: string, workers: number | null, hours?: number): boolean;
   clearOverride(meter: string): boolean;
+  /** Override a re-up balance meter's left/spent figures for [hours] (default 2 h). */
+  overrideBalance(meter: string, left: number, spent: number | null, currency: string, hours?: number): boolean;
+  clearBalance(meter: string): boolean;
   clearRefusal(): void;
   dispose(): void;
 }
@@ -191,6 +222,15 @@ export function createUsageStore(link: UsageLink, clock: () => number = Date.now
         return setUsage({ meter, overrideWorkers: workers, overrideUntil: Math.round(until) });
       },
       clearOverride: (meter) => setUsage({ meter, clearOverride: true }),
+      overrideBalance(meter, left, spent, currency, hours) {
+        const now = clock();
+        const until = now + (hours && hours > 0 ? hours : 2) * HOUR;
+        const body: UsageSet = { meter, balanceLeft: left, balanceUntil: Math.round(until) };
+        if (spent != null) body.balanceSpent = spent;
+        if (currency.trim()) body.balanceCurrency = currency.trim();
+        return setUsage(body);
+      },
+      clearBalance: (meter) => setUsage({ meter, clearBalance: true }),
       clearRefusal() {
         set({ refusal: null });
       },
@@ -271,6 +311,9 @@ const REASONS: Record<string, string> = {
   live_sources_off: "live reading is off",
   source_failed: "the reader failed",
   not_read_yet: "not read yet",
+  endpoint_not_exposed: "the provider exposes no balance endpoint",
+  no_local_source: "no local usage records found",
+  no_local_records: "no matching local usage records",
 };
 
 export function reasonText(reason: string | null | undefined): string {
@@ -347,6 +390,61 @@ export function meterName(meter: string): string {
   if (meter === "claude") return "Claude";
   if (meter === "opencode-go") return "OpenCode Go";
   return meter.charAt(0).toUpperCase() + meter.slice(1);
+}
+
+/** "3.23 USD" (amount + currency, two decimals; never a fake 0 for unknown). */
+export function amountText(amount: number | null | undefined, currency?: string | null): string | null {
+  if (amount == null) return null;
+  const cur = (currency ?? "").trim();
+  return cur ? `${amount.toFixed(2)} ${cur}` : amount.toFixed(2);
+}
+
+/** "left 3.23 USD" or "left unknown (not signed in)". */
+export function balanceFigureText(f: BalanceFigure | null | undefined, word: "left" | "spent", currency?: string | null): string {
+  if (!f) return `${word} unknown`;
+  if (f.amount != null) return `${amountText(f.amount, currency)} ${word}`;
+  return `${word} unknown (${reasonText(f.reason)})`;
+}
+
+/** Words for a figure's source: live, local records, last good reading, owner override. */
+export function balanceSourceText(source: string): string {
+  switch (source) {
+    case "live":
+      return "live";
+    case "local":
+      return "local records";
+    case "cached":
+    case "stale":
+      return "last good reading";
+    case "override":
+      return "override";
+    default:
+      return source;
+  }
+}
+
+/** "left: live · spent: local records · updated 2m ago" (the last updated / source line). */
+export function balanceSourceLine(b: ReupBalance, now: number, meterReason?: string | null): string {
+  const left = b.left.amount != null ? balanceSourceText(b.left.source) : `unknown (${reasonText(b.left.reason ?? meterReason)})`;
+  const spent = b.spent.amount != null ? balanceSourceText(b.spent.source) : `unknown (${reasonText(b.spent.reason)})`;
+  return [`left: ${left}`, `spent: ${spent}`, updatedLine(b.observedAt, now)].filter(Boolean).join(" · ");
+}
+
+/** Why a balance reading needs a note (unknown figure reasons, stale reading, active override); null when clean. */
+export function balanceNote(m: MeterUsage, now: number): string | null {
+  const b = m.balance;
+  if (!b) return null;
+  const parts: string[] = [];
+  if (b.left.amount == null && b.left.reason) parts.push(`Left: ${reasonText(b.left.reason)}`);
+  if (b.spent.amount == null && b.spent.reason && b.spent.reason !== b.left.reason) parts.push(`Spent: ${reasonText(b.spent.reason)}`);
+  if (b.stale) parts.push(`Showing the last good reading${m.reason || b.left.reason ? ` (${reasonText(m.reason ?? b.left.reason)})` : ""}`);
+  if (b.overrideUntil != null && b.overrideUntil > now) parts.push(`Override ends in ${until(b.overrideUntil, now)}`);
+  return parts.length ? parts.join(" · ") : null;
+}
+
+/** Display title of a meter: a descriptor's label when present, else the built-in name. */
+export function meterTitle(m: MeterUsage): string {
+  return m.balance?.label?.trim() || meterName(m.meter);
 }
 
 /**

@@ -636,6 +636,14 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         daemon.set_lender(Arc::new(lender));
         c
     };
+    // USAGE-PREPAID-1: descriptor credential locations named `secret` resolve through the same vault the
+    // harness provider keys use (the env/file locations are read by infantry-usage itself).
+    {
+        let ks = vault.keystore().clone();
+        usage.set_secret_resolver(Arc::new(move |name: &str| {
+            ks.resolve(name, None).ok().flatten().and_then(|f| f.get(infantry_vault::keystore::VALUE_FIELD).cloned())
+        }));
+    }
 
     // ---- the MCP registry: owned + plugin servers, grants, per-session plans (walled by default) ------------
     let mcp = {

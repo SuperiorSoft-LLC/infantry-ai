@@ -32,6 +32,11 @@ pub mod reason {
     pub const LIVE_SOURCES_OFF: &str = "live_sources_off";
     pub const SOURCE_FAILED: &str = "source_failed";
     pub const NOT_READ_YET: &str = "not_read_yet";
+    /// A re-up balance source has no balance endpoint declared (spent may still be readable locally).
+    pub const ENDPOINT_NOT_EXPOSED: &str = "endpoint_not_exposed";
+    /// A re-up balance's local spend source has no readable records (never shown as 0).
+    pub const NO_LOCAL_SOURCE: &str = "no_local_source";
+    pub const NO_LOCAL_RECORDS: &str = "no_local_records";
 
     pub fn of_status(status: u16) -> Option<String> {
         match status {
@@ -118,6 +123,11 @@ pub trait LimitSource: Send + Sync {
     fn shared_scope(&self) -> Option<String> {
         None
     }
+    /// For a `reup_balance` source: the empty balance block shown before the first read / while live reads are off
+    /// (unknown + reason, never a fake 0). `None` (the default) = a plan-window source.
+    fn unknown_balance(&self, _now: i64, _why: &str) -> Option<infantry_protocol::usage::ReupBalance> {
+        None
+    }
 }
 
 /// Points ahead (+) or under (-) an even pace: percent minus the elapsed share of the window, to one decimal.
@@ -167,7 +177,7 @@ fn live_read(
         return out;
     }
     match parse(&resp.body, now) {
-        Some(w) if !w.is_empty() => ProviderLimits { provider: provider.into(), status: "ok".into(), windows: w, reason: None, observed_at: now, stale: false, retry_at: None },
+        Some(w) if !w.is_empty() => ProviderLimits { provider: provider.into(), status: "ok".into(), windows: w, reason: None, observed_at: now, stale: false, retry_at: None, balance: None },
         _ => ProviderLimits::unknown(provider, now, reason::BAD_RESPONSE),
     }
 }
@@ -337,7 +347,7 @@ impl LimitSource for FixedSource {
         if w.is_empty() {
             return ProviderLimits::unknown(&self.provider, now, reason::NOT_READ_YET);
         }
-        ProviderLimits { provider: self.provider.clone(), status: "ok".into(), windows: w, reason: None, observed_at: now, stale: false, retry_at: None }
+        ProviderLimits { provider: self.provider.clone(), status: "ok".into(), windows: w, reason: None, observed_at: now, stale: false, retry_at: None, balance: None }
     }
 }
 
@@ -572,7 +582,14 @@ impl LimitService {
     }
 
     fn all_unknown(&self, sources: &[Arc<dyn LimitSource>], now: i64, why: &str) -> Vec<ProviderLimits> {
-        sources.iter().map(|s| ProviderLimits::unknown(s.provider(), now, why)).collect()
+        sources
+            .iter()
+            .map(|s| {
+                let mut p = ProviderLimits::unknown(s.provider(), now, why);
+                p.balance = s.unknown_balance(now, why);
+                p
+            })
+            .collect()
     }
 
     /// A fresh read when the cache is older than the minimum interval (or `force`, outside the manual floor).
@@ -658,7 +675,12 @@ impl LimitService {
                     ss.retry_at = done + wait;
                     ss.written_at = done;
                     (self.log)(&format!("[infantry] limits {provider}: unknown ({why}); next read in {} min", (wait + 59_999) / 60_000));
-                    failed_view(&provider, ss, done, t)
+                    let mut view = failed_view(&provider, ss, done, t);
+                    // A re-up balance read that failed while local spent was still readable keeps that balance block.
+                    if view.balance.is_none() && r.balance.is_some() {
+                        view.balance = r.balance;
+                    }
+                    view
                 }
             };
             (out, shared.is_some().then(|| ss.clone()))
@@ -771,8 +793,22 @@ fn failed_view(provider: &str, st: &SourceMemory, now: i64, t: &ReadTuning) -> P
 fn expire(list: &[ProviderLimits], now: i64, t: &ReadTuning) -> Vec<ProviderLimits> {
     list.iter()
         .map(|p| {
-            if !p.windows.is_empty() && now - p.observed_at >= t.stale_max_ms {
-                ProviderLimits { retry_at: p.retry_at, ..ProviderLimits::unknown(&p.provider, now, p.reason.as_deref().unwrap_or(reason::SOURCE_FAILED)) }
+            if (!p.windows.is_empty() || p.balance.is_some()) && now - p.observed_at >= t.stale_max_ms {
+                let why = p.reason.as_deref().unwrap_or(reason::SOURCE_FAILED);
+                let mut out = ProviderLimits { retry_at: p.retry_at, ..ProviderLimits::unknown(&p.provider, now, why) };
+                // Keep a stale re-up block as unknowns (with the reason) rather than showing an expired figure as current.
+                if let Some(old) = &p.balance {
+                    let mut b = old.clone();
+                    b.stale = true;
+                    if b.left.amount.is_some() {
+                        b.left = crate::balance::unknown_for_reason(why);
+                    }
+                    if b.spent.amount.is_some() && b.spent.source == "live" {
+                        b.spent = crate::balance::unknown_for_reason(why);
+                    }
+                    out.balance = Some(b);
+                }
+                out
             } else {
                 p.clone()
             }
@@ -1063,7 +1099,7 @@ mod tests {
         assert_eq!((r[0].status.as_str(), r[0].reason.as_deref(), r[0].retry_at), ("unknown", Some("rate_limited"), Some(NOW + 5 * MIN)), "nothing read yet: unknown, never 0%");
         // another process of the operator gets a good answer 3 min later and leaves it
         let windows = AnthropicOAuthSource::parse(r#"{"five_hour":{"utilization":42}}"#, NOW + 3 * MIN).unwrap();
-        let elsewhere = ProviderLimits { provider: "claude".into(), status: "ok".into(), windows, reason: None, observed_at: NOW + 3 * MIN, stale: false, retry_at: None };
+        let elsewhere = ProviderLimits { provider: "claude".into(), status: "ok".into(), windows, reason: None, observed_at: NOW + 3 * MIN, stale: false, retry_at: None, balance: None };
         cache.store("claude", "place-a", &SourceMemory { last_good: Some(elsewhere), failures: 0, retry_at: 0, last_reason: None, written_at: NOW + 3 * MIN }).unwrap();
         clock.store(NOW + 3 * MIN + MIN / 2, Ordering::SeqCst);
         let r = svc.snapshot(false);
