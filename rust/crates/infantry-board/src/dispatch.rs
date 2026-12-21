@@ -1336,20 +1336,34 @@ impl Dispatcher {
     pub fn subtask_act(&self, who: &crate::subtasks::SubtaskActor, req: &crate::subtasks::SubtaskAct) -> Result<(Vec<crate::subtasks::Subtask>, bool), OrchError> {
         let all = self.board.subtask_act(who, req)?;
         let action = req.action.trim().to_lowercase();
+        // SUBTASKS-4: ONE push per call (add_many is one call), after the ticket may have closed, so `completed` is right.
+        let push = |completed: bool| {
+            if action != "list" {
+                if let Ok(t) = self.board.find(&req.ticket_id) {
+                    self.bus.publish(crate::subtasks::frame(&t.id, &all, completed));
+                }
+            }
+        };
         if action != "done" && action != "waive" {
+            push(false);
             return Ok((all, false));
         }
         if all.is_empty() || !crate::subtasks::unfinished(&all).is_empty() {
+            push(false);
             return Ok((all, false));
         }
         let t = self.board.find(&req.ticket_id)?;
-        let Some(sid) = t.session_id.clone().filter(|_| t.status == status::IN_PROGRESS) else { return Ok((all, false)) };
+        let Some(sid) = t.session_id.clone().filter(|_| t.status == status::IN_PROGRESS) else {
+            push(false);
+            return Ok((all, false));
+        };
         let lines: Vec<String> = all
             .iter()
             .map(|s| format!("{}. [{}] {} - {}", s.position, s.state, s.title, s.proof.as_deref().or(s.reason.as_deref()).unwrap_or("")))
             .collect();
         let summary = format!("Every subtask is done or waived (the ticket closed itself):\n{}", lines.join("\n"));
         self.done(&TicketDone { ticket_id: t.id.clone(), session_id: sid, summary, stop_worker: false })?;
+        push(true);
         Ok((all, true))
     }
 

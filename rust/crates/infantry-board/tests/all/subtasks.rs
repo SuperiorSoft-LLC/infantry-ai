@@ -580,3 +580,71 @@ fn frame_force_is_refused_from_any_session_and_honored_for_the_owner() {
     unit.handle(&Envelope::new("ticket_move", mv), &ctx).unwrap();
     assert_eq!(status_of(&o), "done");
 }
+
+// ---- SUBTASKS-4: a change by a tool is pushed live ------------------------------------------------------------------
+
+fn pushed(rx: &mut tokio::sync::broadcast::Receiver<infantry_protocol::Envelope>) -> Vec<infantry_protocol::Envelope> {
+    let mut v = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        v.push(e);
+    }
+    v
+}
+
+#[test]
+fn live_a_tool_change_pushes_one_subtasks_frame_to_every_client() {
+    let (f, _l, d, _o) = started("subtasks-live-tool", false);
+    let mut a = f.bus.subscribe();
+    let mut b = f.bus.subscribe();
+    done(&d, &worker(), "1", "ran it").unwrap();
+    for rx in [&mut a, &mut b] {
+        let frames: Vec<_> = pushed(rx).into_iter().filter(|e| e.r#type == "subtasks").collect();
+        assert_eq!(frames.len(), 1, "one subtasks frame per change");
+        let v: Value = serde_json::from_str(&frames[0].data).unwrap();
+        assert_eq!(v["ticketId"], ID);
+        assert_eq!(v["completed"], false);
+        assert_eq!(v["subtasks"][0]["state"], "done");
+        assert_eq!(v["subtasks"].as_array().unwrap().len(), 3);
+    }
+}
+
+#[test]
+fn live_add_many_is_one_push_and_a_list_pushes_nothing() {
+    let (f, _l, d, _o) = started("subtasks-live-many", false);
+    let mut rx = f.bus.subscribe();
+    tool(&d, "infantry_subtask_add_many", json!({"ticketId": ID, "titles": ["A", "B"]}), &pm()).unwrap();
+    let frames: Vec<_> = pushed(&mut rx).into_iter().filter(|e| e.r#type == "subtasks").collect();
+    assert_eq!(frames.len(), 1, "add_many is batched into one frame");
+    assert_eq!(serde_json::from_str::<Value>(&frames[0].data).unwrap()["subtasks"].as_array().unwrap().len(), 5);
+    tool(&d, "infantry_subtask_list", json!({"ticketId": ID}), &pm()).unwrap();
+    assert!(pushed(&mut rx).iter().all(|e| e.r#type != "subtasks"), "a list changes nothing");
+}
+
+#[test]
+fn live_the_closing_tick_pushes_subtasks_completed_and_the_done_ticket() {
+    let (f, _l, d, _o) = started("subtasks-live-close", false);
+    done(&d, &worker(), "1", "p1").unwrap();
+    done(&d, &worker(), "2", "p2").unwrap();
+    let mut rx = f.bus.subscribe();
+    done(&d, &worker(), "3", "p3").unwrap();
+    let frames = pushed(&mut rx);
+    let last = frames.iter().rev().find(|e| e.r#type == "subtasks").expect("a subtasks frame");
+    assert_eq!(serde_json::from_str::<Value>(&last.data).unwrap()["completed"], true);
+    let t = frames.iter().rev().find(|e| e.r#type == "ticket").expect("the ticket frame after the move to done");
+    assert!(t.data.contains("\"status\":\"done\""), "{}", t.data);
+    let n_sub = frames.iter().filter(|e| e.r#type == "subtasks").count();
+    assert_eq!(n_sub, 1);
+}
+
+#[test]
+fn live_a_frame_act_is_pushed_once_not_twice() {
+    use infantry_core::frames::{FrameCtx, FrameUnit};
+    use infantry_protocol::Envelope;
+    let (f, _l, d, _o) = started("subtasks-live-frame", false);
+    let unit = infantry_board::BoardUnit::with_dispatcher(d.clone());
+    let ctx = FrameCtx { conn_id: 1, owner: true, bus: f.bus.clone() };
+    let mut rx = f.bus.subscribe();
+    let act = json!({"ticketId": ID, "action": "waive", "subtaskId": "1", "reason": "n/a"}).to_string();
+    unit.handle(&Envelope::new("subtask_act", act), &ctx).unwrap();
+    assert_eq!(pushed(&mut rx).iter().filter(|e| e.r#type == "subtasks").count(), 1);
+}

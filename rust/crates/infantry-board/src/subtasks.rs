@@ -425,3 +425,10 @@ mod tests {
         assert!(numbered_titles("no list here").is_empty());
     }
 }
+
+/// SUBTASKS-4: the `subtasks` frame `{ticketId, subtasks, completed}`: the answer to a `subtask_list`/`subtask_act` and
+/// the push every client gets when a subtask changes, whoever changed it (a tool, the CLI, a frame).
+pub fn frame(ticket_id: &str, all: &[Subtask], completed: bool) -> infantry_protocol::Envelope {
+    let body = serde_json::json!({ "ticketId": ticket_id, "subtasks": all, "completed": completed });
+    infantry_protocol::Envelope::new("subtasks", body.to_string())
+}

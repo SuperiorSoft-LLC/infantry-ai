@@ -287,9 +287,9 @@ impl FrameUnit for BoardUnit {
                 }
                 .map_err(r)?;
                 let t = self.board.find(&req.ticket_id).map_err(r)?;
-                let body = serde_json::json!({ "ticketId": t.id, "subtasks": all, "completed": completed });
-                let e = Envelope::new("subtasks", body.to_string());
-                if frame == "subtask_act" {
+                let e = crate::subtasks::frame(&t.id, &all, completed);
+                // SUBTASKS-4: with the work half the dispatcher already pushed this change to every client.
+                if frame == "subtask_act" && self.work.is_none() {
                     publish(e.clone());
                 }
                 Ok(answer(false, e))
