@@ -189,6 +189,9 @@ impl DaemonBoardEnv {
 }
 
 impl BoardEnv for DaemonBoardEnv {
+    fn default_ticket_project(&self) -> Option<String> {
+        sole_project(&self.projects)
+    }
     fn now_ms(&self) -> i64 {
         super::now_ms()
     }
@@ -1045,4 +1048,24 @@ impl crate::project_rule::ProjectLookup for ProjectRuleLookup {
     fn project_dirs(&self) -> Vec<(String, String)> {
         self.projects.store.list().into_iter().filter(|p| !p.directory.trim().is_empty()).map(|p| (p.id, p.directory)).collect()
     }
+}
+
+/// SESSION-PROJECT-2: the one registered project, when there is exactly one (the only unambiguous default for a ticket).
+pub fn sole_project(projects: &Projects) -> Option<String> {
+    let mut all = projects.store.list();
+    if all.len() == 1 { all.pop().map(|p| p.id) } else { None }
+}
+
+/// SESSION-PROJECT-2 migration: tickets without a project get the sole project, once. Returns how many.
+pub fn assign_missing_ticket_projects(board: &infantry_board::Board, projects: &Projects) -> usize {
+    let Some(pid) = sole_project(projects) else { return 0 };
+    let Ok(all) = board.list(None, None) else { return 0 };
+    let mut n = 0;
+    for t in all.into_iter().filter(|t| t.project_id.as_deref().is_none_or(|p| p.trim().is_empty())) {
+        let req = infantry_orchestrator_api::TicketSave { id: Some(t.id), project_id: Some(pid.clone()), ..Default::default() };
+        if board.save(req, &|_| {}).is_ok() {
+            n += 1;
+        }
+    }
+    n
 }

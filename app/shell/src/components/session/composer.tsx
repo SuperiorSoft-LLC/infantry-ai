@@ -41,7 +41,7 @@ import { useAgentList, useDaemonHost, useSyncing } from "@/daemon/agents";
 import { useUi } from "@/state/ui-state";
 import { openSessionDialog } from "./session-actions";
 import { readImageFile, Thumb } from "./chat-images";
-import { useProjects } from "@/components/git/use-projects";
+import { useProjects, projectsStore } from "@/components/git/use-projects";
 import { useChatDraft, useChatView } from "./use-chat-view";
 import { PromptCards } from "./prompt-cards";
 import { SessionDecisions } from "@/components/mail/session-decisions";
@@ -160,8 +160,8 @@ export function Composer({ sessionId, busy, windowId = "main", topTray }: { sess
   // CHAT-GONE-1: the daemon no longer has this session (removed, ended, unknown after a restart): nothing can be sent.
   const gone = useDaemon((s) => (sessionId ? s.gone[sessionId] : undefined));
   const goneText = gone?.text;
-  const { send, spawn, interrupt, unqueue, forceQueued, sendFrame } = useDaemon(
-    useShallow((s) => ({ send: s.send, spawn: s.spawn, interrupt: s.interrupt, unqueue: s.unqueue, forceQueued: s.forceQueued, sendFrame: s.sendFrame })),
+  const { send, spawn, spawnWith, interrupt, unqueue, forceQueued, sendFrame } = useDaemon(
+    useShallow((s) => ({ send: s.send, spawn: s.spawn, spawnWith: s.spawnWith, interrupt: s.interrupt, unqueue: s.unqueue, forceQueued: s.forceQueued, sendFrame: s.sendFrame })),
   );
   const box = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -248,7 +248,12 @@ ${cur}` : back);
     if (!canSend) return;
     const full = text.trim();
     if (sessionId) send(sessionId, full);
-    else spawn(full);
+    else {
+      // SESSION-PROJECT-2: the quick-start sends the open project too (the daemon's rule ranks it after ticket and starter).
+      const open = projectsStore().getState().currentId;
+      if (open && spawnWith({ projectId: open })) sendFrame({ type: "prompt", data: full });
+      else spawn(full);
+    }
     setText("");
     setAttachError(null);
   };

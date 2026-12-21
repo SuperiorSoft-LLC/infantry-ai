@@ -369,7 +369,8 @@ impl Board {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
-            .or_else(|| ex.and_then(|e| e.project_id.clone()));
+            .or_else(|| ex.and_then(|e| e.project_id.clone()))
+            .or_else(|| env.default_ticket_project().filter(|s| !s.trim().is_empty()));
         let epic_id = trimmed(&req.epic_id, ex.and_then(|e| e.epic_id.clone()));
         let use_worktree = req.use_worktree.or(ex.and_then(|e| e.use_worktree));
         let worktree_branch = trimmed(&req.worktree_branch, ex.and_then(|e| e.worktree_branch.clone()));

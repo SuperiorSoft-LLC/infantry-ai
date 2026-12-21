@@ -146,3 +146,16 @@ fn frame_create_records_the_creator_and_unknown_projects_are_refused() {
     assert!(matches!(e, OrchError::Refused(_)), "{e:?}");
     assert_eq!(f.board.list(None, None).unwrap().len(), 1, "a refused create writes nothing");
 }
+
+/// SESSION-PROJECT-2: a ticket created without a project gets the env's default one; an explicit one wins; an edit keeps it.
+#[test]
+fn a_ticket_without_a_project_gets_the_default_one() {
+    let env = infantry_board::env::StaticEnv { default_project: Some("pdef".into()), ..kotlin_daemon_env() };
+    let f = fixture("defproj", env);
+    let a = save(&f.orch, r#"{"title":"no project"}"#);
+    assert_eq!(a.ticket.project_id.as_deref(), Some("pdef"));
+    let b = save(&f.orch, r#"{"title":"explicit","projectId":"px"}"#);
+    assert_eq!(b.ticket.project_id.as_deref(), Some("px"));
+    let c = save(&f.orch, &format!(r#"{{"id":"{}","title":"edited"}}"#, a.ticket.id));
+    assert_eq!(c.ticket.project_id.as_deref(), Some("pdef"));
+}

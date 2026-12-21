@@ -145,6 +145,10 @@ pub trait BoardEnv: Send + Sync {
     fn context_settings(&self, _project_id: Option<&str>) -> Option<ContextSettings> {
         None
     }
+    /// SESSION-PROJECT-2: the project a new ticket gets when its creator named none (None = leave it without).
+    fn default_ticket_project(&self) -> Option<String> {
+        None
+    }
     fn weight_executor(&self, _weight: Option<i32>) -> Option<WeightExecutor> {
         None
     }
@@ -391,6 +395,8 @@ pub struct StaticEnv {
     pub default_role: Option<String>,
     /// The standard DONE-report block (PIPE-BRIEF-1).
     pub done_report: Option<String>,
+    /// The project a ticket created without one gets.
+    pub default_project: Option<String>,
 }
 
 impl StaticEnv {
@@ -431,6 +437,9 @@ impl BoardEnv for StaticEnv {
     }
     fn context_settings(&self, _project_id: Option<&str>) -> Option<ContextSettings> {
         self.context
+    }
+    fn default_ticket_project(&self) -> Option<String> {
+        self.default_project.clone()
     }
     fn weight_executor(&self, weight: Option<i32>) -> Option<WeightExecutor> {
         let w = weight?;
