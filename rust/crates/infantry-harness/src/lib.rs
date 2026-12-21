@@ -23,6 +23,7 @@
 
 pub mod background;
 pub mod driver;
+pub mod path_scope;
 pub mod shim;
 pub mod stats;
 pub mod todos;
