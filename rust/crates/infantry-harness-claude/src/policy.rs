@@ -139,6 +139,7 @@ mod tests {
                 timeout_sec: 5,
                 watch_url: None,
                 policy_matcher: m,
+                path_guard: false,
             };
             crate::hooks::settings(Some(&w), false)
         };
