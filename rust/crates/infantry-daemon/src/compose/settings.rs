@@ -51,6 +51,8 @@ pub const OWNER_ONLY_SETTING_KEYS: &[&str] = &[
     "paths.buildRoot",
     // BUILD-ROOT-2: the size cap of the shared build folders: an agent must not raise it.
     "paths.buildRoot.maxGb",
+    // PATH-SCOPE-4: where new ticket worktrees are cut: an agent must not point it at another drive.
+    "paths.worktreeRoot",
 ];
 
 pub fn is_owner_only_setting(key: &str) -> bool {
@@ -68,7 +70,7 @@ pub fn owner_refusal(key: &str, owner: bool) -> Option<String> {
 
 /// SETTINGS-SCOPED-1 (plan 5e): keys whose reader reads the app row only. `usage.*`: `UsageSettingsStore::get` (the
 /// pacing, caps and overrides) reads app scope, so a project-scoped `usage.pacing` was stored, shown and ignored.
-pub const APP_ONLY_SETTING_PREFIXES: &[&str] = &["usage.", "paths.buildroot"];
+pub const APP_ONLY_SETTING_PREFIXES: &[&str] = &["usage.", "paths.buildroot", "paths.worktreeroot"];
 
 /// The scopes a manifest field may declare that mean "one value for the whole app or device".
 const APP_ONLY_DECLARED: &[&str] = &["app", "daemon", "device"];
@@ -375,6 +377,7 @@ mod owner_key_tests {
         assert!(!is_owner_only_setting("runners.enabledExtra"));
         assert!(!is_owner_only_setting("sites.refreshSeconds"));
         assert!(owner_refusal("runner.grants", false).is_some());
+        assert!(owner_refusal("paths.worktreeRoot", false).is_some() && owner_refusal("paths.worktreeRoot", true).is_none(), "PATH-SCOPE-4: owner only");
         assert!(owner_refusal("runner.grants", true).is_none());
         assert!(owner_refusal("sites.refreshSeconds", false).is_none());
     }

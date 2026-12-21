@@ -41,7 +41,7 @@ pub fn resolve_root(setting: Option<&str>, os_root: Option<&str>) -> Result<Path
 
 /// The lowercase segments of an absolute path (`\` = `/`, `.` dropped, `..` resolved); None for a relative path or one
 /// that climbs above its top.
-fn segments(path: &str) -> Option<Vec<String>> {
+pub(crate) fn segments(path: &str) -> Option<Vec<String>> {
     let p = path.trim().replace('\\', "/");
     let drive = p.len() >= 3 && p.as_bytes()[1] == b':' && p.as_bytes()[2] == b'/' && p.as_bytes()[0].is_ascii_alphabetic();
     if !(drive || p.starts_with('/')) {

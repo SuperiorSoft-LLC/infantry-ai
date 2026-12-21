@@ -529,6 +529,11 @@ impl RunManager {
             self.undo_preview(&preview);
             return Err(format!("{} is not a folder", cwd.display()));
         }
+        // PATH-SCOPE-4: a process starts only in an allowed folder.
+        if let Err(e) = self.daemon.spawn_check(&cwd) {
+            self.undo_preview(&preview);
+            return Err(format!("run refused: {e}"));
+        }
         let (env, files) = self.secrets_for(&cmd, &cwd).inspect_err(|_| self.undo_preview(&preview))?;
         let mut child = match pty::spawn(&command_for(&argv, cwd, env), pty::DEFAULT_ROWS, pty::DEFAULT_COLS) {
             Ok(c) => c,

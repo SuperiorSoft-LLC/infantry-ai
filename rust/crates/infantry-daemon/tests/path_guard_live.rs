@@ -151,3 +151,34 @@ fn a_session_writes_inside_then_outside_and_the_owner_answers() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// PATH-SCOPE-4: a session named to start in a folder outside the allowed folders is refused, and starts once the owner
+/// allows the folder or turns the guard off.
+#[test]
+fn a_session_will_not_start_outside_the_allowed_folders() {
+    let tmp = std::env::temp_dir().join(format!("ps4-live-{}", std::process::id()));
+    let home = PathBuf::from(std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap());
+    let outside = home.join(format!("ps4-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(tmp.join("fake.js"), FAKE_JS).unwrap();
+    let cmd = tmp.join("fakeclaude.cmd");
+    std::fs::write(&cmd, "@echo off\r\nnode \"%~dp0fake.js\" %*\r\n").unwrap();
+    let port = start(&tmp, &cmd);
+    let mut c = Client::connect(&format!("ws://127.0.0.1:{port}"), Some(TOKEN)).unwrap();
+    c.wait_for(T, |e| e.r#type == "ready").unwrap();
+    let new_in = |c: &mut Client| {
+        c.send_frame("new", &json!({"cwd": outside.to_string_lossy()}).to_string(), None).unwrap();
+        c.wait_for(T, |e| e.r#type == "error" || e.r#type == "session").expect("an answer")
+    };
+    let refused = new_in(&mut c);
+    assert!(refused.data.contains("outside the allowed folders"), "{} {}", refused.r#type, refused.data);
+    // The owner allows the folder: it starts.
+    c.send_frame("settings_set", &json!({"key": "paths.allowed", "value": [outside.to_string_lossy()]}).to_string(), None).unwrap();
+    c.wait_for(T, |e| e.r#type == "settings").unwrap();
+    let ok = new_in(&mut c);
+    assert_eq!(ok.r#type, "session", "the session starts once the folder is allowed: {}", ok.data);
+    assert!(ok.data.contains("ps4-outside"), "{}", ok.data);
+    let _ = std::fs::remove_dir_all(&outside);
+    let _ = std::fs::remove_dir_all(&tmp);
+}

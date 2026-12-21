@@ -193,6 +193,28 @@ impl Prompter for SessionPrompter {
         });
     }
 
+    fn spawn_check(&self, cwd: &std::path::Path) -> Result<(), String> {
+        use infantry_harness::path_scope::{PathScope, Verdict};
+        let d = json!({});
+        let on = self.settings.resolve(GUARD_KEY, &d);
+        if matches!(on.get("value"), Some(Value::Bool(false))) || on.get("value").and_then(Value::as_str) == Some("false") {
+            return Ok(());
+        }
+        // No default for the folder itself: only the OS root, the worktree root, every project, and what the owner allowed.
+        let mut allowed = (self.roots)();
+        // The daemon's own state folder (the Assistant's folder, session files) is the daemon's, not an agent's choice.
+        allowed.push(self.state_dir.to_string_lossy().into_owned());
+        allowed.extend(folder_list(&self.settings.resolve(ALLOWED_KEY, &d)["value"]));
+        allowed.extend(folder_list(&self.settings.resolve(GRANTED_KEY, &d)["value"]));
+        match PathScope::new(true, &allowed).check(&cwd.to_string_lossy(), "/") {
+            Verdict::Allow => Ok(()),
+            Verdict::Outside(p) => {
+                log_guard(&self.state_dir, &format!("spawn refused cwd={p}"));
+                Err(format!("the working folder {p} is outside the allowed folders; add it to the paths.allowed setting, or turn paths.guard.enabled off"))
+            }
+        }
+    }
+
     fn end(&self, session: &str) {
         self.prompts.end_session(session);
     }
@@ -398,6 +420,25 @@ mod tests {
         p.settings.set_for_test(ALLOWED_KEY, json!(["H:/extra"]));
         assert_eq!(judge(&p, "H:/extra/a"), Verdict::Allow, "paths.allowed adds");
         assert_eq!(judge(&p, "F:/proj-a/src/a.rs"), Verdict::Allow, "and does not replace the defaults");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_process_starts_only_in_an_allowed_folder_unless_the_guard_is_off_or_the_owner_allowed_it() {
+        let (mut p, dir, _seen, _rt) = rig("spawn", 1000);
+        p.roots = Arc::new(|| vec!["E:/OS Files".into(), "F:/proj-a".into()]);
+        let at = |p: &SessionPrompter, f: &str| p.spawn_check(std::path::Path::new(f));
+        assert!(at(&p, "E:/OS Files/Dev/work/worktrees/repo/t1").is_ok(), "the OS root");
+        assert!(at(&p, "F:/proj-a/src").is_ok(), "a project folder");
+        let e = at(&p, "D:/stuff").unwrap_err();
+        assert!(e.contains("D:/stuff") && e.contains("paths.allowed"), "{e}");
+        assert!(at(&p, "C:/Users/me").is_err(), "the user home is refused");
+        p.settings.set_for_test(ALLOWED_KEY, json!(["D:/stuff"]));
+        assert!(at(&p, "D:/stuff/sub").is_ok(), "the owner allowed it");
+        p.settings.set_for_test(ALLOWED_KEY, json!([]));
+        assert!(at(&p, "D:/stuff").is_err());
+        p.settings.set_for_test(GUARD_KEY, json!(false));
+        assert!(at(&p, "D:/stuff").is_ok(), "guard off: everything starts");
         let _ = std::fs::remove_dir_all(dir);
     }
 

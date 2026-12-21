@@ -42,6 +42,11 @@ pub trait Prompter: Send + Sync {
     fn path_approval(&self, _session: &str, _tool: &str, _paths: &[String], done: Box<dyn FnOnce(infantry_harness::PathChoice) + Send>) {
         done(infantry_harness::PathChoice::Deny)
     }
+    /// PATH-SCOPE-4: may a session or process start in [cwd]? Err = refused, with the reason in plain words. The default
+    /// (no guard wired) allows.
+    fn spawn_check(&self, _cwd: &std::path::Path) -> Result<(), String> {
+        Ok(())
+    }
     /// The session ended: its open cards close.
     fn end(&self, _session: &str) {}
 }

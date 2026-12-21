@@ -16,7 +16,7 @@ use infantry_protocol::Envelope;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1196,6 +1196,11 @@ impl Daemon {
         if placed.is_none() && !cwd.is_dir() {
             return Err(format!("{verb} refused: {} is not a folder", cwd.display()));
         }
+        // PATH-SCOPE-4: a folder the request NAMES must lie inside the allowed folders (the daemon's own choices, the
+        // default folder and a session's own folder, are not the request's).
+        if placed.is_none() && opts.cwd.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+            self.spawn_check(&cwd).map_err(|e| format!("{verb} refused: {e}"))?;
+        }
         let harness = self.harness_for(opts.provider.as_deref()).ok_or_else(|| {
             format!("{verb} refused: no harness named `{}` (this daemon runs {})", opts.provider.as_deref().unwrap_or(""), self.providers().join(", "))
         })?;
@@ -1613,6 +1618,11 @@ impl Daemon {
             }
         }
         n
+    }
+
+    /// PATH-SCOPE-4: the place guard's answer for a process or session that would start in [cwd].
+    pub fn spawn_check(&self, cwd: &Path) -> Result<(), String> {
+        self.prompter.get().map_or(Ok(()), |p| p.spawn_check(cwd))
     }
 
     pub fn set_prompter(&self, p: Arc<dyn crate::harness::Prompter>) {

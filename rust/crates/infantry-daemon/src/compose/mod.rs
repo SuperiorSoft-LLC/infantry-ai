@@ -37,6 +37,7 @@ pub mod scope;
 mod tools;
 mod watch;
 pub mod worktree_sweep;
+mod worktree_root;
 
 use crate::sessions::{Daemon, FrameUnits};
 use crate::wire;
@@ -265,6 +266,11 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             Some(r.worktree_path.clone().filter(|p| !p.trim().is_empty()).unwrap_or(r.working_dir))
         });
     }
+    // PATH-SCOPE-4: new ticket worktrees are cut under the worktree root (setting, else under the OS files root).
+    {
+        let s = settings::SettingsUnit { db: db.clone() };
+        projects.branches.set_root(Arc::new(move || worktree_root::live(&s)));
+    }
     // The worktree registry lives in memory: rebuild it from the persisted sessions (Kotlin's startup reconcile), or
     // the hello `worktrees` frame lists nothing after a restart or a migration.
     projects.worktrees.reconcile(&daemon.records().iter().filter_map(adapters::worktree_ref).collect::<Vec<_>>());
@@ -389,7 +395,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             let (projects, s) = (projects.clone(), settings::SettingsUnit { db: db.clone() });
             Arc::new(move || {
                 let mut v: Vec<String> = crate::auth::env(prompter::OS_ROOT_ENV).into_iter().collect();
-                v.extend(s.app(prompter::WORKTREE_ROOT_KEY).and_then(|x| x.as_str().map(String::from)));
+                v.extend(worktree_root::live(&s).map(|p| p.to_string_lossy().into_owned()));
                 v.extend(projects.store.list().into_iter().map(|p| p.directory));
                 v.into_iter().map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect()
             })
