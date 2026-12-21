@@ -412,6 +412,8 @@ pub struct Daemon {
     /// What every agent process is told about this daemon (set once the port is bound).
     launch: Mutex<crate::harness::launch::LaunchBase>,
     env_extra: std::sync::OnceLock<Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>>,
+    /// BUILD-ROOT-1: the folder every local session builds and caches in (`paths.buildRoot`); an Err is why there is none.
+    build_root: std::sync::OnceLock<Arc<dyn Fn() -> Result<std::path::PathBuf, String> + Send + Sync>>,
     /// The env one provider's sessions get on top (its stored key or subscription token, the API key variable blanked).
     provider_env: std::sync::OnceLock<Arc<dyn Fn(&str) -> Vec<(String, String)> + Send + Sync>>,
     /// HARNESS-OVERRIDE-USE-1: the owner's saved CLI location for a harness id (`cli.executable.<id>`), None = not set.
@@ -567,6 +569,7 @@ impl Daemon {
             health: Arc::new(crate::health::Health::new(&cfg_dir)),
             launch: Mutex::new(Default::default()),
             env_extra: std::sync::OnceLock::new(),
+            build_root: std::sync::OnceLock::new(),
             provider_env: std::sync::OnceLock::new(),
             cli_override: std::sync::OnceLock::new(),
             cli_problem: std::sync::OnceLock::new(),
@@ -1741,6 +1744,11 @@ impl Daemon {
         let _ = self.provider_env.set(f);
     }
 
+    /// BUILD-ROOT-1: where a local session's build, cache and temp folders go (read at each start, so a setting change applies).
+    pub fn set_build_root(&self, f: Arc<dyn Fn() -> Result<std::path::PathBuf, String> + Send + Sync>) {
+        let _ = self.build_root.set(f);
+    }
+
     pub fn set_env_extra(&self, f: Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>) {
         let _ = self.env_extra.set(f);
     }
@@ -1832,6 +1840,19 @@ impl Daemon {
             if let Some(lend) = self.lender.get() {
                 let lent = lend.lend(&entry.name, &e.rec.provider, e.rec.project_id.as_deref());
                 entry.runner = Arc::new(infantry_runner_api::LendingRunner::new(entry.runner.clone(), lent));
+            }
+        }
+        // BUILD-ROOT-1: a session on THIS machine builds, caches and writes temp files inside the build root, never on another
+        // drive or in AppData. A remote runner has its own disks, so it is left alone. No root = say so and start as before.
+        if entry.kind != "remote" {
+            if let Some(f) = self.build_root.get() {
+                match f() {
+                    Ok(root) => {
+                        crate::build_root::ensure_dirs(&root, &e.rec.id);
+                        crate::build_root::apply(&mut env, &root, &e.rec.id, &|k| std::env::var(k).ok());
+                    }
+                    Err(why) => infantry_core::ilog!(warn, "[infantry] session {}: build folders not redirected: {why}", e.rec.id),
+                }
             }
         }
         // RR-5: a runner on another machine cannot dial this daemon's loopback: its session (and the infantry MCP it runs)

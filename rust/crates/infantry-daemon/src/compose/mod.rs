@@ -623,6 +623,12 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         // The default context limit of a session with no pin: `limits.session.defaultContextTokens`, scoped role > project > app.
         let ctx_settings = settings::SettingsUnit { db: db.clone() };
         daemon.set_context_default(Arc::new(move |project, role| settings::default_context_limit(&ctx_settings, project, role)));
+        // BUILD-ROOT-1: `paths.buildRoot` (else <OS files root>/Dev/work/build-root); read per start.
+        let build_settings = settings::SettingsUnit { db: db.clone() };
+        daemon.set_build_root(Arc::new(move || {
+            let set = build_settings.app(crate::build_root::SETTING_KEY).and_then(|v| v.as_str().map(String::from));
+            crate::build_root::resolve_root(set.as_deref(), std::env::var(crate::build_root::OS_ROOT_ENV).ok().as_deref())
+        }));
         // RR-6: what a start on a remote runner lends (the harness key, project secrets, a git token).
         let lender = crate::lender::Lender {
             setting: Arc::new({

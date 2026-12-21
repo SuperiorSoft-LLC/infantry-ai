@@ -43,6 +43,8 @@ pub const OWNER_ONLY_SETTING_KEYS: &[&str] = &[
     // GUARD-SCOPE-2: the limits that guard agents (spawn depth, the worker ceiling): an agent must not raise its own.
     "limits.concurrency.",
     "limits.pacing.",
+    // BUILD-ROOT-1: where every session builds and caches: an agent must not point it at another drive.
+    "paths.buildRoot",
 ];
 
 pub fn is_owner_only_setting(key: &str) -> bool {
@@ -60,7 +62,7 @@ pub fn owner_refusal(key: &str, owner: bool) -> Option<String> {
 
 /// SETTINGS-SCOPED-1 (plan 5e): keys whose reader reads the app row only. `usage.*`: `UsageSettingsStore::get` (the
 /// pacing, caps and overrides) reads app scope, so a project-scoped `usage.pacing` was stored, shown and ignored.
-pub const APP_ONLY_SETTING_PREFIXES: &[&str] = &["usage."];
+pub const APP_ONLY_SETTING_PREFIXES: &[&str] = &["usage.", "paths.buildroot"];
 
 /// The scopes a manifest field may declare that mean "one value for the whole app or device".
 const APP_ONLY_DECLARED: &[&str] = &["app", "daemon", "device"];

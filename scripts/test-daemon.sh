@@ -14,7 +14,12 @@ set -u
 act="${1:-}"; shift || true; wt=""; bin=""; plugins=""; name=""; pid=""
 while [ $# -gt 0 ]; do case "$1" in --worktree) wt="$2"; shift 2;; --bin|--dist) bin="$2"; shift 2;; --plugins) plugins="$2"; shift 2;;
   --name) name="$2"; shift 2;; --pid) pid="$2"; shift 2;; *) echo "test-daemon: unknown flag $1" >&2; exit 1;; esac; done
-REG="${TESTDAEMON_REG:-${TEMP:-/tmp}/testdaemon-rust}"; command -v cygpath >/dev/null && REG="$(cygpath -u "$REG")"; mkdir -p "$REG"
+# BUILD-ROOT-1: build, cache and temp files go under the build root (INFANTRY_BUILD_ROOT = the paths.buildRoot setting, else
+# $INFANTRY_OS_FILES_ROOT/Dev/work/build-root); with neither the script refuses instead of using %TEMP% or a worktree folder.
+BR="${INFANTRY_BUILD_ROOT:-${INFANTRY_OS_FILES_ROOT:+$INFANTRY_OS_FILES_ROOT/Dev/work/build-root}}"
+[ -n "$BR" ] || { echo "test-daemon: no build root: set INFANTRY_BUILD_ROOT (paths.buildRoot) or INFANTRY_OS_FILES_ROOT; not guessing a folder" >&2; exit 1; }
+command -v cygpath >/dev/null && BR="$(cygpath -u "$BR")"; mkdir -p "$BR/tmp"
+REG="${TESTDAEMON_REG:-$BR/tmp/testdaemon-rust}"; command -v cygpath >/dev/null && REG="$(cygpath -u "$REG")"; mkdir -p "$REG"
 win() { command -v cygpath >/dev/null && cygpath -m "$1" || echo "$1"; }
 alive() { if command -v tasklist >/dev/null; then MSYS2_ARG_CONV_EXCL="*" tasklist /FI "PID eq $1" /NH 2>/dev/null | grep -qw "$1"; else kill -0 "$1" 2>/dev/null; fi; }
 case "$act" in
@@ -22,9 +27,9 @@ start)
   name="${name:-td$$}"; [ -f "$REG/$name.env" ] && { echo "test-daemon: '$name' already registered; stop it first" >&2; exit 1; }
   if [ -n "$wt" ]; then
     ( cd "$wt/rust" && cargo build -q -p infantry-distribution -p infantry-cli ) >&2 || { echo "test-daemon: cargo build failed in $wt" >&2; exit 2; }
-    tgt="${CARGO_TARGET_DIR:-${INFANTRY_CARGO_TARGET_DIR:-$wt/rust/target}}"; bin="$tgt/debug/infantry-daemon.exe"; [ -f "$bin" ] || bin="$tgt/debug/infantry-daemon"
+    tgt="${CARGO_TARGET_DIR:-${INFANTRY_CARGO_TARGET_DIR:-$BR/cargo-target}}"; export CARGO_TARGET_DIR="$tgt"; bin="$tgt/debug/infantry-daemon.exe"; [ -f "$bin" ] || bin="$tgt/debug/infantry-daemon"
   elif [ -z "$bin" ]; then
-    b="${AGENTHQ_BUILDS:-/c/Users/antho/agenthq-dist/builds}"
+    b="${AGENTHQ_BUILDS:-${INFANTRY_DIST_ROOT:+$INFANTRY_DIST_ROOT/builds}}"
     d="$(ls -dt "$b"/*-rust-*/ 2>/dev/null | head -1)"; bin="${d%/}/infantry-daemon.exe"
   elif [ -d "$bin" ]; then bin="${bin%/}/infantry-daemon.exe"; fi
   [ -f "$bin" ] || { echo "test-daemon: no daemon binary ($bin); pass --bin or --worktree" >&2; exit 2; }
@@ -32,7 +37,7 @@ start)
     case $p in 18990) continue;; esac; grep -qs "^PORT=$p$" "$REG"/*.env && continue
     (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null && continue; port=$p; break; done
   [ -n "$port" ] || { echo "test-daemon: no free port in 18900-18999" >&2; exit 2; }
-  tmp="${TEMP:-/tmp}"; command -v cygpath >/dev/null && tmp="$(cygpath -u "$tmp")"; state="$(mktemp -d "$tmp/td-XXXXXX")"; [ -n "$plugins" ] || { plugins="$state/plugins-empty"; mkdir -p "$plugins"; }
+  tmp="$BR/tmp"; state="$(mktemp -d "$tmp/td-XXXXXX")"; [ -n "$plugins" ] || { plugins="$state/plugins-empty"; mkdir -p "$plugins"; }
   log="$state/daemon.log"
   # TESTENV-1: a worker shell inside BattalionOS carries BATTALION_* (the ready/token/state/app paths of the owner's app);
   # a daemon that keeps them runs in OS-app mode and takes the owner's run files. Removed case-blind (Windows env is), and
