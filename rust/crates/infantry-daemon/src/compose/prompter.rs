@@ -222,7 +222,7 @@ mod tests {
         let frames: Frames = Arc::default();
         let sink = frames.clone();
         prompts.set_sink(move |ty, data, _session| sink.lock().unwrap().push((ty.to_string(), data)));
-        (SessionPrompter { prompts, settings: SettingsUnit { db }, handle: tokio::runtime::Handle::current() }, frames, dir)
+        (SessionPrompter { state_dir: dir.clone(), roots: Arc::new(Vec::new), prompts, settings: SettingsUnit { db }, handle: tokio::runtime::Handle::current() }, frames, dir)
     }
 
     /// A `settings_set` through the unit's own frame, as a client sends it.
