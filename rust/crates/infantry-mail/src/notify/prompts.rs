@@ -70,6 +70,8 @@ pub struct QuestionSpec {
     pub allow_other: bool,
     pub timeout_ms: Option<i64>,
     pub recommended: Option<String>,
+    /// PATH-SCOPE-3: set for a place-guard card.
+    pub guard: Option<infantry_protocol::prompts::PathGuardInfo>,
 }
 
 impl QuestionSpec {
@@ -103,7 +105,7 @@ impl QuestionSpec {
                 return Err(format!("recommended '{}' is not one of the options", rec.chars().take(80).collect::<String>()));
             }
         }
-        Ok(QuestionSpec { question: question.into(), options, multi_select: ask.multi_select, allow_other: ask.allow_other, timeout_ms: ask.timeout_sec.map(|s| s as i64 * 1000), recommended })
+        Ok(QuestionSpec { question: question.into(), options, multi_select: ask.multi_select, allow_other: ask.allow_other, timeout_ms: ask.timeout_sec.map(|s| s as i64 * 1000), recommended, guard: None })
     }
 }
 
@@ -288,6 +290,7 @@ impl PendingPrompts {
             on_timeout: Some(auto.unwrap_or(policy.on_timeout).wire().into()),
             recommended: auto.map(|d| d.wire().into()),
             route: None,
+            guard: None,
         };
         let (res, resolved_by) = self.wait(request, Some(input.to_string()), policy).await;
         let decision = match res {
@@ -316,6 +319,7 @@ impl PendingPrompts {
             on_timeout: None,
             recommended: spec.recommended.clone(),
             route: None,
+            guard: spec.guard.clone(),
         };
         match self.wait(request, None, policy).await.0 {
             Resolution::Question(a) => a,
@@ -324,7 +328,8 @@ impl PendingPrompts {
     }
 
     async fn wait(&self, mut request: PromptRequest, full_input: Option<String>, policy: TimeoutPolicy) -> (Resolution, String) {
-        request.route = self.route_of(&request.session_id);
+        // PATH-SCOPE-3: a place-guard card is the owner's alone: never routed to the PM.
+        request.route = if request.guard.is_some() { None } else { self.route_of(&request.session_id) };
         let (tx, rx) = oneshot::channel();
         let id = request.prompt_id.clone();
         let session = request.session_id.clone();
@@ -575,7 +580,7 @@ mod tests {
     }
 
     fn spec() -> QuestionSpec {
-        QuestionSpec { question: "Which?".into(), options: vec![PromptOption { label: "A".into(), description: String::new() }, PromptOption { label: "B".into(), description: String::new() }], multi_select: false, allow_other: false, timeout_ms: None, recommended: None }
+        QuestionSpec { question: "Which?".into(), options: vec![PromptOption { label: "A".into(), description: String::new() }, PromptOption { label: "B".into(), description: String::new() }], multi_select: false, allow_other: false, timeout_ms: None, recommended: None, guard: None }
     }
 
     /// NEEDS-INPUT-1: a routed card is announced ONCE to the observer (the one PM wake), the PM's answer returns to the asker
@@ -648,5 +653,24 @@ mod tests {
         ask.timeout_sec = Some(0);
         assert_eq!(QuestionSpec::of(&ask).unwrap_err(), "timeoutSec must be 1..86400, got 0");
         assert_eq!(summarize("a\n  b"), "a b");
+    }
+
+    /// PATH-SCOPE-3: a place-guard card is never routed to the PM, even when the session has a PM route.
+    #[tokio::test]
+    async fn a_guard_card_is_never_routed_to_the_pm() {
+        let q = Arc::new(PendingPrompts::new(None, Arc::new(|_| None), Arc::new(|_| TimeoutPolicy { timeout_ms: 0, on_timeout: Decision::Deny }), Arc::new(|| 0)));
+        q.set_router(|_| Some("pm".into()));
+        let mut spec = spec();
+        spec.guard = Some(infantry_protocol::prompts::PathGuardInfo { agent: None, ticket: None, paths: vec!["D:/x".into()], wants: "write".into(), guard_off: false });
+        let (q2, s2) = (q.clone(), spec.clone());
+        tokio::spawn(async move { q2.ask_question("s1", &s2).await });
+        let mut plain = spec; plain.guard = None;
+        let (q3, s3) = (q.clone(), plain);
+        tokio::spawn(async move { q3.ask_question("s2", &s3).await });
+        for _ in 0..200 { if q.snapshot().len() == 2 { break; } tokio::time::sleep(Duration::from_millis(10)).await; }
+        let open = q.snapshot();
+        assert_eq!(open.len(), 2);
+        assert_eq!(open.iter().find(|r| r.guard.is_some()).unwrap().route, None, "the guard card is the owner's");
+        assert_eq!(open.iter().find(|r| r.guard.is_none()).unwrap().route.as_deref(), Some("pm"), "an ordinary question still routes");
     }
 }

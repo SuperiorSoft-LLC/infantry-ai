@@ -663,6 +663,9 @@ impl AgentTools {
                 if !open.iter().any(|r| r.prompt_id == id) {
                     return Err(format!("no open prompt '{id}' in your project (infantry_prompt_answer with no promptId lists them)"));
                 }
+                if open.iter().any(|r| r.prompt_id == id && r.guard.is_some()) {
+                    return Err("this is a place-guard prompt: only the owner answers it, in the app (an agent cannot allow its own write)".to_string());
+                }
                 let answers: Vec<String> = a.get("answers").and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
                 let decision = if flag(a, "escalate") { Some(infantry_mail::notify::prompts::ESCALATE.to_string()) } else { s(a, "decision") };
                 let resp = infantry_protocol::prompts::PromptResponse { prompt_id: id.clone(), decision, answers, other_text: s(a, "otherText") };

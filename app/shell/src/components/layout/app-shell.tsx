@@ -19,6 +19,7 @@ import { NoticeSoundHost } from "./notice-sound-host";
 import { OsNoticeHost } from "./os-notice-host";
 import { MailNoticeHost } from "@/components/mail/mail-notice-host";
 import { ToastHost } from "./toast-host";
+import { PathGuardWindow } from "@/components/guard/path-guard-window";
 import { PopoutDock, PopoutHost } from "@/components/session/popout-host";
 import { LostConnectionBanner } from "@/components/connect/lost-connection-banner";
 import { useAutoSetup } from "@/components/setup/setup-wizard";
@@ -85,6 +86,7 @@ export function AppShell({ headerActions, statusLeading }: Pick<ShellProps, "hea
       <MailNoticeHost />
       <NoticeSoundHost />
       <DialogHost />
+      <PathGuardWindow />
       <GlobalWorkersHost />
     </div>
   );

@@ -129,6 +129,7 @@ mod tests {
             on_timeout: None,
             recommended: None,
             route: route.map(String::from),
+            guard: None,
         }
     }
 
@@ -172,7 +173,7 @@ mod tests {
         prompts.set_observer(move |ev| match ev {
             PromptEvent::Asked(r) | PromptEvent::Resolved(r, _) => sync_hold(&weak, &d, &r.session_id),
         });
-        let spec = QuestionSpec { question: "Allow Bash?".into(), options: vec![PromptOption { label: "Allow".into(), description: String::new() }], multi_select: false, allow_other: false, timeout_ms: None, recommended: None };
+        let spec = QuestionSpec { question: "Allow Bash?".into(), options: vec![PromptOption { label: "Allow".into(), description: String::new() }], multi_select: false, allow_other: false, timeout_ms: None, recommended: None, guard: None };
         let (p2, s2) = (prompts.clone(), sid.clone());
         let asker = tokio::spawn(async move { p2.ask_question(&s2, &spec).await });
         for _ in 0..100 {
@@ -231,7 +232,7 @@ mod tests {
             if state(&daemon) == SessionState::Busy { break; }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        let spec = QuestionSpec { question: "Allow Bash?".into(), options: vec![PromptOption { label: "Allow".into(), description: String::new() }], multi_select: false, allow_other: false, timeout_ms: None, recommended: None };
+        let spec = QuestionSpec { question: "Allow Bash?".into(), options: vec![PromptOption { label: "Allow".into(), description: String::new() }], multi_select: false, allow_other: false, timeout_ms: None, recommended: None, guard: None };
         let (p2, s2) = (prompts.clone(), sid.clone());
         let asker = tokio::spawn(async move { p2.ask_question(&s2, &spec).await });
         for _ in 0..100 {

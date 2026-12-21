@@ -11,6 +11,17 @@ export interface PromptOption {
   description?: string;
 }
 
+/** PATH-SCOPE-3: what a place-guard card is about (PathGuardInfo in infantry-protocol). */
+export interface GuardInfo {
+  agent: string | null;
+  ticket: string | null;
+  paths: string[];
+  /** `write`, `run` or `worktree`. */
+  wants: string;
+  /** The guard switch is off: the window says so. */
+  guardOff: boolean;
+}
+
 /** An open prompt, as `prompt_request` carries it (PromptRequest in infantry-protocol). */
 export interface OpenPrompt {
   promptId: string;
@@ -25,6 +36,8 @@ export interface OpenPrompt {
   allowOther: boolean;
   expiresAt: number | null;
   recommended: string | null;
+  /** Set on a place-guard card: drawn as one OS window, not in the session's composer. */
+  guard: GuardInfo | null;
 }
 
 export interface PromptsLink {
@@ -50,6 +63,25 @@ export function promptsOf(open: Record<string, OpenPrompt>, sessionId: string): 
   return Object.values(open)
     .filter((p) => p.sessionId === sessionId)
     .sort((a, b) => a.createdAt - b.createdAt || a.promptId.localeCompare(b.promptId));
+}
+
+/** The open place-guard cards of every session, oldest first: the OS window shows the first and counts the rest. */
+export function guardPrompts(open: Record<string, OpenPrompt>): OpenPrompt[] {
+  return Object.values(open)
+    .filter((p) => p.guard)
+    .sort((a, b) => a.createdAt - b.createdAt || a.promptId.localeCompare(b.promptId));
+}
+
+function guardOf(v: unknown): GuardInfo | null {
+  if (!v || typeof v !== "object") return null;
+  const g = v as Record<string, unknown>;
+  return {
+    agent: typeof g.agent === "string" ? g.agent : null,
+    ticket: typeof g.ticket === "string" ? g.ticket : null,
+    paths: Array.isArray(g.paths) ? g.paths.map(String) : [],
+    wants: typeof g.wants === "string" ? g.wants : "write",
+    guardOff: g.guardOff === true,
+  };
 }
 
 export function createPromptsStore(link: PromptsLink): PromptsStore {
@@ -89,6 +121,7 @@ export function createPromptsStore(link: PromptsLink): PromptsStore {
           allowOther: r.allowOther === true,
           expiresAt: (r.expiresAt as number | null) ?? null,
           recommended: (r.recommended as string | null) ?? null,
+          guard: guardOf(r.guard),
         };
         set({ open: { ...get().open, [p.promptId]: p } });
       } else if (env.type === "prompt_resolved") {

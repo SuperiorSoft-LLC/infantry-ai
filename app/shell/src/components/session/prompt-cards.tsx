@@ -151,7 +151,8 @@ function KeyedCard({ onKeyDown, label, children }: { onKeyDown: (e: React.Keyboa
 
 export function PromptCards({ sessionId }: { sessionId: string }) {
   const open = usePrompts((s) => s.open);
-  const list = useMemo(() => promptsOf(open, sessionId), [open, sessionId]);
+  // PATH-SCOPE-3: a place-guard card is the app-wide permission window's, not the composer's.
+  const list = useMemo(() => promptsOf(open, sessionId).filter((p) => !p.guard), [open, sessionId]);
   if (list.length === 0) return null;
   return (
     <div className="flex max-h-[45%] flex-col gap-2 overflow-auto px-4 pt-2">

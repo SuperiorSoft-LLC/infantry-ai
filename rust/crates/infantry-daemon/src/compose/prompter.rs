@@ -73,6 +73,16 @@ pub struct SessionPrompter {
     pub handle: tokio::runtime::Handle,
     /// The folders every session may write besides its own: the OS files root and every project's directory.
     pub roots: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// PATH-SCOPE-3: a session's (agent role, ticket id), for the guard card.
+    pub who: Arc<dyn Fn(&str) -> (Option<String>, Option<String>) + Send + Sync>,
+}
+
+/// What a guarded tool wants, for the card: `write` or `run`. (The card's wire value also allows `worktree`; core never
+/// asks for one: a process start in a folder outside is refused by `spawn_check`, not asked.)
+pub fn wants_of(tool: &str) -> &'static str {
+    let t = tool.to_ascii_lowercase();
+    if ["bash", "powershell", "shell", "cmd", "exec", "run"].iter().any(|k| t.starts_with(k)) { "run" }
+    else { "write" }
 }
 
 /// The folder a file path is in (its path up to the last separator); None for a bare name.
@@ -110,6 +120,7 @@ pub fn spec_of(q: &HarnessQuestion) -> QuestionSpec {
         allow_other: q.allow_other,
         timeout_ms: None,
         recommended: q.recommended.clone(),
+        guard: None,
     }
 }
 
@@ -163,6 +174,9 @@ impl Prompter for SessionPrompter {
         let (p, s, t, ps) = (self.prompts.clone(), session.to_string(), tool.to_string(), paths.to_vec());
         let dir = self.state_dir.clone();
         let settings = SettingsUnit { db: self.settings.db.clone() };
+        let (agent, ticket) = (self.who)(session);
+        let off = self.settings.resolve(GUARD_KEY, &json!({"session": session}));
+        let guard_off = matches!(off.get("value"), Some(Value::Bool(false))) || off.get("value").and_then(Value::as_str) == Some("false");
         self.handle.spawn(async move {
             let opt = |l: &str, d: &str| PromptOption { label: l.into(), description: d.into() };
             let spec = QuestionSpec {
@@ -176,6 +190,7 @@ impl Prompter for SessionPrompter {
                 allow_other: false,
                 timeout_ms: None,
                 recommended: Some(CHOICE_DENY.into()),
+                guard: Some(infantry_protocol::prompts::PathGuardInfo { agent, ticket, paths: ps.clone(), wants: wants_of(&t).into(), guard_off }),
             };
             let a = p.ask_question(&s, &spec).await;
             let (choice, word) = match (a.answered, a.answers.first().map(String::as_str)) {
@@ -249,7 +264,7 @@ mod tests {
         let frames: Frames = Arc::default();
         let sink = frames.clone();
         prompts.set_sink(move |ty, data, _session| sink.lock().unwrap().push((ty.to_string(), data)));
-        (SessionPrompter { state_dir: dir.clone(), roots: Arc::new(Vec::new), prompts, settings: SettingsUnit { db }, handle: tokio::runtime::Handle::current() }, frames, dir)
+        (SessionPrompter { state_dir: dir.clone(), roots: Arc::new(Vec::new), who: Arc::new(|_| (None, None)), prompts, settings: SettingsUnit { db }, handle: tokio::runtime::Handle::current() }, frames, dir)
     }
 
     /// A `settings_set` through the unit's own frame, as a client sends it.
@@ -341,7 +356,7 @@ mod tests {
                 s.lock().unwrap().push(data);
             }
         });
-        (SessionPrompter { state_dir: dir.clone(), prompts, settings: SettingsUnit { db }, handle: rt.handle().clone(), roots: Arc::new(Vec::new) }, dir, seen, rt)
+        (SessionPrompter { state_dir: dir.clone(), prompts, settings: SettingsUnit { db }, handle: rt.handle().clone(), roots: Arc::new(Vec::new), who: Arc::new(|_| (None, None)) }, dir, seen, rt)
     }
 
     /// Asks the guard and answers like a client would (None = nobody answers).
@@ -478,6 +493,7 @@ mod tests {
             settings: SettingsUnit { db: p.settings.db.clone() },
             handle: p.handle.clone(),
             roots: Arc::new(Vec::new),
+            who: Arc::new(|_| (None, None)),
         };
         assert!(again.path_scope("s1", cwd).unwrap().allowed.iter().any(|a| a == "D:\\x"), "still allowed after the restart");
         assert!(!again.path_scope("other-session", cwd).unwrap().allowed.iter().any(|a| a == "D:\\x"), "only for that session");
@@ -492,5 +508,42 @@ mod tests {
         assert_eq!(s.options[0].description, "first");
         assert!(s.multi_select && s.allow_other);
         assert_eq!(s.recommended.as_deref(), Some("A"));
+    }
+
+    // ---- PATH-SCOPE-3: the guard card carries what the OS window draws ----
+
+    #[test]
+    fn what_a_tool_wants_is_write_or_run() {
+        for t in ["Write", "Edit", "MultiEdit", "NotebookEdit"] { assert_eq!(wants_of(t), "write", "{t}"); }
+        for t in ["Bash", "PowerShell", "shell"] { assert_eq!(wants_of(t), "run", "{t}"); }
+    }
+
+    #[test]
+    fn the_guard_card_names_agent_ticket_path_what_it_wants_and_a_switch_that_is_off() {
+        let (mut p, dir, seen, _rt) = rig("info", 60_000);
+        p.who = Arc::new(|_| (Some("fullstack".into()), Some("ticket-2d6d7cdb".into())));
+        let (tx, rx) = std::sync::mpsc::channel();
+        p.path_approval("s1", "Write", &["D:\\x\\a.txt".to_string()], Box::new(move |c| tx.send(c).unwrap()));
+        let card: Value = loop {
+            if let Some(d) = seen.lock().unwrap().pop() { break serde_json::from_str(&d).unwrap(); }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let g = &card["guard"];
+        assert_eq!(g["agent"], "fullstack");
+        assert_eq!(g["ticket"], "ticket-2d6d7cdb");
+        assert_eq!(g["wants"], "write");
+        assert_eq!(g["paths"][0], "D:\\x\\a.txt");
+        assert_eq!(g["guardOff"], false);
+        p.settings.set_for_test(GUARD_KEY, json!(false));
+        let (tx2, _rx2) = std::sync::mpsc::channel();
+        p.path_approval("s1", "Bash", &["D:\\y".to_string()], Box::new(move |c| tx2.send(c).unwrap()));
+        let card: Value = loop {
+            if let Some(d) = seen.lock().unwrap().pop() { break serde_json::from_str(&d).unwrap(); }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(card["guard"]["guardOff"], true, "a plain note when the guard switch is off");
+        assert_eq!(card["guard"]["wants"], "run");
+        drop(rx);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
