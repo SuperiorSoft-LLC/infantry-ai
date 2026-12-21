@@ -90,7 +90,7 @@ export function AgentSidebar() {
                   <Button
                     variant="ghost"
                     className="mt-1 w-full"
-                    onClick={() => unassigned.forEach((a) => daemonStore().getState().sendFrame({ type: "session_project", data: JSON.stringify({ sessionId: a.sessionId, projectId }) }))}
+                    onClick={() => unassigned.forEach((a) => daemonStore().getState().sendFrame({ type: "session_project", data: JSON.stringify({ sessionId: a.id, projectId }) }))}
                   >
                     Move to this project
                   </Button>
