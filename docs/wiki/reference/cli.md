@@ -411,7 +411,7 @@ infantry ticket comments <id|prefix> [--which latestOpen|latest|first|all] [--ki
 ### cmd_ticket (`SUBTASK_USAGE`)
 
 ```text
-usage: infantry ticket subtask list <ticket> | add <ticket> "<title>" [--text <t>] | update <ticket> <n|id> [--title <t>] [--text <t>] | done <ticket> <n|id> --proof "<proof>" | block <ticket> <n|id> --reason "<why>" | waive <ticket> <n|id> --reason "<why>" | reopen <ticket> <n|id> | remove <ticket> <n|id>
+usage: infantry ticket subtask list <ticket> | add <ticket> "<title>" [--text <t>] | add <ticket> --add "<a>" --add "<b>" (several at once) | update <ticket> <n|id> [--title <t>] [--text <t>] | done <ticket> <n|id> --proof "<proof>" | block <ticket> <n|id> --reason "<why>" | waive <ticket> <n|id> --reason "<why>" | reopen <ticket> <n|id> | remove <ticket> <n|id>
 ```
 
 ### cmd_work (`QUEUE_USAGE`)

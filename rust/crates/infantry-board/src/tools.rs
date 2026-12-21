@@ -60,10 +60,11 @@ pub fn descriptors() -> Vec<Value> {
     all
 }
 
-/// SUBTASKS-1: the eight subtask tools, `infantry_subtask_<action>`, all built from one table.
-pub const SUBTASK_TOOLS: [(&str, &str, bool); 8] = [
+/// SUBTASKS-1: the nine subtask tools, `infantry_subtask_<action>`, all built from one table.
+pub const SUBTASK_TOOLS: [(&str, &str, bool); 9] = [
     ("list", "List a ticket's subtasks (number, state, title, id, proof or reason).", true),
     ("add", "Add a subtask to a ticket (the PM, the owner, or anyone before the ticket starts).", false),
+    ("add_many", "Add SEVERAL subtasks to a ticket in one call (the same rule as add: the PM, the owner, or anyone before the ticket starts). All are added in one transaction or none; one subtask.changed event per subtask.", false),
     ("update", "Change a subtask's title and/or text (the PM, the owner, or anyone before the ticket starts).", false),
     ("done", "Mark ONE subtask done. A proof is REQUIRED (what you ran or changed and what you saw). The ticket closes itself when the last subtask is done or waived.", false),
     ("block", "Block ONE subtask with a reason (also posts a kind issue comment) when you cannot finish it; then stop.", false),
@@ -84,10 +85,19 @@ fn subtask_descriptors() -> Vec<Value> {
                     required.push(k.to_string());
                 }
             };
-            if *action != "list" && *action != "add" {
+            if *action != "list" && *action != "add" && *action != "add_many" {
                 field("subtaskId", "The subtask: its number (3 or #3), its id, or a unique id prefix.", true);
             }
             match *action {
+                "add_many" => {
+                    props["titles"] = serde_json::json!({
+                        "type": "array",
+                        "description": "The subtasks to add, in order: each a string (\"title\" or \"title :: text\") or an object {\"title\": ..., \"text\": ...}.",
+                        "items": { "anyOf": [ { "type": "string" }, { "type": "object", "properties": { "title": { "type": "string" }, "text": { "type": "string" } }, "required": ["title"], "additionalProperties": false } ] },
+                        "minItems": 1
+                    });
+                    required.push("titles".to_string());
+                }
                 "add" => {
                     field("title", "The subtask's title.", true);
                     field("text", "Optional detail.", false);
@@ -296,6 +306,7 @@ pub fn call(ctx: &Ctx, name: &str, a: &Map<String, Value>, who: &Caller) -> Opti
                 text: s(a, "text"),
                 proof: s(a, "proof"),
                 reason: s(a, "reason"),
+                items: if action == "add_many" { crate::subtasks::items_from_json(a.get("titles").unwrap_or(&Value::Null))? } else { Vec::new() },
             };
             let actor = crate::subtasks::SubtaskActor {
                 label: who.role.clone().or_else(|| who.agent_id.clone()).or_else(|| who.session_id.clone()).unwrap_or_else(|| "owner".into()),
@@ -393,7 +404,7 @@ pub fn call(ctx: &Ctx, name: &str, a: &Map<String, Value>, who: &Caller) -> Opti
             if let Some(e) = s(a, "epic").or_else(|| s(a, "epicId")) {
                 req.epic_id = epic_id(ctx.work, t.project_id.as_deref(), &e)?;
             }
-            let saved_t = board.save(req, ctx.publish).map_err(err)?.ticket;
+            let saved_t = board.save_as(req, &who.started_by(), ctx.publish).map_err(err)?.ticket;
             let (set, add, remove) = (list(a, "notify"), list(a, "addNotify").unwrap_or_default(), list(a, "removeNotify").unwrap_or_default());
             if set.is_some() || !add.is_empty() || !remove.is_empty() {
                 board.notify_edit(NotifyEdit { ticket_id: t.id.clone(), set, add, remove }).map_err(err)?;

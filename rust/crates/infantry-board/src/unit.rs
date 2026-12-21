@@ -98,6 +98,20 @@ pub fn epic_envelope(e: &Epic) -> Envelope {
     Envelope::new("epic", serde_json::to_string(e).expect("epic json"))
 }
 
+/// SUBTASKS-1B: `force` (a move or close to done with subtasks not done) is for the PM or the owner. A frame does not
+/// know the role of the session that sent it, so a frame from ANY session (the ticket's worker, the lead, a PM) is
+/// refused when it carries `force`; the owner's frame has no session and is honored. The PM forces through the
+/// tool or the CLI (`infantry ticket move|close --force`, MCP `force=true`), which know the caller's role.
+pub const FORCE_NEEDS_TOOL: &str = "force is refused on a frame from a session: a frame does not know the session's role. The owner forces from the app; the PM forces with the tool or the CLI (infantry ticket move|close --force, MCP force=true), which check the role";
+
+fn refuse_session_force(env: &Envelope, forced: bool) -> Result<(), String> {
+    let from_session = env.session_id.as_deref().map(str::trim).is_some_and(|s| !s.is_empty());
+    if forced && from_session {
+        return Err(FORCE_NEEDS_TOOL.to_string());
+    }
+    Ok(())
+}
+
 fn refusal(frame: &str, e: OrchError) -> Refusal {
     match e {
         OrchError::Refused(m) => Refusal(format!("{frame} refused: {m}")),
@@ -158,13 +172,14 @@ impl FrameUnit for BoardUnit {
                     };
                     self.board.create(req, &by, None, &publish)
                 } else {
-                    self.board.save(req, &publish)
+                    self.board.save_as(req, env.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("owner"), &publish)
                 }
                 .map_err(r)?;
                 Ok(answer(a.pushed, ticket_envelope(&a.ticket)))
             }
             "ticket_move" => {
                 let req: TicketMove = decode_strict(&env.data, "ticket_move payload").map_err(|m| r(OrchError::Refused(m)))?;
+                refuse_session_force(env, req.force == Some(true)).map_err(|m| r(OrchError::Refused(m)))?;
                 let a = match &self.work {
                     Some(w) => w.move_lane(req, env.session_id.as_deref()),
                     None => self.board.move_lane(req, &publish),
@@ -190,7 +205,9 @@ impl FrameUnit for BoardUnit {
                         return Ok(answer(false, Envelope::new("agent_queue_state", serde_json::to_string(&s).expect("queue json"))));
                     }
                     "ticket_close" => {
-                        let c = w.close(&decode_strict::<TicketClose>(&env.data, &what).map_err(bad)?).map_err(r)?;
+                        let q = decode_strict::<TicketClose>(&env.data, &what).map_err(bad)?;
+                        refuse_session_force(env, q.force).map_err(bad)?;
+                        let c = w.close(&q).map_err(r)?;
                         let mut e = Envelope::new("ticket_closed", serde_json::to_string(&c).expect("close json"));
                         e.request_id = env.request_id.clone();
                         return Ok(vec![e]);

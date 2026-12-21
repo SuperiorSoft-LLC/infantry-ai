@@ -324,23 +324,39 @@ impl Board {
         if let (Some(root), Some(d)) = (root, req.description.as_mut()) {
             *d = crate::overlap_rule::with_facts(d, &root);
         }
-        let a = self.save(req, publish)?;
+        let a = self.save_inner(req, publish)?;
         // Best effort, as MCP create always was: a missing comment table never fails the create itself.
         let _ = self.record_creator(&a.ticket.id, creator, notify);
+        let by = if creator.session_id.is_some() { creator.label() } else { "owner".to_string() };
         if !checked.is_empty() {
-            let by = if creator.session_id.is_some() { creator.label() } else { "owner".to_string() };
             for (title, text) in &checked {
                 self.add_subtask(&a.ticket, title, text, &by)?;
             }
         } else if self.env.convert_numbered_subtasks() {
-            // SUBTASKS-1: no steps given: the description's numbered list becomes them (the text is kept).
-            let _ = self.convert_numbered(&a.ticket.id);
+            // SUBTASKS-1 / 1B: no steps given: the description's short code (numbered list, checkboxes, `/sub a; b`)
+            // becomes them (the text is kept).
+            let _ = self.sync_description_steps(&a.ticket.id, &by);
         }
         Ok(a)
     }
 
-    /// `ticket_save`: create (no id) or edit.
+    /// `ticket_save`: create (no id) or edit. SUBTASKS-1B: a description saved before the ticket starts also turns its
+    /// short code into subtasks (see [`Self::sync_description_steps`]); `by` is "owner" here, [`Self::save_as`] names the saver.
     pub fn save(&self, req: TicketSave, publish: &dyn Fn(Envelope)) -> Result<TicketAnswer, OrchError> {
+        self.save_as(req, "owner", publish)
+    }
+
+    /// [`Self::save`] by a named saver (a session id or "owner"): the name goes in the proof of a ticked line.
+    pub fn save_as(&self, req: TicketSave, by: &str, publish: &dyn Fn(Envelope)) -> Result<TicketAnswer, OrchError> {
+        let has_description = req.description.is_some();
+        let a = self.save_inner(req, publish)?;
+        if has_description && self.env.convert_numbered_subtasks() {
+            let _ = self.sync_description_steps(&a.ticket.id, by);
+        }
+        Ok(a)
+    }
+
+    fn save_inner(&self, req: TicketSave, publish: &dyn Fn(Envelope)) -> Result<TicketAnswer, OrchError> {
         let _g = self.guard();
         let env = self.env.clone();
         let editing = req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
@@ -1017,6 +1033,35 @@ impl Board {
         Ok(titles.len())
     }
 
+    /// SUBTASKS-1B: the description's short code (`N. x`, `- [ ] x`, `* [ ] x`, `- [x] x`, `/sub a; b; c`) becomes
+    /// subtasks, BEFORE the ticket starts only (not started, not done). Idempotent: a title that already exists (any
+    /// case) is never added again, so saving the same text twice changes nothing. A `- [x]` line is added as done with
+    /// the proof "ticked in the description by <by>". The description text is kept. Returns how many were added.
+    pub fn sync_description_steps(&self, ticket_id: &str, by: &str) -> Result<usize, OrchError> {
+        let store = self.subtask_store()?;
+        let t = self.find(ticket_id)?;
+        if t.status == status::DONE || t.status == status::IN_PROGRESS || t.session_id.is_some() {
+            return Ok(0);
+        }
+        let mut have: Vec<String> = store.list(&t.id)?.into_iter().map(|s| s.title.to_lowercase()).collect();
+        let mut added = 0;
+        for step in subtasks::description_steps(&t.description) {
+            let title = rules::check_title(&step.title).unwrap_or_else(|_| take(&step.title, 200));
+            if have.contains(&title.to_lowercase()) {
+                continue;
+            }
+            have.push(title.to_lowercase());
+            let mut s = store.add(&t.id, &title, "", "board", self.env.now_ms())?;
+            if step.ticked {
+                let proof = format!("ticked in the description by {by}");
+                s = store.set_state(&s.id, subtasks::DONE, Some(&proof), None, by, self.env.now_ms())?;
+            }
+            self.emit_subtask(&t, &s, "add", by);
+            added += 1;
+        }
+        Ok(added)
+    }
+
     /// The one-time migration: every ticket NOT done, with a numbered description and no subtasks, gets its subtasks.
     /// Recorded in `plugin_storage_versions` (module `Infantry_Board.numbered_subtasks`), so it runs once; done tickets are never touched.
     pub fn migrate_numbered_once(&self) -> Result<usize, OrchError> {
@@ -1080,6 +1125,24 @@ impl Board {
                 }
                 let title = rules::check_title(req.title.as_deref().unwrap_or("")).map_err(|m| refuse(&m))?;
                 self.add_subtask(&t, &title, text_of(&req.text).as_deref().unwrap_or(""), &who.label)?;
+            }
+            "add_many" => {
+                // SUBTASKS-1B: the same rule as `add`; every title is checked first, then all are added in ONE
+                // transaction (none on a refusal), then one `subtask.changed` event per added subtask, in order.
+                if !(who.privileged || before_start) {
+                    return Err(refuse(&format!("{} (a worker does not add steps to a running ticket; ask the PM)", subtasks::ONLY_PM)));
+                }
+                if req.items.is_empty() {
+                    return Err(refuse("give at least one title"));
+                }
+                let mut checked: Vec<(String, String)> = Vec::new();
+                for (i, it) in req.items.iter().enumerate() {
+                    let title = rules::check_title(&it.title).map_err(|m| refuse(&format!("#{} of the list: {m}; nothing was added", i + 1)))?;
+                    checked.push((title, it.text.as_deref().map(str::trim).unwrap_or("").to_string()));
+                }
+                for s in store.add_many(&t.id, &checked, &who.label, now)? {
+                    self.emit_subtask(&t, &s, "add", &who.label);
+                }
             }
             "update" => {
                 if !(who.privileged || before_start) {

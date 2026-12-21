@@ -22,7 +22,7 @@ pub const STATES: [&str; 4] = [OPEN, DONE, BLOCKED, WAIVED];
 /// The named event every subtask change emits (hooks and the page): `ticketId`, `subtaskId`, `state`, `action`, `by`.
 pub const EVENT: &str = infantry_orchestrator_api::hooks::SUBTASK_CHANGED;
 /// The actions of [`crate::board::Board::subtask_act`].
-pub const ACTIONS: [&str; 8] = ["list", "add", "update", "done", "block", "waive", "reopen", "remove"];
+pub const ACTIONS: [&str; 9] = ["list", "add", "add_many", "update", "done", "block", "waive", "reopen", "remove"];
 
 /// The DDL, run by the board's storage migration (version 2).
 pub const DDL: [&str; 2] = [
@@ -70,6 +70,9 @@ pub struct SubtaskAct {
     pub proof: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
+    /// `add_many` only: the subtasks to add, in order (all added in one transaction, or none).
+    #[serde(default)]
+    pub items: Vec<SubtaskInput>,
 }
 
 /// Who acts. `privileged` = the owner or the PM (no session, or role pm); a `session_id` alone is a worker.
@@ -182,6 +185,30 @@ impl Subtasks {
             .map_err(failed)
     }
 
+    /// SUBTASKS-1B: appends several subtasks (state open) at the end in ONE transaction: all are added or none.
+    pub fn add_many(&self, ticket_id: &str, items: &[(String, String)], by: &str, now: i64) -> Result<Vec<Subtask>, OrchError> {
+        let by = by.to_string();
+        self.db
+            .write(|c| {
+                let tx = c.transaction()?;
+                let mut pos: i64 = tx.query_row("SELECT COALESCE(MAX(position), 0) FROM infantry_board_subtasks WHERE ticket_id = ?1", [ticket_id], |r| r.get(0))?;
+                let mut out = Vec::with_capacity(items.len());
+                for (title, text) in items {
+                    pos += 1;
+                    let id = format!("sub-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+                    tx.execute(
+                        "INSERT INTO infantry_board_subtasks (id, ticket_id, position, title, text, state, proof, reason, changed_by, changed_at, created_at) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, 'open', NULL, NULL, ?6, ?7, ?7)",
+                        params![id, ticket_id, pos, title, text, by, now],
+                    )?;
+                    out.push(tx.query_row("SELECT * FROM infantry_board_subtasks WHERE id = ?1", [&id], subtask_of)?);
+                }
+                tx.commit()?;
+                Ok(out)
+            })
+            .map_err(failed)
+    }
+
     /// Finds one by full id, unique id prefix, or 1-based position (`3`, `#3`).
     pub fn find(&self, ticket_id: &str, want: &str) -> Result<Subtask, OrchError> {
         let all = self.list(ticket_id)?;
@@ -281,6 +308,83 @@ pub fn numbered_titles(description: &str) -> Vec<String> {
         out.push(title.to_string());
     }
     out
+}
+
+/// SUBTASKS-1B: one step found in a description by [`description_steps`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DescStep {
+    pub title: String,
+    /// A `- [x] ...` line: the author ticked it in the text.
+    pub ticked: bool,
+}
+
+/// SUBTASKS-1B: the ONE short-code reader. The steps a description writes, in line order, any of:
+/// `N. x` (the numbered list, deduplicated by number as [`numbered_titles`] does), `- [ ] x` / `* [ ] x`, `- [x] x`
+/// (ticked) and a `/sub a; b; c` line (a semicolon list). A stored RELATED block is skipped. A title that repeats an
+/// earlier one (any case) is dropped. The text is never changed.
+pub fn description_steps(description: &str) -> Vec<DescStep> {
+    let body = crate::brief::strip_related(description);
+    let mut seen_numbers: Vec<u32> = Vec::new();
+    let mut out: Vec<DescStep> = Vec::new();
+    let push = |out: &mut Vec<DescStep>, title: &str, ticked: bool| {
+        let title = title.trim();
+        if title.is_empty() || out.iter().any(|s| s.title.eq_ignore_ascii_case(title)) {
+            return;
+        }
+        out.push(DescStep { title: title.to_string(), ticked });
+    };
+    for line in body.lines() {
+        let t = line.trim_start();
+        if let Some(list) = t.strip_prefix("/sub ").or_else(|| t.strip_prefix("/sub\t")) {
+            for part in list.split(';') {
+                push(&mut out, part, false);
+            }
+            continue;
+        }
+        let mut boxed = None;
+        for bullet in ["- ", "* "] {
+            if let Some(rest) = t.strip_prefix(bullet) {
+                for (mark, ticked) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] {
+                    if let Some(title) = rest.strip_prefix(mark) {
+                        boxed = Some((title, ticked));
+                    }
+                }
+            }
+        }
+        if let Some((title, ticked)) = boxed {
+            push(&mut out, title, ticked);
+            continue;
+        }
+        let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() || digits.len() > 4 {
+            continue;
+        }
+        let rest = &t[digits.len()..];
+        let Some(title) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(".\t")) else { continue };
+        let Ok(n) = digits.parse::<u32>() else { continue };
+        if seen_numbers.contains(&n) {
+            continue;
+        }
+        seen_numbers.push(n);
+        push(&mut out, title, false);
+    }
+    out
+}
+
+/// SUBTASKS-1B: the `titles` argument of `add_many` (a tool or CLI list): each entry is a string (`title` or
+/// `title :: text`) or an object `{title, text?}`.
+pub fn items_from_json(v: &serde_json::Value) -> Result<Vec<SubtaskInput>, String> {
+    let arr = v.as_array().ok_or("titles must be a list of subtask titles (\"title\" or \"title :: text\") or {\"title\": ..., \"text\": ...} objects")?;
+    arr.iter()
+        .map(|e| match e {
+            serde_json::Value::String(raw) => Ok(match raw.split_once(" :: ") {
+                Some((t, x)) => SubtaskInput { title: t.trim().to_string(), text: Some(x.trim().to_string()) },
+                None => SubtaskInput { title: raw.trim().to_string(), text: None },
+            }),
+            o @ serde_json::Value::Object(_) => serde_json::from_value::<SubtaskInput>(o.clone()).map_err(|e| format!("a titles entry must be {{\"title\": ..., \"text\": ...}}: {e}")),
+            _ => Err("a titles entry must be a string or a {\"title\", \"text\"} object".to_string()),
+        })
+        .collect()
 }
 
 /// The brief's subtask section: a numbered list with the ids and the exact command / tool that marks each done.

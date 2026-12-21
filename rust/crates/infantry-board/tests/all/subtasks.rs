@@ -287,11 +287,11 @@ fn numbered_lines_become_subtasks_on_create_and_start_and_the_text_stays() {
     start_by(&o, ID, "lead-1");
     assert_eq!(list(&d).len(), 3);
     assert_eq!(d.board().convert_numbered(ID).unwrap(), 0);
-    // a ticket saved WITHOUT the conversion (an old one) is converted when it starts
+    // SUBTASKS-1B changed this: a plain save (before the ticket starts) converts too, and the start converts nothing more
     save(&f.orch, &json!({"title": "Old", "projectId": "p1", "agentId": "role:backend", "description": "1. one\n2. two"}).to_string());
-    assert!(d.board().subtasks_of("ticket-0000000b").is_empty(), "a plain save does not convert");
+    assert_eq!(d.board().subtasks_of("ticket-0000000b").len(), 2, "a plain save converts (SUBTASKS-1B item 3)");
     start_by(&o, "ticket-0000000b", "lead-1");
-    assert_eq!(d.board().subtasks_of("ticket-0000000b").len(), 2, "a start converts");
+    assert_eq!(d.board().subtasks_of("ticket-0000000b").len(), 2, "a start adds no duplicate");
 }
 
 #[test]
@@ -414,4 +414,169 @@ fn api_the_ticket_save_frame_creates_the_subtasks_with_the_ticket_and_refuses_th
     let edit = json!({"id": ID, "title": "Framed 2", "subtasks": [{"title": "x"}]}).to_string();
     let err = unit.handle(&Envelope::new("ticket_save", edit), &ctx).unwrap_err().0;
     assert!(err.contains("subtasks are given on a create"), "{err}");
+}
+
+// ---- SUBTASKS-1B (tests written red first) ------------------------------------------------------------------------
+
+/// 2. BULK ADD: one `infantry_subtask_add_many` call, one transaction, one `subtask.changed` event per added subtask.
+#[test]
+fn bulk_add_many_adds_all_in_one_call_one_event_each_and_is_all_or_nothing() {
+    let (f, _l, d, _o) = started("subtasks-addmany", false);
+    let mut rx = f.bus.subscribe_events();
+    let out = tool(&d, "infantry_subtask_add_many", json!({"ticketId": ID, "titles": ["EXTRA A", "EXTRA B :: with text", {"title": "EXTRA C"}]}), &pm()).unwrap();
+    assert!(out.contains("#4 [open] EXTRA A") && out.contains("#6 [open] EXTRA C"), "{out}");
+    let all = list(&d);
+    assert_eq!(all.len(), 6);
+    assert_eq!((all[4].title.as_str(), all[4].text.as_str(), all[4].position), ("EXTRA B", "with text", 5));
+    // one subtask.changed per added subtask, action add, in order
+    let mut seen = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if ev.name == "subtask.changed" {
+            seen.push((ev.payload["action"].as_str().unwrap().to_string(), ev.payload["title"].as_str().unwrap().to_string()));
+        }
+    }
+    assert_eq!(seen, vec![("add".to_string(), "EXTRA A".to_string()), ("add".to_string(), "EXTRA B".to_string()), ("add".to_string(), "EXTRA C".to_string())]);
+    // all or nothing: one blank title refuses the whole batch and adds none
+    let e = tool(&d, "infantry_subtask_add_many", json!({"ticketId": ID, "titles": ["GOOD", " "]}), &pm()).unwrap_err();
+    assert!(e.contains("subtask"), "{e}");
+    assert_eq!(list(&d).len(), 6, "nothing added");
+    // an empty list is refused
+    assert!(tool(&d, "infantry_subtask_add_many", json!({"ticketId": ID, "titles": []}), &pm()).is_err());
+    // the add rules hold: a worker does not add steps to a running ticket
+    let e = tool(&d, "infantry_subtask_add_many", json!({"ticketId": ID, "titles": ["W"]}), &worker()).unwrap_err();
+    assert!(e.contains("only the PM or the owner"), "{e}");
+    // described like the other tools
+    assert!(infantry_board::tools::names().contains(&"infantry_subtask_add_many".to_string()));
+}
+
+#[test]
+fn bulk_add_many_frame_obeys_the_same_rules() {
+    use infantry_core::frames::{FrameCtx, FrameUnit};
+    use infantry_protocol::Envelope;
+    let (f, _l, d, _o) = started("subtasks-addmany-frame", false);
+    let unit = infantry_board::BoardUnit::with_dispatcher(d.clone());
+    let ctx = FrameCtx { conn_id: 1, owner: true, bus: f.bus.clone() };
+    let act = json!({"ticketId": ID, "action": "add_many", "items": [{"title": "F1"}, {"title": "F2", "text": "t"}]}).to_string();
+    let out = unit.handle(&Envelope::new("subtask_act", act.clone()), &ctx).unwrap();
+    assert!(out[0].data.contains("\"F1\"") && out[0].data.contains("\"F2\""), "{}", out[0].data);
+    assert_eq!(list(&d).len(), 5);
+    let mut e = Envelope::new("subtask_act", act);
+    e.session_id = Some("s1".into());
+    let err = unit.handle(&e, &ctx).unwrap_err().0;
+    assert!(err.contains("only the PM or the owner"), "{err}");
+    assert_eq!(list(&d).len(), 5);
+}
+
+fn short_code_board(tag: &str) -> (Fixture, Arc<FakeLauncher>, Arc<Dispatcher>, infantry_board::LocalOrchestrator) {
+    let (f, l, d, o) = setup(tag, StaticEnv { lead_mail: true, convert_numbered: true, ..kotlin_daemon_env() }, Duration::ZERO);
+    f.env.push_ids(&[ID, "ticket-0000000b"]);
+    (f, l, d, o)
+}
+
+fn titles(d: &Dispatcher) -> Vec<String> {
+    list(d).into_iter().map(|s| s.title).collect()
+}
+
+/// 3. SHORT CODE, one test per syntax.
+#[test]
+fn short_code_checkbox_lines_become_subtasks_on_create() {
+    let (_f, _l, d, _o) = short_code_board("subtasks-sc-box");
+    let desc = "Intro\n- [ ] first step\n* [ ] second step\n  - [ ] indented third\nnot a step - [ ] mid line";
+    tool(&d, "infantry_ticket_create", json!({"title": "Box", "projectId": "p1", "description": desc}), &pm()).unwrap();
+    assert_eq!(titles(&d), vec!["first step", "second step", "indented third"]);
+    assert!(list(&d).iter().all(|s| s.state == "open"));
+    assert_eq!(d.board().get(ID).unwrap().description, desc, "the converted lines stay in the text");
+}
+
+#[test]
+fn short_code_sub_line_is_a_semicolon_list() {
+    let (_f, _l, d, _o) = short_code_board("subtasks-sc-sub");
+    tool(&d, "infantry_ticket_create", json!({"title": "Sub", "projectId": "p1", "description": "Do it\n/sub write test; fix code ;  ;run guards\n"}), &pm()).unwrap();
+    assert_eq!(titles(&d), vec!["write test", "fix code", "run guards"]);
+}
+
+#[test]
+fn short_code_numbered_lines_still_work_and_mix_in_line_order() {
+    let (_f, _l, d, _o) = short_code_board("subtasks-sc-mix");
+    tool(&d, "infantry_ticket_create", json!({"title": "Mix", "projectId": "p1", "description": "1. one\n- [ ] two\n/sub three; four\n2. five"}), &pm()).unwrap();
+    assert_eq!(titles(&d), vec!["one", "two", "three", "four", "five"]);
+}
+
+#[test]
+fn short_code_ticked_lines_are_done_with_a_proof_only_before_the_ticket_starts() {
+    let (f, _l, d, o) = short_code_board("subtasks-sc-ticked");
+    tool(&d, "infantry_ticket_create", json!({"title": "Ticked", "projectId": "p1", "role": "backend", "description": "- [x] already done\n- [X] also done\n- [ ] to do"}), &pm()).unwrap();
+    let all = list(&d);
+    assert_eq!(titles(&d), vec!["already done", "also done", "to do"]);
+    assert_eq!(all[0].state, "done");
+    assert!(all[0].proof.as_deref().unwrap_or("").starts_with("ticked in the description by "), "{:?}", all[0].proof);
+    assert_eq!(all[1].state, "done");
+    assert_eq!(all[2].state, "open");
+    // once the ticket has started, a saved description no longer adds steps (a ticked line is never trusted then)
+    start_by(&o, ID, "lead-1");
+    save(&f.orch, &json!({"id": ID, "description": "- [x] already done\n- [x] sneaked in\n- [ ] late"}).to_string());
+    assert_eq!(list(&d).len(), 3, "a started ticket's steps change only through the subtask tools");
+}
+
+/// 3. IDEMPOTENCY: save twice = the same subtasks; a changed description adds only what is new, never a duplicate title.
+#[test]
+fn short_code_is_idempotent_on_save_and_never_duplicates_a_title() {
+    let (f, _l, d, _o) = short_code_board("subtasks-sc-idem");
+    let desc = "- [ ] alpha\n/sub beta; gamma";
+    save(&f.orch, &json!({"title": "Idem", "projectId": "p1", "description": desc}).to_string());
+    assert_eq!(titles(&d), vec!["alpha", "beta", "gamma"], "a plain save converts too (before the ticket starts)");
+    let first: Vec<String> = list(&d).into_iter().map(|s| s.id).collect();
+    save(&f.orch, &json!({"id": ID, "description": desc}).to_string());
+    save(&f.orch, &json!({"id": ID, "description": desc}).to_string());
+    assert_eq!(list(&d).into_iter().map(|s| s.id).collect::<Vec<_>>(), first, "saving the same text again changes nothing");
+    // the same title in another syntax, any case: still one subtask
+    save(&f.orch, &json!({"id": ID, "description": format!("{desc}\n1. ALPHA\n- [ ] delta")}).to_string());
+    assert_eq!(titles(&d), vec!["alpha", "beta", "gamma", "delta"]);
+    // a title the PM added by hand is not duplicated by a line of the same title
+    tool(&d, "infantry_subtask_add", json!({"ticketId": ID, "title": "epsilon"}), &pm()).unwrap();
+    save(&f.orch, &json!({"id": ID, "description": format!("{desc}\n- [ ] epsilon")}).to_string());
+    assert_eq!(titles(&d).iter().filter(|t| *t == "epsilon").count(), 1);
+}
+
+#[test]
+fn short_code_is_skipped_when_the_create_gives_its_own_subtasks() {
+    let (_f, _l, d, _o) = short_code_board("subtasks-sc-explicit");
+    tool(&d, "infantry_ticket_create", json!({"title": "Own", "projectId": "p1", "description": "- [ ] from text", "subtasks": [{"title": "given"}]}), &pm()).unwrap();
+    assert_eq!(titles(&d), vec!["given"]);
+}
+
+/// 4. THE HOLE: a raw ticket_move / ticket_close frame with force from a session is refused; the owner (no session) may.
+#[test]
+fn frame_force_is_refused_from_any_session_and_honored_for_the_owner() {
+    use infantry_core::frames::{FrameCtx, FrameUnit};
+    use infantry_protocol::Envelope;
+    let (f, _l, d, o) = started("subtasks-hole", false);
+    let unit = infantry_board::BoardUnit::with_dispatcher(d.clone());
+    let ctx = FrameCtx { conn_id: 1, owner: true, bus: f.bus.clone() };
+    let mv = json!({"id": ID, "status": "done", "force": true}).to_string();
+    let close = json!({"ticketId": ID, "keepWorktree": true, "force": true}).to_string();
+    // a session that is not the ticket's worker (the lead / a PM): refused, both frames
+    for who in ["pm-1", "lead-1", "s9"] {
+        let mut e = Envelope::new("ticket_move", mv.clone());
+        e.session_id = Some(who.into());
+        let err = unit.handle(&e, &ctx).unwrap_err().0;
+        assert!(err.contains("force") && err.contains("session"), "{who}: {err}");
+        let mut e = Envelope::new("ticket_close", close.clone());
+        e.session_id = Some(who.into());
+        let err = unit.handle(&e, &ctx).unwrap_err().0;
+        assert!(err.contains("force") && err.contains("session"), "{who}: {err}");
+    }
+    // the ticket's own worker too
+    let mut e = Envelope::new("ticket_move", mv.clone());
+    e.session_id = Some("s1".into());
+    assert!(unit.handle(&e, &ctx).is_err());
+    assert_eq!(status_of(&o), "in_progress", "nothing moved");
+    // a session frame WITHOUT force still gets the ordinary subtask refusal
+    let mut e = Envelope::new("ticket_move", json!({"id": ID, "status": "done"}).to_string());
+    e.session_id = Some("pm-1".into());
+    let err = unit.handle(&e, &ctx).unwrap_err().0;
+    assert!(err.contains("subtask(s) not done"), "{err}");
+    // the owner (no session on the frame) may force
+    unit.handle(&Envelope::new("ticket_move", mv), &ctx).unwrap();
+    assert_eq!(status_of(&o), "done");
 }

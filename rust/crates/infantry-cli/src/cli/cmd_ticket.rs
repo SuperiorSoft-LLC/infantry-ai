@@ -1677,7 +1677,7 @@ pub fn comment_tool(args: &[String], kind_flag: Option<&str>, state_flag: Option
 
 // ---- SUBTASKS-1: `infantry ticket subtask ...` and `ticket create --subtask` ----
 
-pub const SUBTASK_USAGE: &str = "usage: infantry ticket subtask list <ticket> | add <ticket> \"<title>\" [--text <t>] | update <ticket> <n|id> [--title <t>] [--text <t>] | done <ticket> <n|id> --proof \"<proof>\" | block <ticket> <n|id> --reason \"<why>\" | waive <ticket> <n|id> --reason \"<why>\" | reopen <ticket> <n|id> | remove <ticket> <n|id>";
+pub const SUBTASK_USAGE: &str = "usage: infantry ticket subtask list <ticket> | add <ticket> \"<title>\" [--text <t>] | add <ticket> --add \"<a>\" --add \"<b>\" (several at once) | update <ticket> <n|id> [--title <t>] [--text <t>] | done <ticket> <n|id> --proof \"<proof>\" | block <ticket> <n|id> --reason \"<why>\" | waive <ticket> <n|id> --reason \"<why>\" | reopen <ticket> <n|id> | remove <ticket> <n|id>";
 
 /// `"title"` or `"title :: text"` as the `subtasks` entry of a create.
 pub fn subtask_input(raw: &str) -> Value {
@@ -1705,6 +1705,15 @@ pub fn subtask_tool(args: &[String], p: &Parsed) -> Result<(String, Map<String, 
             a.insert(k.into(), Value::String(v.to_string()));
         }
     };
+    // SUBTASKS-1B: `add <ticket> --add "a" --add "b"` is ONE add_many call (the MCP `infantry_subtask_add_many`).
+    let adds: Vec<String> = if action == "add" { p.vals("add").into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect() } else { Vec::new() };
+    if action == "add" && !adds.is_empty() {
+        if args.len() > 2 || p.val("title").is_some() || p.val("text").is_some() {
+            return Err("subtask add: give one title (with --text), or repeat --add \"<title>\" (\"title :: text\" for a detail), not both".into());
+        }
+        a.insert("titles".into(), json!(adds));
+        return Ok(("infantry_subtask_add_many".to_string(), a));
+    }
     if action == "add" {
         let title = p.val("title").map(str::to_string).unwrap_or_else(|| args[2.min(args.len())..].join(" "));
         if title.trim().is_empty() {
@@ -1873,6 +1882,25 @@ mod tests {
         assert_eq!(body["subtasks"], serde_json::json!([{ "title": "BASE" }, { "title": "READ", "text": "read the files" }]));
         let none: Value = serde_json::from_str(&Save { title: Some("T".into()), ..Default::default() }.encode()).unwrap();
         assert!(none.get("subtasks").is_none(), "no subtasks key without the flag");
+    }
+
+    /// SUBTASKS-1B: `ticket subtask add <t> --add "a" --add "b"` is ONE add_many call (the MCP `infantry_subtask_add_many`).
+    #[test]
+    fn ticket_subtask_add_many_sends_one_bulk_call() {
+        use serde_json::json;
+        let p = parsed(&["ticket", "subtask", "add", "7d707629", "--add", "a", "--add", "b :: more"]);
+        assert_eq!(usage_error(&p), None);
+        let (tool, a) = subtask_tool(&p.args[1..], &p).unwrap();
+        assert_eq!(tool, "infantry_subtask_add_many");
+        assert_eq!(Value::Object(a), json!({ "ticketId": "7d707629", "titles": ["a", "b :: more"] }));
+        // one --add alone is still the bulk call; a title AND --add together is refused (say which one you mean)
+        let one = parsed(&["ticket", "subtask", "add", "t", "--add", "only"]);
+        assert_eq!(subtask_tool(&one.args[1..], &one).unwrap().0, "infantry_subtask_add_many");
+        let both = parsed(&["ticket", "subtask", "add", "t", "a title", "--add", "b"]);
+        assert!(usage_error(&both).unwrap().contains("not both"), "{:?}", usage_error(&both));
+        // the plain single add is unchanged
+        let plain = parsed(&["ticket", "subtask", "add", "t", "Read"]);
+        assert_eq!(subtask_tool(&plain.args[1..], &plain).unwrap().0, "infantry_subtask_add");
     }
 
     #[test]
