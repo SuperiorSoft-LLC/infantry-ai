@@ -84,7 +84,12 @@ New-Item -ItemType Directory -Force $dest | Out-Null
 Copy-Item (Join-Path $out $tauriExe) (Join-Path $dest 'InfantryAI.exe')
 foreach ($f in 'infantry-daemon.exe','infantry-migrate.exe','infantry.exe') { Copy-Item (Join-Path $out $f) $dest }
 Copy-Item $stagedPlugins $dest -Recurse
-Set-Content (Join-Path $dest 'start.cmd') "@echo off`r`nrem Rust app, default port 18990, own state dir (%LOCALAPPDATA%\SuperiorSoft\InfantryAI-Rust)`r`nset INFANTRY_PORT=18990`r`nset INFANTRY_PLUGINS_DIR=%~dp0plugins`r`nstart `"`" `"%~dp0InfantryAI.exe`""
+# PATH-SCOPE-5: the folder guard's OS files root is handed to the daemon by its launcher, never guessed. Taken from the
+# environment of this build (INFANTRY_OS_FILES_ROOT, else BATTALION_FILES_ROOT); with neither, start.cmd sets nothing and the
+# daemon reports the root as unset.
+$osRoot = if ($env:INFANTRY_OS_FILES_ROOT) { $env:INFANTRY_OS_FILES_ROOT } else { $env:BATTALION_FILES_ROOT }
+$osRootLine = if ($osRoot) { "set INFANTRY_OS_FILES_ROOT=$osRoot`r`n" } else { '' }
+Set-Content (Join-Path $dest 'start.cmd') "@echo off`r`nrem Rust app, default port 18990, own state dir (%LOCALAPPDATA%\SuperiorSoft\InfantryAI-Rust)`r`nset INFANTRY_PORT=18990`r`nset INFANTRY_PLUGINS_DIR=%~dp0plugins`r`n$osRootLinestart `"`" `"%~dp0InfantryAI.exe`""
 if ($SwitchScriptFrom) { Copy-Item $SwitchScriptFrom (Join-Path $dest 'switch-to-rust.ps1') }
 
 if (-not $SkipMsi) {

@@ -16,6 +16,15 @@ use std::path::{Path, PathBuf};
 pub const SETTING_KEY: &str = "paths.buildRoot";
 /// The variable that names the OS files root (same name as PATH-SCOPE-2).
 pub const OS_ROOT_ENV: &str = "INFANTRY_OS_FILES_ROOT";
+/// PATH-SCOPE-5: what the OS itself gives when the launcher did not set [`OS_ROOT_ENV`] (an addition to the app contract).
+pub const OS_ROOT_ENV_FROM_OS: &str = "BATTALION_FILES_ROOT";
+
+/// PATH-SCOPE-5: THE OS files root every guard, build root and worktree root reads: `INFANTRY_OS_FILES_ROOT` (the launcher),
+/// else `BATTALION_FILES_ROOT` (the OS). Never a built-in folder: with neither the answer is None and callers refuse.
+pub fn os_files_root() -> Option<String> {
+    crate::auth::env(OS_ROOT_ENV).or_else(|| std::env::var(OS_ROOT_ENV_FROM_OS).ok().filter(|v| !v.trim().is_empty()))
+}
+
 /// Where the default root sits under the OS files root.
 pub const DEFAULT_UNDER_OS_ROOT: [&str; 3] = ["Dev", "work", "build-root"];
 

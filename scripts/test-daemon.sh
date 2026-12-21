@@ -57,7 +57,9 @@ start)
     CARGO_HOME="${CARGO_HOME:-$rh/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$rh/.rustup}")
   for kv in "${iso[@]}"; do case "${kv%%=*}" in CARGO_HOME|RUSTUP_HOME) continue;; esac
     case "${kv#*=}" in "$(win "$state")"/*) ;; *) echo "test-daemon: refused: ${kv%%=*} is outside the state dir" >&2; rm -rf "$state"; exit 2;; esac; done
-  env "${scrub[@]}" "${iso[@]}" INFANTRY_STATE_DIR="$(win "$state")" INFANTRY_PLUGINS_DIR="$(win "$plugins")" \
+  # PATH-SCOPE-5: the daemon's folder guard reads the OS files root from its launcher; the script is the launcher here.
+  osr=(); [ -z "${INFANTRY_OS_FILES_ROOT:-}" ] || osr=(INFANTRY_OS_FILES_ROOT="$INFANTRY_OS_FILES_ROOT")
+  env "${scrub[@]}" "${iso[@]}" "${osr[@]}" INFANTRY_STATE_DIR="$(win "$state")" INFANTRY_PLUGINS_DIR="$(win "$plugins")" \
     nohup "$bin" --host 127.0.0.1 --port "$port" --state-dir "$(win "$state")" >"$log" 2>&1 </dev/null &
   bpid=$!; wpid="$(cat /proc/$bpid/winpid 2>/dev/null || echo $bpid)"
   printf 'NAME=%s\nPORT=%s\nSTATE=%s\nPID=%s\nWINPID=%s\nLOG=%s\n' "$name" "$port" "$state" "$bpid" "$wpid" "$log" >"$REG/$name.env"

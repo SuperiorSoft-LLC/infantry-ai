@@ -384,20 +384,23 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             b.publish(e);
         });
     }
+    match crate::build_root::os_files_root() {
+        Some(r) => infantry_core::ilog!(info, "[infantry] PATH-SCOPE-5: OS files root = {r}"),
+        None => infantry_core::ilog!(warn, "[infantry] PATH-SCOPE-5: OS files root is NOT set ({} / {}): the folder guard allows only the owner's paths.allowed; nothing is guessed", crate::build_root::OS_ROOT_ENV, crate::build_root::OS_ROOT_ENV_FROM_OS),
+    }
     daemon.set_prompter(Arc::new(prompter::SessionPrompter {
         state_dir: state_dir.to_path_buf(),
         prompts: prompts.clone(),
         settings: settings::SettingsUnit { db: db.clone() },
         handle: handle.clone(),
         roots: {
-            // The OS files root (the launcher sets it), the worktree root (PATH-SCOPE-4's setting, a seam until it lands) and
-            // every project's directory, read at each ask so a new project is allowed at once.
+            // PATH-SCOPE-5: the OS files root (the launcher sets it) and the worktree root. A project folder is allowed only
+            // inside them; one outside needs the owner's `paths.legacyProjectFolders` switch (or a `paths.allowed` entry).
             let (projects, s) = (projects.clone(), settings::SettingsUnit { db: db.clone() });
             Arc::new(move || {
-                let mut v: Vec<String> = crate::auth::env(prompter::OS_ROOT_ENV).into_iter().collect();
-                v.extend(worktree_root::live(&s).map(|p| p.to_string_lossy().into_owned()));
-                v.extend(projects.store.list().into_iter().map(|p| p.directory));
-                v.into_iter().map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect()
+                let legacy = s.app(prompter::LEGACY_PROJECTS_KEY).is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"));
+                let dirs: Vec<String> = if legacy { projects.store.list().into_iter().map(|p| p.directory).collect() } else { Vec::new() };
+                worktree_root::guard_roots(crate::build_root::os_files_root().as_deref(), worktree_root::live(&s).as_deref(), &dirs, legacy)
             })
         },
     }));
@@ -645,7 +648,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         let build_settings = settings::SettingsUnit { db: db.clone() };
         daemon.set_build_root(Arc::new(move || {
             let set = build_settings.app(crate::build_root::SETTING_KEY).and_then(|v| v.as_str().map(String::from));
-            crate::build_root::resolve_root(set.as_deref(), std::env::var(crate::build_root::OS_ROOT_ENV).ok().as_deref())
+            crate::build_root::resolve_root(set.as_deref(), crate::build_root::os_files_root().as_deref())
         }));
         // BUILD-ROOT-2: the manifest of every build-root folder this daemon makes; cleanup deletes only what it lists.
         match crate::build_manifest::Manifest::open(db.clone()) {

@@ -185,6 +185,8 @@ impl WorktreeSweep {
     pub fn sweep(&self) -> usize {
         let tickets: Vec<_> = self.board.list(None, None).unwrap_or_default().into_iter().filter(|t| t.status == "done" && t.work_branch().is_some()).collect();
         let live = self.live_dirs();
+        // PATH-SCOPE-5: worktrees cut in the worktree root are swept too: git must list them and their ticket must be done.
+        let wt_root = super::worktree_root::live(&self.settings);
         let (mut removed, batch, enabled, clean_builds, pushed_ok) = (0usize, self.batch(), self.enabled(), self.removes_build_dirs(), self.pushed_is_safe());
         for (root, repo_base) in self.roots() {
             let listed = stale::list(&self.projects.git, &root);
@@ -230,7 +232,7 @@ impl WorktreeSweep {
                 if removed >= batch {
                     return removed;
                 }
-                match stale::remove_if_safe(&self.projects.git, &root, &l.path, branch, &base, is_live, pushed_ok) {
+                match stale::remove_if_safe_in(&self.projects.git, &root, &l.path, branch, &base, is_live, pushed_ok, wt_root.as_deref()) {
                     Removal::Removed => {
                         removed += 1;
                         self.note(&t.id, &format!("[AUTOMATIC] worktree removed after the merge: {} (branch '{branch}' kept)", l.path.display()));

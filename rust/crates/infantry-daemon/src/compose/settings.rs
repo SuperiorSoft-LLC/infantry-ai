@@ -53,7 +53,19 @@ pub const OWNER_ONLY_SETTING_KEYS: &[&str] = &[
     "paths.buildRoot.maxGb",
     // PATH-SCOPE-4: where new ticket worktrees are cut: an agent must not point it at another drive.
     "paths.worktreeRoot",
+    // PATH-SCOPE-5: the folder guard itself. Only the owner decides what an agent may touch; an agent, a script or a hook
+    // acting for a session never widens (or switches off) its own fence. `paths.granted` is written by the daemon alone.
+    "paths.allowed",
+    "paths.granted",
+    "paths.guard.enabled",
+    "paths.legacyProjectFolders",
 ];
+
+/// PATH-SCOPE-5: the keys of the folder guard whose every change is logged.
+pub fn is_guard_setting(key: &str) -> bool {
+    let k = key.trim().to_lowercase();
+    ["paths.allowed", "paths.granted", "paths.guard.enabled", "paths.legacyprojectfolders"].contains(&k.as_str())
+}
 
 pub fn is_owner_only_setting(key: &str) -> bool {
     let k = key.trim().to_lowercase();
@@ -210,6 +222,9 @@ impl SettingsUnit {
             return Err(why);
         }
         let stored = value.cloned().unwrap_or(Value::Null);
+        if is_guard_setting(key) {
+            eprintln!("[settings] PATH-SCOPE-5: folder guard setting {} changed by the owner (scope {scope}) to {stored}", key.trim());
+        }
         if scope == "app" && stored.is_null() {
             self.clear_app(key)?;
         } else {
@@ -378,6 +393,9 @@ mod owner_key_tests {
         assert!(!is_owner_only_setting("sites.refreshSeconds"));
         assert!(owner_refusal("runner.grants", false).is_some());
         assert!(owner_refusal("paths.worktreeRoot", false).is_some() && owner_refusal("paths.worktreeRoot", true).is_none(), "PATH-SCOPE-4: owner only");
+        for k in ["paths.allowed", "paths.granted", "paths.guard.enabled", "paths.legacyProjectFolders"] {
+            assert!(owner_refusal(k, false).is_some() && owner_refusal(k, true).is_none(), "PATH-SCOPE-5: {k} is owner only");
+        }
         assert!(owner_refusal("runner.grants", true).is_none());
         assert!(owner_refusal("sites.refreshSeconds", false).is_none());
     }
@@ -390,6 +408,24 @@ mod owner_key_tests {
         }
         assert!(!is_owner_only_setting("plugins.sourcesExtra"));
         assert!(!is_owner_only_setting("limits.pluginsX"));
+    }
+
+    /// PATH-SCOPE-5: an agent session (no owner credential) cannot widen or switch off its own folder fence, by `settings_set`.
+    #[test]
+    fn an_agent_session_cannot_write_the_folder_guard_settings() {
+        let dir = std::env::temp_dir().join(format!("ps5-guardkeys-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(Db::open(dir.join("i.db")).unwrap());
+        db.write(|c| c.execute_batch("CREATE TABLE IF NOT EXISTS settings (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)")).unwrap();
+        let u = SettingsUnit { db };
+        let set = |key: &str, value: Value, owner: bool| u.handle(&Envelope::new(SETTINGS_SET, json!({"key": key, "value": value, "confirm": GUARD_OFF_CONFIRM}).to_string()), &FrameCtx { conn_id: 1, owner, bus: Default::default() });
+        for (k, v) in [("paths.allowed", json!(["C:/"])), ("paths.granted", json!(["C:/"])), ("paths.guard.enabled", json!(false)), ("paths.legacyProjectFolders", json!(true))] {
+            let e = set(k, v.clone(), false).err().unwrap_or_else(|| panic!("an agent wrote {k}")).0;
+            assert!(e.contains("needs the owner credential"), "{k}: {e}");
+            assert!(u.app(k).is_none(), "{k}: nothing was written");
+            assert!(set(k, v, true).is_ok(), "{k}: the owner can");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

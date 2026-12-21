@@ -27,6 +27,10 @@ pub const GRANTED_KEY: &str = "paths.granted";
 pub const OS_ROOT_ENV: &str = "INFANTRY_OS_FILES_ROOT";
 /// The worktree root setting PATH-SCOPE-4 will add; an app value here is allowed as soon as it exists.
 pub const WORKTREE_ROOT_KEY: &str = "paths.worktreeRoot";
+/// PATH-SCOPE-5: the ONE migration switch. Off (default): only the OS root, the worktree root and the owner's lists are
+/// allowed. On: every project's own folder (and so its legacy `<repo>/.worktrees`) is allowed too, for tickets that began
+/// before the OS-root model. Owner only; there is no other way to allow a project outside the OS root.
+pub const LEGACY_PROJECTS_KEY: &str = "paths.legacyProjectFolders";
 pub const GUARD_LOG: &str = "path-guard.log";
 pub const CHOICE_ONCE: &str = "Allow once";
 pub const CHOICE_FOLDER: &str = "Allow this folder for this ticket";
@@ -210,7 +214,8 @@ impl Prompter for SessionPrompter {
             Verdict::Allow => Ok(()),
             Verdict::Outside(p) => {
                 log_guard(&self.state_dir, &format!("spawn refused cwd={p}"));
-                Err(format!("the working folder {p} is outside the allowed folders; add it to the paths.allowed setting, or turn paths.guard.enabled off"))
+                let why = if crate::build_root::os_files_root().is_none() { format!(" ({OS_ROOT_ENV} is not set: the launcher has not told the daemon where the OS files folder is, so nothing is guessed)") } else { String::new() };
+                Err(format!("the working folder {p} is outside the allowed folders{why}; the owner can add it to the paths.allowed setting"))
             }
         }
     }
@@ -439,6 +444,24 @@ mod tests {
         assert!(at(&p, "D:/stuff").is_err());
         p.settings.set_for_test(GUARD_KEY, json!(false));
         assert!(at(&p, "D:/stuff").is_ok(), "guard off: everything starts");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// PATH-SCOPE-5: a project folder outside the OS root is refused, with the OS root as the only automatic allowance;
+    /// the owner's migration switch allows it.
+    #[test]
+    fn a_project_outside_the_os_root_is_refused_until_the_owner_migrates() {
+        let (mut p, dir, _seen, _rt) = rig("outside-root", 1000);
+        let projects = vec!["F:/proj-a".to_string()];
+        let wt = std::path::PathBuf::from("E:/OS Files/Dev/work/worktrees");
+        let at = |p: &SessionPrompter, f: &str| p.spawn_check(std::path::Path::new(f));
+        p.roots = Arc::new({ let (projects, wt) = (projects.clone(), wt.clone()); move || crate::compose::worktree_root::guard_roots(Some("E:/OS Files"), Some(&wt), &projects, false) });
+        assert!(at(&p, "E:/OS Files/Dev/proj-b/src").is_ok(), "a project inside the OS root");
+        assert!(at(&p, "E:/OS Files/Dev/work/worktrees/repo/t1").is_ok(), "the worktree root");
+        let e = at(&p, "F:/proj-a/.worktrees/t1").unwrap_err();
+        assert!(e.contains("F:/proj-a") && e.contains("outside the allowed folders"), "{e}");
+        p.roots = Arc::new(move || crate::compose::worktree_root::guard_roots(Some("E:/OS Files"), Some(&wt), &projects, true));
+        assert!(at(&p, "F:/proj-a/.worktrees/t1").is_ok(), "the owner's migration switch keeps legacy worktrees working");
         let _ = std::fs::remove_dir_all(dir);
     }
 

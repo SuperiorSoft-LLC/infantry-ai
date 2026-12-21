@@ -38,7 +38,6 @@ Declared by the official plugins (`module.json` `daemon.config`); the Settings t
 | `limits.roles.allowed` | text | `` | daemon | Infantry_Settings / Allowed models and roles | Allowed roles. Comma-separated role ids; * matches any run of characters. Empty = every role. A start of another role is refused. |
 | `worktrees.removeAfterMerge` | checkbox | `true` | daemon | Infantry_Settings / Worktree cleanup | Remove a worktree when its work is safe. Remove the worktree (git worktree remove; the branch is kept) once it is clean and its branch is merged into its epic's or project's base. |
 | `worktrees.removeBuildDirs` | checkbox | `true` | daemon | Infantry_Settings / Worktree cleanup | Delete build output of finished worktrees. Delete rebuildable output (target, node_modules, dist) from a finished worktree that is kept. The code and branch stay. |
-| `paths.buildRoot.maxGb` | number | `30` | daemon (owner only) | none | Size cap in GB for the shared build folders (the one shared cargo target); `scripts/cargo-target-sweep.ps1` trims by age and to this cap, `infantry space` reports it. Per-ticket folders (`<buildRoot>/<ticket8>/tmp`) are deleted from the daemon manifest when the ticket is done, backlog, parked or archived. |
 | `worktrees.removeWhenPushed` | checkbox | `false` | daemon | Infantry_Settings / Worktree cleanup | Pushed counts as safe. Also remove a clean worktree whose branch is not merged when every commit on it is pushed to a remote. Off by default. |
 | `sites.refreshSeconds` | number | `30` | app | Infantry_Sites / Sites | Re-read the server list every (seconds, 0 = off) |
 | `triggers.at.maxLateMs` | number | `900000` | daemon | Infantry_Triggers / Triggers | A one-shot found this many milliseconds late still fires; later is recorded missed |
@@ -122,3 +121,5 @@ uses when the key is unset, where it sits next to the key; otherwise read the co
 | `scripting.exec.defaultTimeoutSec` |  | `rust/crates/infantry-scripting/src/exec.rs` |
 | `scripting.exec.enabled` |  | `rust/crates/infantry-scripting/src/exec.rs` |
 | `scripting.global.writeRoles` |  | `rust/crates/infantry-scripting/src/tools.rs` |
+| `usage.balanceOverrides` |  | `rust/crates/infantry-usage/src/balance.rs` |
+| `usage.providers` |  | `rust/crates/infantry-usage/src/balance.rs` |

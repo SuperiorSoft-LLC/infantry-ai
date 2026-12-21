@@ -113,6 +113,8 @@ pub const BASELINE: &[(&str, &[&str], &str)] = &[
     ("crates/infantry-daemon/src/compose/timeline.rs", &["infantry_scripting"], "DECOUPLE-11"),
     ("crates/infantry-daemon/src/compose/tools.rs", &["infantry_knowledge", "infantry_scripting"], "DECOUPLE-4"),
     ("crates/infantry-daemon/src/compose/watch.rs", &["infantry_mail::mail", "infantry_orchestrator_api"], "DECOUPLE-9, -10"),
+    // PATH-SCOPE-4 added this file without running the guard: the default folder name of the worktree root. It leaves with the worktree feature (DECOUPLE-10), like worktree_sweep.rs.
+    ("crates/infantry-daemon/src/compose/worktree_root.rs", &["\"worktree"], "DECOUPLE-10"),
     ("crates/infantry-daemon/src/compose/worktree_sweep.rs", &["\"worktree", "infantry_board", "infantry_orchestrator_api", "infantry_projects::stale"], "DECOUPLE-10"),
     ("crates/infantry-daemon/src/health.rs", &["\"worktree"], "DECOUPLE-7"),
     ("crates/infantry-daemon/src/pods.rs", &["\"pod_"], "DECOUPLE-10"),

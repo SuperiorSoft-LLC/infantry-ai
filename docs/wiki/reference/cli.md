@@ -488,6 +488,7 @@ with `-`), `any` (any next word), `multi` / `multi-any` (repeatable), `switch` (
 | `--token-file` | value | --token-file expects a file path |
 | `--force` | switch |  |
 | `--proof` | any | --proof expects the proof text: what you ran or changed and what you saw |
+| `--add` | multi-any | --add expects a subtask title ("title" or "title :: text"; repeat it for more) |
 | `--subtask` | multi-any | --subtask expects a subtask title ("title" or "title :: text"; repeat it for more) |
 | `--keep-worktree` | switch |  |
 | `--answer` | multi-any | --answer expects an option label (repeat it for a multi-select question) |
