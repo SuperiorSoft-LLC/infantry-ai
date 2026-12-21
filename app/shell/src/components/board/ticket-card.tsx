@@ -13,6 +13,7 @@ import { RoleIcon } from "@/components/agents/role-icon";
 import { PluginSlot, useSlotFills } from "@/plugins/web-plugins";
 import { CardStateChips } from "./card-chips";
 import { useSelection } from "./selection";
+import { SubtaskProgress } from "./subtask-progress";
 
 const kindTone: Record<string, Tone> = { defect: "red", enhancement: "blue", performance: "amber", hardening: "amber" };
 
@@ -107,6 +108,7 @@ export function TicketCardView({ t, dragging, overlay, ...rest }: { t: BoardTick
         {t.epicId && <Chip>{shortId(t.epicId)}</Chip>}
         {who && <span className="ml-auto max-w-[45%] truncate text-ok">{who}</span>}
       </div>
+      {!overlay && <SubtaskProgress ticketId={t.id} />}
       {!overlay && <CardActions t={t} />}
     </article>
   );

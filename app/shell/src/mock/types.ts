@@ -32,6 +32,8 @@ export interface Agent {
   status: AgentStatus;
   statusLine: string;
   ticketId?: string;
+  /** SUBTASKS-2: the full ticket id (`ticketId` is the 8-character short form the card shows). */
+  ticketRef?: string;
   ticketTitle?: string;
   /** 0-100, or null when indeterminate (striped bar) */
   progress?: number | null;

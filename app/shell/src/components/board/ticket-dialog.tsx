@@ -14,6 +14,8 @@ import { TicketArchiveButton } from "./archive-dialog";
 import { shortId } from "./ticket-card";
 import { useBoard } from "./use-board";
 import { TicketComments } from "./ticket-comments";
+import { SubtaskChecklist } from "./subtask-checklist";
+import { SubtaskRowsField } from "./subtask-rows";
 import { TicketNotify } from "./ticket-notify";
 import { epicsStore, useQuery, useQueryOnOpen } from "@/components/panels/use-panels";
 import { useProjects } from "@/components/git/use-projects";
@@ -40,6 +42,7 @@ export function TicketDialog({ ticketId, creating, onClose, onOpenTicket }: { ti
   const save = useBoard((s) => s.save);
   const remove = useBoard((s) => s.remove);
   const [confirm, setConfirm] = useState(false);
+  const [steps, setSteps] = useState<string[]>([]);
   const [executor, setExecutor] = useState<ExecutorForm>(() => executorForm(ticket));
   useRolesLoaded();
   const roles = useRoles((s) => s.roles);
@@ -54,6 +57,7 @@ export function TicketDialog({ ticketId, creating, onClose, onOpenTicket }: { ti
   const form = useForm<Form>({ resolver: zodResolver(schema), defaultValues: { title: "", description: "", ticketType: INHERIT, epicId: INHERIT } });
   useEffect(() => {
     setConfirm(false);
+    setSteps([]);
     setExecutor(executorForm(ticket));
     form.reset({ title: ticket?.title ?? "", description: ticket?.description ?? "", ticketType: ticket?.ticketType ?? INHERIT, epicId: ticket?.epicId ?? INHERIT });
   }, [ticket?.id, ticket?.partial, creating]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -68,7 +72,7 @@ export function TicketDialog({ ticketId, creating, onClose, onOpenTicket }: { ti
     save(
       ticket
         ? { id: ticket.id, title: v.title, description: v.description, ticketType: type, epicId, ...executorDraft(ticket, executor) }
-        : { title: v.title, description: v.description || undefined, ticketType: type, epicId, openProjectId: project ?? undefined, ...executorDraft(undefined, executor) },
+        : { title: v.title, description: v.description || undefined, ticketType: type, epicId, openProjectId: project ?? undefined, subtasks: steps.length ? steps.map((title) => ({ title })) : undefined, ...executorDraft(undefined, executor) },
     );
     onClose();
   });
@@ -120,6 +124,8 @@ export function TicketDialog({ ticketId, creating, onClose, onOpenTicket }: { ti
           <Label htmlFor="ticket-desc">Description</Label>
           <Textarea id="ticket-desc" rows={8} className="w-full" {...form.register("description")} />
         </div>
+        {!ticket && <SubtaskRowsField rows={steps} onChange={setSteps} />}
+        {ticket && <SubtaskChecklist ticketId={ticket.id} />}
         {ticket && <RelatedBlock items={related} onOpen={onOpenTicket} />}
         {ticket && <TicketNotify ticketId={ticket.id} />}
         {ticket && <TicketComments ticketId={ticket.id} />}

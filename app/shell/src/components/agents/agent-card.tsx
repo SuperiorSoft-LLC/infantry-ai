@@ -9,6 +9,7 @@ import { AgentMenu } from "./agent-menu";
 import { ActivityAgo, useNow } from "./activity-ago";
 import { useStaleRunningMinutes } from "./use-stale-running";
 import { staleRunningMinutes } from "@/daemon/agents";
+import { SubtaskProgress } from "@/components/board/subtask-progress";
 import { ProgressLine, SelectedStripes, Tooltip, TooltipContent, TooltipTrigger } from "@infantry/ui";
 
 const running = (since: number) => {
@@ -107,6 +108,8 @@ export const AgentCard = memo(function AgentCard({ agent, selected, onSelect }: 
             !compact && <div className="truncate text-xs text-muted-foreground">{agent.statusLine}</div>
           )}
           {agent.progress !== undefined && !compact && <ProgressLine value={agent.progress} className="my-1.5" />}
+
+          {agent.ticketRef && <SubtaskProgress ticketId={agent.ticketRef} short className="my-1" />}
 
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 overflow-hidden text-xs">
             <span className={cn("shrink-0 font-medium", agent.roleId === "pm" ? "text-warn" : "text-info")}>{agent.roleId}</span>

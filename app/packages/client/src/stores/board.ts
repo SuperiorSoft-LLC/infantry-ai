@@ -58,6 +58,8 @@ export interface TicketDraft {
   model?: string;
   weight?: number;
   effort?: string;
+  /** SUBTASKS-2: the steps of a NEW ticket (a create only; the daemon refuses them on an edit). */
+  subtasks?: { title: string; text?: string }[];
 }
 
 /** Where one executor part comes from: ticket, rule, weight, profile, role or default. */

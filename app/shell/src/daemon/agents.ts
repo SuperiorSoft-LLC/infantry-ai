@@ -139,6 +139,7 @@ export function toAgent(
     status,
     statusLine: statusLine(v),
     ticketId: r.ticketId ? r.ticketId.replace(/^ticket-/, "").slice(0, 8) : undefined,
+    ticketRef: r.ticketId ?? undefined,
     ticketTitle: r.ticketId ? tickets[r.ticketId]?.title : undefined,
     progress: r.progress && isRunning(r) ? (r.progress.percent ?? null) : undefined,
     age: ago(r.lastHeartbeat),

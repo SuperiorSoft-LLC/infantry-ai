@@ -21,6 +21,7 @@ import { Transcript } from "./transcript";
 import { Composer } from "./composer";
 import { ActivityBox, ChatTopChips } from "./activity-box";
 import { BgJobsRow } from "./bg-jobs-row";
+import { SessionSubtasks } from "./session-subtasks";
 import { FloatingChip } from "./floating-chip";
 
 export type ChatVariant = "full" | "popout" | "compact";
@@ -96,6 +97,7 @@ export function ChatPanel({ sessionId, variant = "full", windowId = "main", empt
         )}
         {!waiting && <ActivityBox sessionId={agent?.id ?? null} rowless={!minimized} floaters={<ComposerFloaters windowId={windowId} minimized={minimized} expanded={expanded} />} />}
       </div>
+      {agent && variant !== "compact" && <SessionSubtasks sessionId={agent.id} />}
       {agent && variant !== "compact" && <BgJobsRow sessionId={agent.id} />}
       {!waiting && !minimized && (
         <Composer
