@@ -67,12 +67,20 @@ pub fn not_done_word(body: &str) -> Option<&'static str> {
     NOT_DONE_WORDS.iter().copied().find(|w| lower.contains(w))
 }
 
-/// The refusal for a completing done comment, or None when it may complete.
-pub fn refusal(description: &str, body: &str) -> Option<String> {
-    if let Some(w) = not_done_word(body) {
-        return Some(format!(
+/// The refusal for a done comment that says it is not done (also the first rule for a ticket WITH subtasks), or None.
+pub fn not_done_refusal(body: &str) -> Option<String> {
+    not_done_word(body).map(|w| {
+        format!(
             "this done comment says it is not done (\"{w}\"), so the ticket was NOT completed: post kind issue instead (the finished and unfinished items and what blocks each), or finish the work first. Your text was kept as an issue comment."
-        ));
+        )
+    })
+}
+
+/// The refusal for a completing done comment, or None when it may complete. The numbered-list check is the FALLBACK
+/// for a ticket without subtasks (SUBTASKS-1): a ticket with subtasks uses the subtask gate instead.
+pub fn refusal(description: &str, body: &str) -> Option<String> {
+    if let Some(why) = not_done_refusal(body) {
+        return Some(why);
     }
     let missing = missing_items(description, body);
     if missing.is_empty() {

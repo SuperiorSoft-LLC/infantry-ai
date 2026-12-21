@@ -161,6 +161,7 @@ pub fn usage_error(p: &Parsed) -> Option<String> {
             if flagged { (words.len() < 2).then(|| COMMENT_USAGE.to_string()) } else { comment_usage_error(words) }
         }),
         Some("comments") => comments_usage_error(p),
+        Some("subtask") => subtask_usage_error(p),
         Some("epic") => epic_usage_error(&args[1..]),
         Some(a @ ("archive" | "restore")) => archive_usage_error(Some(a), &args[1..], p.val("epic"), p.val("filter")),
         Some("files") => {
@@ -270,6 +271,7 @@ pub fn run(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
         Some("archive") | Some("restore") => archive_command(ctx, p),
         Some("comment") => comment(ctx, &args_from(p, 1), p.val("kind"), p.val("state"), p.flag("complete")),
         Some("comments") => comments(ctx, p),
+        Some("subtask") => subtask(ctx, p),
         Some("epic") => epic(ctx, &args_from(p, 1), p.flag("force")),
         Some("related") => related(ctx, p),
         _ => show(ctx, p),
@@ -338,6 +340,8 @@ struct Save {
     mcp: Value,
     status: Option<String>,
     ticket_type: Option<String>,
+    /// SUBTASKS-1: the ticket's steps (`title` or `title :: text`), created with it.
+    subtasks: Vec<String>,
 }
 
 impl Save {
@@ -359,6 +363,9 @@ impl Save {
         m.insert("skillsMode".into(), Value::Null);
         m.insert("includeSkillsContext".into(), Value::Null);
         m.insert("images".into(), self.images.map_or(Value::Null, |i| json!(i)));
+        if !self.subtasks.is_empty() {
+            m.insert("subtasks".into(), json!(self.subtasks.iter().map(|t| subtask_input(t)).collect::<Vec<_>>()));
+        }
         m.insert("weight".into(), self.weight.map_or(Value::Null, |w| json!(w)));
         m.insert("contextLimit".into(), self.context_limit.map_or(Value::Null, |c| json!(c)));
         m.insert("effort".into(), opt(self.effort));
@@ -545,6 +552,7 @@ fn create(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
             runner: runner_value(p),
             mcp: mcp_value(p),
             images,
+            subtasks: p.vals("subtask").iter().map(|t| t.to_string()).collect(),
             ..Default::default()
         },
         false,
@@ -875,7 +883,7 @@ fn close_ticket(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     let project = board_project(p, ctx.getenv);
     let Some(ticket) = resolve_ticket(ctx, &id, &project)? else { return Ok(1) };
     let tid = s(&ticket, "id").unwrap_or_default();
-    let req = json!({"ticketId": tid, "summary": p.val("summary"), "keepWorktree": p.flag("keep-worktree"), "closedBy": session_of(ctx)});
+    let req = json!({"ticketId": tid, "summary": p.val("summary"), "keepWorktree": p.flag("keep-worktree"), "closedBy": session_of(ctx), "force": p.flag("force")});
     let env = Envelope::new("ticket_close", req.to_string()).with_session(session_of(ctx));
     let answer = ctx.stream().request(&env, "ticket_closed", "ticket_close", false)?;
     let c: Value = serde_json::from_str(&answer.data).map_err(|e| format!("ticket_closed answer is not JSON: {e}"))?;
@@ -1033,6 +1041,14 @@ fn move_ticket(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
         if let Some(w) = done_comment_warning(ctx, &full) {
             ctx.err(w);
         }
+    }
+    // SUBTASKS-1: `--force` (the PM or owner moves a ticket with subtasks not done to done) goes through the tool, which knows the caller's role.
+    if p.flag("force") && status.as_deref().map(str::to_lowercase).as_deref() == Some("done") {
+        let mut a = Map::new();
+        a.insert("ticketId".into(), Value::String(full.clone()));
+        a.insert("status".into(), Value::String("done".into()));
+        a.insert("force".into(), Value::Bool(true));
+        return run_comment_tool(ctx, "infantry_ticket_move", a);
     }
     let req = json!({"id": full, "status": status, "position": position, "wontFix": null});
     let env = Envelope::new("ticket_move", req.to_string()).with_session(session);
@@ -1648,8 +1664,76 @@ pub fn comment_tool(args: &[String], kind_flag: Option<&str>, state_flag: Option
     (tool, a)
 }
 
+// ---- SUBTASKS-1: `infantry ticket subtask ...` and `ticket create --subtask` ----
+
+pub const SUBTASK_USAGE: &str = "usage: infantry ticket subtask list <ticket> | add <ticket> \"<title>\" [--text <t>] | update <ticket> <n|id> [--title <t>] [--text <t>] | done <ticket> <n|id> --proof \"<proof>\" | block <ticket> <n|id> --reason \"<why>\" | waive <ticket> <n|id> --reason \"<why>\" | reopen <ticket> <n|id> | remove <ticket> <n|id>";
+
+/// `"title"` or `"title :: text"` as the `subtasks` entry of a create.
+pub fn subtask_input(raw: &str) -> Value {
+    match raw.split_once(" :: ") {
+        Some((t, x)) => json!({"title": t.trim(), "text": x.trim()}),
+        None => json!({"title": raw.trim()}),
+    }
+}
+
+pub fn subtask_usage_error(p: &Parsed) -> Option<String> {
+    subtask_tool(&p.args[1..], p).err()
+}
+
+/// The tool and arguments `ticket subtask <action> ...` sends: the same call as the MCP `infantry_subtask_<action>`.
+pub fn subtask_tool(args: &[String], p: &Parsed) -> Result<(String, Map<String, Value>), String> {
+    let action = args.first().map(|a| a.trim().to_lowercase()).unwrap_or_default();
+    if !["list", "add", "update", "done", "block", "waive", "reopen", "remove"].contains(&action.as_str()) {
+        return Err(SUBTASK_USAGE.to_string());
+    }
+    let ticket = args.get(1).map(|a| a.trim()).filter(|a| !a.is_empty()).ok_or_else(|| SUBTASK_USAGE.to_string())?;
+    let mut a = Map::new();
+    a.insert("ticketId".into(), Value::String(ticket.to_string()));
+    let put = |a: &mut Map<String, Value>, k: &str, v: Option<&str>| {
+        if let Some(v) = v {
+            a.insert(k.into(), Value::String(v.to_string()));
+        }
+    };
+    if action == "add" {
+        let title = p.val("title").map(str::to_string).unwrap_or_else(|| args[2.min(args.len())..].join(" "));
+        if title.trim().is_empty() {
+            return Err("subtask add needs a title: infantry ticket subtask add <ticket> \"<title>\" [--text <t>]".into());
+        }
+        put(&mut a, "title", Some(title.trim()));
+        put(&mut a, "text", p.val("text"));
+    } else if action != "list" {
+        let which = args.get(2).map(|a| a.trim()).filter(|a| !a.is_empty()).ok_or_else(|| format!("subtask {action} needs the subtask: its number or id (infantry ticket subtask list {ticket})"))?;
+        put(&mut a, "subtaskId", Some(which));
+        match action.as_str() {
+            "update" => {
+                if p.val("title").is_none() && p.val("text").is_none() {
+                    return Err("subtask update needs --title and/or --text".into());
+                }
+                put(&mut a, "title", p.val("title"));
+                put(&mut a, "text", p.val("text"));
+            }
+            "done" => {
+                let proof = p.val("proof").map(str::trim).filter(|x| !x.is_empty()).ok_or("subtask done needs --proof \"<what you ran or changed and what you saw>\"")?;
+                put(&mut a, "proof", Some(proof));
+            }
+            "block" | "waive" => {
+                let why = p.val("reason").map(str::trim).filter(|x| !x.is_empty()).ok_or_else(|| format!("subtask {action} needs --reason \"<why>\""))?;
+                put(&mut a, "reason", Some(why));
+            }
+            _ => {}
+        }
+    }
+    Ok((format!("infantry_subtask_{action}"), a))
+}
+
+fn subtask(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
+    let (tool, a) = subtask_tool(&p.args[1..], p)?;
+    run_comment_tool(ctx, &tool, a)
+}
+
 /// `TicketEpicCli.run`.
-fn epic(ctx: &mut Ctx, args: &[String], force: bool) -> CmdResult {
+fn epic(
+ctx: &mut Ctx, args: &[String], force: bool) -> CmdResult {
     let mut a = Map::new();
     a.insert("tickets".into(), json!(args[..args.len() - 1].iter().map(|x| x.trim()).collect::<Vec<_>>()));
     a.insert("epic".into(), Value::String(args[args.len() - 1].trim().to_string()));
@@ -1729,6 +1813,55 @@ mod tests {
         assert_eq!(usage_error(&parsed(&["ticket", "comments"])).unwrap(), COMMENTS_USAGE);
         assert_eq!(usage_error(&parsed(&["ticket", "comments", "a", "--limit", "0"])).unwrap(), COMMENTS_USAGE);
         assert_eq!(usage_error(&parsed(&["ticket", "comments", "a", "--limit", "x"])).unwrap(), COMMENTS_USAGE);
+    }
+
+    /// SUBTASKS-1: `ticket subtask ...` sends exactly the call of the MCP `infantry_subtask_*` tool.
+    #[test]
+    fn ticket_subtask_matches_the_mcp_tools() {
+        let call = |argv: &[&str]| {
+            let p = parsed(argv);
+            assert_eq!(usage_error(&p), None, "{argv:?}");
+            let (tool, a) = subtask_tool(&p.args[1..], &p).unwrap();
+            (tool, Value::Object(a))
+        };
+        use serde_json::json;
+        assert_eq!(call(&["ticket", "subtask", "list", "7d707629"]), ("infantry_subtask_list".into(), json!({ "ticketId": "7d707629" })));
+        assert_eq!(
+            call(&["ticket", "subtask", "add", "7d707629", "Read", "the", "board", "--text", "all of it"]),
+            ("infantry_subtask_add".into(), json!({ "ticketId": "7d707629", "title": "Read the board", "text": "all of it" }))
+        );
+        assert_eq!(
+            call(&["ticket", "subtask", "done", "7d707629", "2", "--proof", "cargo test: 3 passed"]),
+            ("infantry_subtask_done".into(), json!({ "ticketId": "7d707629", "subtaskId": "2", "proof": "cargo test: 3 passed" }))
+        );
+        assert_eq!(
+            call(&["ticket", "subtask", "block", "7d707629", "3", "--reason", "no access"]),
+            ("infantry_subtask_block".into(), json!({ "ticketId": "7d707629", "subtaskId": "3", "reason": "no access" }))
+        );
+        assert_eq!(call(&["ticket", "subtask", "waive", "t", "1", "--reason", "n/a"]).0, "infantry_subtask_waive");
+        assert_eq!(call(&["ticket", "subtask", "reopen", "t", "1"]).0, "infantry_subtask_reopen");
+        assert_eq!(call(&["ticket", "subtask", "remove", "t", "1"]).0, "infantry_subtask_remove");
+        assert_eq!(call(&["ticket", "subtask", "update", "t", "1", "--title", "New"]).1, json!({ "ticketId": "t", "subtaskId": "1", "title": "New" }));
+        // a done without a proof is refused before anything is sent
+        assert!(usage_error(&parsed(&["ticket", "subtask", "done", "t", "1"])).unwrap().contains("needs --proof"));
+        assert!(usage_error(&parsed(&["ticket", "subtask", "done", "t", "1", "--proof", "  "])).unwrap().contains("needs --proof"));
+        assert!(usage_error(&parsed(&["ticket", "subtask", "waive", "t", "1"])).unwrap().contains("needs --reason"));
+        assert_eq!(usage_error(&parsed(&["ticket", "subtask"])).unwrap(), SUBTASK_USAGE);
+        assert_eq!(usage_error(&parsed(&["ticket", "subtask", "nope", "t"])).unwrap(), SUBTASK_USAGE);
+    }
+
+    /// SUBTASKS-1: `ticket create --subtask` puts `subtasks: [{title, text?}]` in the create.
+    #[test]
+    fn ticket_create_sends_the_subtasks() {
+        let p = parsed(&["ticket", "create", "--title", "T", "--subtask", "BASE", "--subtask", "READ :: read the files"]);
+        assert_eq!(usage_error(&p), None);
+        let body: Value = serde_json::from_str(
+            &Save { title: Some("T".into()), subtasks: p.vals("subtask").iter().map(|t| t.to_string()).collect(), ..Default::default() }.encode(),
+        )
+        .unwrap();
+        assert_eq!(body["subtasks"], serde_json::json!([{ "title": "BASE" }, { "title": "READ", "text": "read the files" }]));
+        let none: Value = serde_json::from_str(&Save { title: Some("T".into()), ..Default::default() }.encode()).unwrap();
+        assert!(none.get("subtasks").is_none(), "no subtasks key without the flag");
     }
 
     #[test]

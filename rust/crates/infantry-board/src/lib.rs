@@ -26,6 +26,7 @@ pub mod owner_mail;
 pub mod pipeline;
 pub mod local;
 pub mod rules;
+pub mod subtasks;
 pub mod schema;
 pub mod store;
 pub mod ticket_files;

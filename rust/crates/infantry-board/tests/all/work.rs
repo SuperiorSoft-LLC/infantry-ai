@@ -4,6 +4,10 @@
 //! and concurrent starts never wait on each other.
 use crate::common;
 
+// SUBTASKS-1: the subtask rules, in their own file; it shares this file's helpers.
+#[path = "subtasks.rs"]
+mod subtasks;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -282,7 +286,7 @@ fn close_setup(tag: &str, verdict: Result<(), String>) -> (Fixture, Arc<FakeLaun
 }
 
 fn close(id: &str) -> TicketClose {
-    TicketClose { ticket_id: id.into(), summary: Some("commit abc: merged".into()), keep_worktree: false, closed_by: Some("lead".into()) }
+    TicketClose { ticket_id: id.into(), summary: Some("commit abc: merged".into()), keep_worktree: false, closed_by: Some("lead".into()), force: false }
 }
 
 #[test]
@@ -580,7 +584,7 @@ fn a_worker_moving_its_ticket_to_done_mails_the_starter() {
     let (f, _l, _d, o) = setup("work-move-done-mail", StaticEnv { lane_cap: 10, ..kotlin_daemon_env() }, Duration::ZERO);
     let ids = tickets(&f, 1);
     start_by(&o, &ids[0], "lead-1");
-    block_on(o.move_lane(infantry_orchestrator_api::dto::TicketMove { id: ids[0].clone(), status: Some("done".into()), position: None, wont_fix: None })).unwrap();
+    block_on(o.move_lane(infantry_orchestrator_api::dto::TicketMove { id: ids[0].clone(), status: Some("done".into()), position: None, wont_fix: None, force: None })).unwrap();
     assert!(notes(&f).iter().any(|n| n.starts_with("lead-1 ") && n.contains(&ids[0]) && n.contains("is done")), "{:?}", notes(&f));
 }
 /// PIPE-ROLE-1: a ticket with no role is refused without a default role, and starts with it when one is set.
@@ -655,7 +659,7 @@ fn a_completing_done_comment_moves_once_and_later_dones_are_notes() {
         assert_eq!(again.comment.body, "more detail");
     }
     // 3. a move to done on the done ticket: no event.
-    d.move_lane(TicketMove { id: ids[0].clone(), status: Some(status::DONE.into()), position: None, wont_fix: None }, None).unwrap();
+    d.move_lane(TicketMove { id: ids[0].clone(), status: Some(status::DONE.into()), position: None, wont_fix: None, force: None }, None).unwrap();
     assert_eq!(completions(&mut rx), (0, 0), "later done comments and moves send nothing");
     // 4. the worker's clean end after complete:true is no "ended without a done comment" failure.
     block_on(o.on_done(DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0 })).unwrap();
@@ -693,7 +697,7 @@ fn the_first_finish_wins_and_later_ones_are_notes() {
     let ids = tickets(&f, 1);
     start(&o, &ids[0]);
     let mut rx = f.bus.subscribe_events();
-    d.move_lane(TicketMove { id: ids[0].clone(), status: Some(status::DONE.into()), position: None, wont_fix: None }, None).unwrap();
+    d.move_lane(TicketMove { id: ids[0].clone(), status: Some(status::DONE.into()), position: None, wont_fix: None, force: None }, None).unwrap();
     assert_eq!(completions(&mut rx), (1, 1), "the move is the first finish");
     let worker = CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some("s1".into()), agent_id: None };
     let plain = d.complete(&ids[0], "commit abc", worker, false).unwrap();
@@ -867,7 +871,7 @@ fn moving_a_checkout_to_in_progress_fires_once_and_lands_in_done_without_a_worke
     let mut rx = f.bus.subscribe_events();
     f.env.push_ids(&["ticket-0000c001"]);
     save(&f.orch, r#"{"title":"Milestone A","projectId":"p1","ticketType":"checkout"}"#);
-    let mv = infantry_orchestrator_api::dto::TicketMove { id: "ticket-0000c001".into(), status: Some("in_progress".into()), position: None, wont_fix: None };
+    let mv = infantry_orchestrator_api::dto::TicketMove { id: "ticket-0000c001".into(), status: Some("in_progress".into()), position: None, wont_fix: None, force: None };
     let a = block_on(o.move_lane(mv)).unwrap();
     assert_eq!(a.ticket.start.as_ref().map(|s| s.reason.as_str()), Some(reason::CHECKOUT));
     assert_eq!(block_on(o.get("ticket-0000c001".into())).unwrap().status, "done");
@@ -889,7 +893,7 @@ fn start_on_a_checkout_never_spawns_and_firing_is_idempotent() {
     assert!(launcher.briefs.lock().unwrap().is_empty(), "no worker spawned");
     assert!(f.env.notices.lock().unwrap().iter().any(|n| n.starts_with("pm-session board.checkout ticket-0000c001")), "the starter is mailed");
     // Back to todo and started again: no second fire, it just goes to done.
-    let back = infantry_orchestrator_api::dto::TicketMove { id: "ticket-0000c001".into(), status: Some("todo".into()), position: None, wont_fix: None };
+    let back = infantry_orchestrator_api::dto::TicketMove { id: "ticket-0000c001".into(), status: Some("todo".into()), position: None, wont_fix: None, force: None };
     block_on(o.move_lane(back)).unwrap();
     start(&o, "ticket-0000c001");
     assert_eq!(block_on(o.get("ticket-0000c001".into())).unwrap().status, "done");
@@ -908,7 +912,7 @@ fn the_queue_reaching_a_checkout_fires_it() {
     assert_eq!(d.checkouts_reached(Some("p1")).unwrap(), 0, "tickets above it are still in todo");
     for id in &ids {
         start(&o, id);
-        let mv = infantry_orchestrator_api::dto::TicketMove { id: id.clone(), status: Some("done".into()), position: None, wont_fix: None };
+        let mv = infantry_orchestrator_api::dto::TicketMove { id: id.clone(), status: Some("done".into()), position: None, wont_fix: None, force: None };
         block_on(o.move_lane(mv)).ok();
     }
     d.checkouts_reached(Some("p1")).unwrap();
@@ -993,7 +997,7 @@ mod one_path {
         let (f, launcher, d, o) = setup("one-path-close", StaticEnv { lane_cap: 10, ..kotlin_daemon_env() }, Duration::ZERO);
         let ids = tickets(&f, 3);
         start(&o, &ids[0]);
-        let own = TicketClose { ticket_id: ids[0].clone(), summary: None, keep_worktree: false, closed_by: Some("s1".into()) };
+        let own = TicketClose { ticket_id: ids[0].clone(), summary: None, keep_worktree: false, closed_by: Some("s1".into()), force: false };
         let e = block_on(o.close(own)).unwrap_err();
         assert!(e.to_string().contains("does not close its own ticket"), "{e}");
         launcher.live.lock().unwrap().insert("s1".into(), WorkerState::Ended);
@@ -1005,7 +1009,7 @@ mod one_path {
         block_on(o.restart(lead)).unwrap();
         block_on(o.close(close(&ids[0]))).unwrap();
         start(&o, &ids[1]);
-        let by_owner = TicketClose { ticket_id: ids[1].clone(), summary: None, keep_worktree: false, closed_by: None };
+        let by_owner = TicketClose { ticket_id: ids[1].clone(), summary: None, keep_worktree: false, closed_by: None, force: false };
         assert_eq!(block_on(o.close(by_owner)).unwrap().ticket.status, "done");
         let s = start(&o, &ids[2]).ticket.session_id.unwrap();
         let w = Caller { session_id: Some(s), project_id: Some("p1".into()), ..Default::default() };

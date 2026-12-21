@@ -55,8 +55,71 @@ pub struct Ctx<'a> {
 
 /// The tools' MCP descriptors (`name`, `description`, `inputSchema`, `readOnly`).
 pub fn descriptors() -> Vec<Value> {
-    serde_json::from_str(DESCRIPTORS).expect("board tools.json")
+    let mut all: Vec<Value> = serde_json::from_str(DESCRIPTORS).expect("board tools.json");
+    all.extend(subtask_descriptors());
+    all
 }
+
+/// SUBTASKS-1: the eight subtask tools, `infantry_subtask_<action>`, all built from one table.
+pub const SUBTASK_TOOLS: [(&str, &str, bool); 8] = [
+    ("list", "List a ticket's subtasks (number, state, title, id, proof or reason).", true),
+    ("add", "Add a subtask to a ticket (the PM, the owner, or anyone before the ticket starts).", false),
+    ("update", "Change a subtask's title and/or text (the PM, the owner, or anyone before the ticket starts).", false),
+    ("done", "Mark ONE subtask done. A proof is REQUIRED (what you ran or changed and what you saw). The ticket closes itself when the last subtask is done or waived.", false),
+    ("block", "Block ONE subtask with a reason (also posts a kind issue comment) when you cannot finish it; then stop.", false),
+    ("waive", "PM or owner only: waive ONE subtask (a reason is required): the step is not needed.", false),
+    ("reopen", "PM or owner only: put a done, blocked or waived subtask back to open.", false),
+    ("remove", "Remove ONE open subtask (before the ticket starts, or the PM).", false),
+];
+
+fn subtask_descriptors() -> Vec<Value> {
+    SUBTASK_TOOLS
+        .iter()
+        .map(|(action, what, read_only)| {
+            let mut props = serde_json::json!({ "ticketId": { "type": "string", "description": "Full ticket id, or its 8-char suffix." } });
+            let mut required: Vec<String> = vec!["ticketId".to_string()];
+            let mut field = |k: &str, d: &str, req: bool| {
+                props[k] = serde_json::json!({ "type": "string", "description": d });
+                if req {
+                    required.push(k.to_string());
+                }
+            };
+            if *action != "list" && *action != "add" {
+                field("subtaskId", "The subtask: its number (3 or #3), its id, or a unique id prefix.", true);
+            }
+            match *action {
+                "add" => {
+                    field("title", "The subtask's title.", true);
+                    field("text", "Optional detail.", false);
+                }
+                "update" => {
+                    field("title", "New title.", false);
+                    field("text", "New text.", false);
+                }
+                "done" => field("proof", "REQUIRED: the proof (commit, test result, command output, what you saw).", true),
+                "block" | "waive" => field("reason", "REQUIRED: why.", true),
+                _ => {}
+            }
+            serde_json::json!({
+                "name": format!("infantry_subtask_{action}"),
+                "readOnly": read_only,
+                "description": format!("{what} SUBTASKS-1: a ticket's steps are real subtasks; a ticket with subtasks cannot complete while one is open or blocked."),
+                "inputSchema": { "type": "object", "properties": props, "required": required, "additionalProperties": false }
+            })
+        })
+        .collect()
+}
+
+/// One subtask as a line: `#n [state] title (id) - proof/reason`.
+pub fn subtask_line(s: &crate::subtasks::Subtask) -> String {
+    let extra = match (&s.proof, &s.reason) {
+        (Some(p), _) => format!(" - proof: {p}"),
+        (None, Some(r)) => format!(" - {r}"),
+        _ => String::new(),
+    };
+    format!("#{} [{}] {} (id {}){extra}", s.position, s.state, s.title, s.id)
+}
+
 
 pub fn names() -> Vec<String> {
     descriptors().iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect()
@@ -209,9 +272,45 @@ fn save_fields(a: &Map<String, Value>, req: &mut TicketSave) -> Result<(), Strin
 }
 
 /// Runs tool [name]; None = not a board tool. Ok = the answer text, Err = a refusal (isError).
+/// SUBTASKS-1: the `force` flag; only the PM or the owner may set it.
+fn forced(a: &Map<String, Value>, who: &Caller) -> Result<Option<bool>, String> {
+    if !b(a, "force") {
+        return Ok(None);
+    }
+    if !who.privileged() {
+        return Err("only the PM or the owner can force a move or close with subtasks not done".to_string());
+    }
+    Ok(Some(true))
+}
+
 pub fn call(ctx: &Ctx, name: &str, a: &Map<String, Value>, who: &Caller) -> Option<Result<String, String>> {
     let board = ctx.work.board();
     let r = match name {
+        n if n.starts_with("infantry_subtask_") => (|| {
+            let action = n.trim_start_matches("infantry_subtask_");
+            let req = crate::subtasks::SubtaskAct {
+                ticket_id: board.find(&s(a, "ticketId").ok_or("ticketId is required")?).map_err(err)?.id,
+                action: action.to_string(),
+                subtask_id: s(a, "subtaskId"),
+                title: s(a, "title"),
+                text: s(a, "text"),
+                proof: s(a, "proof"),
+                reason: s(a, "reason"),
+            };
+            let actor = crate::subtasks::SubtaskActor {
+                label: who.role.clone().or_else(|| who.agent_id.clone()).or_else(|| who.session_id.clone()).unwrap_or_else(|| "owner".into()),
+                session_id: who.session_id.clone(),
+                privileged: who.privileged(),
+            };
+            let (all, closed) = ctx.work.subtask_act(&actor, &req).map_err(err)?;
+            if all.is_empty() {
+                return Ok("no subtasks".into());
+            }
+            let left = crate::subtasks::unfinished(&all).len();
+            let tail = if action == "list" { String::new() } else { format!("\n{left} subtask(s) not done") };
+            let end = if closed { "\nevery subtask is done: the ticket is completed (moved to done)" } else { "" };
+            Ok(format!("{}{tail}{end}", all.iter().map(subtask_line).collect::<Vec<_>>().join("\n")))
+        })(),
         "infantry_ticket_create" => (|| {
             let mut req = TicketSave::default();
             save_fields(a, &mut req)?;
@@ -222,7 +321,13 @@ pub fn call(ctx: &Ctx, name: &str, a: &Map<String, Value>, who: &Caller) -> Opti
             if let Some(e) = s(a, "epic").or_else(|| s(a, "epicId")) {
                 req.epic_id = epic_id(ctx.work, req.project_id.as_deref(), &e)?;
             }
+            if let Some(v) = a.get("subtasks").filter(|v| !v.is_null()) {
+                let steps: Vec<infantry_orchestrator_api::dto::SubtaskInput> =
+                    serde_json::from_value(v.clone()).map_err(|e| format!("subtasks must be [{{\"title\": \"...\", \"text\": \"...\"}}]: {e}"))?;
+                req.subtasks = Some(steps);
+            }
             let t = board.create(req, &who.author(), list(a, "notify"), ctx.publish).map_err(err)?.ticket;
+
             Ok(saved("created", &t, b(a, "verbose")))
         })(),
         "infantry_agent_switch" => (|| {
@@ -329,7 +434,7 @@ pub fn call(ctx: &Ctx, name: &str, a: &Map<String, Value>, who: &Caller) -> Opti
             if target.as_deref() == Some(status::DONE) && t.status == status::DONE && position.is_none() {
                 return Ok(format!("{}; nothing changed", ctx.work.completed_line(&t.id).map_err(err)?));
             }
-            let req = TicketMove { id: t.id.clone(), status: target, position, wont_fix: None };
+            let req = TicketMove { id: t.id.clone(), status: target, position, wont_fix: None, force: forced(a, who)? };
             let moved = ctx.work.move_lane(req, Some(&who.started_by())).map_err(err)?.ticket;
             Ok(saved("moved", &moved, b(a, "verbose")))
         })(),
@@ -358,7 +463,7 @@ pub fn call(ctx: &Ctx, name: &str, a: &Map<String, Value>, who: &Caller) -> Opti
             if who.session_id.is_some() && who.session_id == t.session_id && !who.privileged() {
                 return Err("a worker does not close its own ticket: report it done, and the lead closes it with infantry_ticket_close".to_string());
             }
-            let req = TicketClose { ticket_id: t.id.clone(), summary: s(a, "summary"), keep_worktree: b(a, "keepWorktree"), closed_by: who.session_id.clone() };
+            let req = TicketClose { ticket_id: t.id.clone(), summary: s(a, "summary"), keep_worktree: b(a, "keepWorktree"), closed_by: who.session_id.clone(), force: forced(a, who)?.unwrap_or(false) };
             let c = ctx.work.close(&req).map_err(err)?;
             let mut out = format!(
                 "closed {} -> {}; worker {}; worktree {}; next {}",

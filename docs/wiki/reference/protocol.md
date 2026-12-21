@@ -32,7 +32,7 @@ pub struct Envelope {
 The full history of every frame and field, with the version that added it, is the wire contract text
 `rust/crates/infantry-protocol/CONTRACT.md` in the repository. The protocol crate's test `contract_md_and_constants_agree` keeps it complete.
 
-## Core frames (311)
+## Core frames (314)
 
 From `rust/crates/infantry-protocol/src/frames.rs`. *Contract sections* counts the sections of CONTRACT.md that
 name the frame and gives the newest one.
@@ -322,6 +322,9 @@ name the frame and gives the newest one.
 | `pipeline_record` | `PIPELINE_RECORD` |  |  | 2: What changed in 1.99.0 |
 | `pipeline_check` | `PIPELINE_CHECK` |  |  | 2: What changed in 1.99.0 |
 | `pipeline_state` | `PIPELINE_STATE` |  |  | 2: What changed in 1.99.0 |
+| `subtask_list` | `SUBTASK_LIST` |  |  | 1: 2.2 Session and worktree frames |
+| `subtask_act` | `SUBTASK_ACT` |  |  | 1: 2.2 Session and worktree frames |
+| `subtasks` | `SUBTASKS` |  |  | 1: 2.2 Session and worktree frames |
 | `notify` | `NOTIFY` |  |  | 2: What changed in 1.104.0 |
 | `spoken` | `SPOKEN` |  |  | 2: What changed in 1.104.0 |
 | `secret_set` | `SECRET_SET` |  |  | 3: What changed in 1.136.0 |

@@ -415,6 +415,10 @@ impl Dispatcher {
         if let Some(why) = brief::status_refusal(&row) {
             return self.refused(&id, project.as_deref(), why);
         }
+        // SUBTASKS-1: a numbered description becomes subtasks when the ticket starts (once; the text stays).
+        if self.env.convert_numbered_subtasks() {
+            let _ = self.board.convert_numbered(&id);
+        }
         if is_checkout(&row) {
             // BOARD-CHECKOUT-1: a checkout never gets a worker; starting it (a start, a drag to In Progress) fires it.
             let trigger = if origin == StartOrigin::Move { "started" } else { "reached" };
@@ -594,7 +598,9 @@ impl Dispatcher {
         }
         let comments = self.board.comment_store().and_then(|c| c.read(id, "all", None, None)).unwrap_or_default();
         let board_files = |id: &str| self.board.ticket_file_paths(id);
+        let steps = self.board.subtasks_of(id);
         let input = BriefInput {
+            subtasks: &steps,
             ticket_files: Some(&board_files),
             row: &row,
             rows: &rows,
@@ -747,7 +753,7 @@ impl Dispatcher {
             }
         }
         if row.status != status::DONE {
-            self.board.move_lane(TicketMove { id: row.id.clone(), status: Some(status::DONE.into()), position: None, wont_fix: None }, &self.publish())?;
+            self.board.move_lane(TicketMove { id: row.id.clone(), status: Some(status::DONE.into()), position: None, wont_fix: None, force: None }, &self.publish())?;
         }
         let detail = format!("{} tickets done since the previous checkpoint{}", done_since, if first { "" } else { " (already fired)" });
         let t = self.board.view_with_start(&row.id, TicketStart { ok: true, reason: reason::CHECKOUT.into(), detail: Some(detail) })?;
@@ -842,6 +848,25 @@ impl Dispatcher {
         let before = rows.get(&id).cloned().ok_or_else(|| OrchError::Refused(format!("no ticket '{}'", take(&id, 80))))?;
         if target.as_deref() == Some(status::IN_PROGRESS) && (before.status != status::IN_PROGRESS || req.position.is_none()) {
             return self.start(&id, StartOrigin::Move, started_by);
+        }
+        // SUBTASKS-1: a move to done with a subtask open or blocked. The ticket's own worker never gets past it; the PM or
+        // owner needs `force`, and a forced move is logged on the ticket.
+        if target.as_deref() == Some(status::DONE) && before.status != status::DONE {
+            let open = self.board.unfinished_subtasks(&id);
+            if !open.is_empty() {
+                if started_by.is_some() && started_by == before.session_id.as_deref() {
+                    return Err(OrchError::Refused(crate::subtasks::refuse_worker_move(&id, &open)));
+                }
+                if req.force == Some(true) {
+                    let list = open.iter().map(|s| format!("#{} [{}] {}", s.position, s.state, s.title)).collect::<Vec<_>>().join("; ");
+                    let author = match started_by {
+                        Some(s) => CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some(s.to_string()), agent_id: None },
+                        None => CommentAuthor::owner(),
+                    };
+                    infantry_core::ilog!(info, "[board] forced done: ticket {id} moved to done with subtasks not done: {list}");
+                    let _ = self.comment(&id, &format!("[FORCED DONE] moved to done with subtask(s) not done: {list}"), "note", author);
+                }
+            }
         }
         let a = self.board.move_lane(req, &self.publish())?;
         if a.ticket.status != before.status {
@@ -1265,6 +1290,13 @@ impl Dispatcher {
         if req.summary.trim().is_empty() {
             return Err(OrchError::Refused("a done needs a summary: it is the done comment (commit, what changed, what was tested)".into()));
         }
+        // SUBTASKS-1: the ticket_done frame obeys the same gate as a completing done comment.
+        let open = self.board.unfinished_subtasks(&row.id);
+        if !open.is_empty() {
+            let author = CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some(req.session_id.clone()), agent_id: row.agent_id.clone() };
+            self.comment(&row.id, &req.summary, "issue", author)?;
+            return Err(OrchError::Refused(crate::subtasks::refuse_open(&row.id, &open)));
+        }
         let seat = self.flight().running.get(&req.session_id).cloned().unwrap_or_else(|| seat_of_row(self.env.as_ref(), &row));
         let author = CommentAuthor {
             kind: CommentAuthor::SESSION.into(),
@@ -1296,6 +1328,29 @@ impl Dispatcher {
         }
         let next = self.drain(&seat).map(|a| a.ticket);
         Ok(DoneAnswer { ticket: answer.ticket, next })
+    }
+
+    /// SUBTASKS-1: one subtask call. After a `done` or `waive` that leaves every subtask done or waived on a ticket a
+    /// worker is running, the ticket closes itself: the proofs become its done comment and it goes through [`Self::done`].
+    /// Answers the ticket's subtasks and whether this call completed the ticket.
+    pub fn subtask_act(&self, who: &crate::subtasks::SubtaskActor, req: &crate::subtasks::SubtaskAct) -> Result<(Vec<crate::subtasks::Subtask>, bool), OrchError> {
+        let all = self.board.subtask_act(who, req)?;
+        let action = req.action.trim().to_lowercase();
+        if action != "done" && action != "waive" {
+            return Ok((all, false));
+        }
+        if all.is_empty() || !crate::subtasks::unfinished(&all).is_empty() {
+            return Ok((all, false));
+        }
+        let t = self.board.find(&req.ticket_id)?;
+        let Some(sid) = t.session_id.clone().filter(|_| t.status == status::IN_PROGRESS) else { return Ok((all, false)) };
+        let lines: Vec<String> = all
+            .iter()
+            .map(|s| format!("{}. [{}] {} - {}", s.position, s.state, s.title, s.proof.as_deref().or(s.reason.as_deref()).unwrap_or("")))
+            .collect();
+        let summary = format!("Every subtask is done or waived (the ticket closed itself):\n{}", lines.join("\n"));
+        self.done(&TicketDone { ticket_id: t.id.clone(), session_id: sid, summary, stop_worker: false })?;
+        Ok((all, true))
     }
 
     /// DONE-ONCE-1: "already completed <time> by <who>" for a ticket that is done: the latest done comment's author and
@@ -1330,7 +1385,16 @@ impl Dispatcher {
             return Err(OrchError::Refused("complete needs the ticket not done yet; a plain done comment goes through comment_add".into()));
         }
         // DONE-RULE-1: a completing comment that says it is not done, or skips a numbered item, is kept as an issue.
-        if let Some(why) = crate::done_rule::refusal(&t.description, body) {
+        // SUBTASKS-1: a ticket WITH subtasks completes only when every one is done or waived (the numbered-list check is
+        // the fallback for tickets without); the not-done phrases apply to both.
+        let steps = self.board.subtasks_of(&t.id);
+        let why = if steps.is_empty() {
+            crate::done_rule::refusal(&t.description, body)
+        } else {
+            let open = crate::subtasks::unfinished(&steps);
+            crate::done_rule::not_done_refusal(body).or_else(|| (!open.is_empty()).then(|| crate::subtasks::refuse_open(&t.id, &open)))
+        };
+        if let Some(why) = why {
             self.comment(&t.id, body, "issue", author)?;
             return Err(OrchError::Refused(why));
         }
@@ -1347,7 +1411,7 @@ impl Dispatcher {
             return Ok(Completion { comment, completed: true, already: None });
         }
         let comment = self.comment(&t.id, body, "done", author.clone())?;
-        self.move_lane(TicketMove { id: t.id.clone(), status: Some(status::DONE.into()), position: None, wont_fix: None }, sid.as_deref())?;
+        self.move_lane(TicketMove { id: t.id.clone(), status: Some(status::DONE.into()), position: None, wont_fix: None, force: None }, sid.as_deref())?;
         Ok(Completion { comment, completed: true, already: None })
     }
 
@@ -1369,6 +1433,11 @@ impl Dispatcher {
         }
         if row.status == status::BACKLOG {
             return Err(OrchError::Refused(format!("ticket {} is in backlog: it was never started, so there is nothing to close (move it instead)", row.id)));
+        }
+        // SUBTASKS-1: closing a ticket with a subtask open or blocked needs `force` (logged); nothing changes otherwise.
+        let open = if row.status == status::DONE { Vec::new() } else { self.board.unfinished_subtasks(&row.id) };
+        if !open.is_empty() && !req.force {
+            return Err(OrchError::Refused(crate::subtasks::refuse_force(&row.id, &open).replace("was NOT moved to done", "was NOT closed").replace("repeat the move with force (`--force`, MCP force=true)", "close with force (`--force`, MCP force=true)")));
         }
         let release = row.branch.clone().or_else(|| row.worktree_branch.clone()).filter(|_| !req.keep_worktree).map(|branch| WorkspaceRelease {
             project_id: row.project_id.clone(),
@@ -1396,6 +1465,11 @@ impl Dispatcher {
             self.comment(&row.id, sum, if already.is_some() { "note" } else { "done" }, author.clone())?;
         }
         let sid = row.session_id.clone();
+        if !open.is_empty() {
+            let list = open.iter().map(|s| format!("#{} [{}] {}", s.position, s.state, s.title)).collect::<Vec<_>>().join("; ");
+            infantry_core::ilog!(info, "[board] forced close: ticket {} closed with subtasks not done: {list}", row.id);
+            self.comment(&row.id, &format!("[FORCED DONE] closed with subtask(s) not done: {list}"), "note", author.clone())?;
+        }
         if row.status != status::DONE {
             let (tid, run_sid) = (row.id.clone(), sid.clone());
             self.board.apply(
@@ -1621,6 +1695,10 @@ impl Dispatcher {
                 .unwrap_or_default()
                 .into_iter()
                 .find(|c| c.created_at >= since && c.author.session_id.as_deref() == Some(report.session_id.as_str()));
+            // SUBTASKS-1: a done comment does not close a ticket whose subtasks are not all done; a blocked one is an
+            // open issue comment, so the worker that ended clean is asking, not failing (FAIL-NOTICE-1).
+            let open = self.board.unfinished_subtasks(&row.id);
+            let done_comment = if open.is_empty() { done_comment } else { None };
             match (report.outcome == SUCCEEDED, done_comment) {
                 (true, Some(c)) => {
                     let tid = row.id.clone();

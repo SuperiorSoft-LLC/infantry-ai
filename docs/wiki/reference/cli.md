@@ -110,6 +110,8 @@ Tickets:
                       ticket workers the pacing rule allows (default <60%: 3, <80%: 2, else 1) vs how many run
   usage set <meter> <pct> [<resetsInMin>] | clear <meter>   Type a percent for a meter with no readable usage
   usage override <meter> <n|none> [<hours>] | override <meter> clear   Allowance override (default: until reset, else 2h)
+  usage balance <meter> <left> <spent|-> <currency> [<hours>] | clear-balance <meter>   Override a re-up (prepaid) balance
+                      figure (spent '-' keeps the source's spent; default 2h)
   usage rule <60:3,80:2,1|on|off|default>   The pacing rule: below:workers tiers, the last one workers alone
   settings [get [<key>]]   The daemon's durable settings, one `key = value` per line
   settings set <key> <value>   Store one (a number, true/false, JSON, or text); a refusal names the accepted range
@@ -406,6 +408,12 @@ usage: infantry ticket archive <id>... | --epic <id> | --filter <lane>[:<days>] 
 infantry ticket comments <id|prefix> [--which latestOpen|latest|first|all] [--kind done|issue|note] [--limit N]
 ```
 
+### cmd_ticket (`SUBTASK_USAGE`)
+
+```text
+usage: infantry ticket subtask list <ticket> | add <ticket> "<title>" [--text <t>] | update <ticket> <n|id> [--title <t>] [--text <t>] | done <ticket> <n|id> --proof "<proof>" | block <ticket> <n|id> --reason "<why>" | waive <ticket> <n|id> --reason "<why>" | reopen <ticket> <n|id> | remove <ticket> <n|id>
+```
+
 ### cmd_work (`QUEUE_USAGE`)
 
 ```text
@@ -458,7 +466,7 @@ infantry run-cmd list | save <id> <cwd|.> "<command line>" [--name N] | delete <
 ### usage_settings (`USAGE_USAGE`)
 
 ```text
-usage: infantry usage [show] | set <meter> <percent> [<resetsInMinutes>] | clear <meter> | override <meter> <workers|none> [<hours>] | override <meter> clear | rule <60:3,80:2,1|on|off|default> | history [<meter>] [<window label>] [<90m|24h|7d>]
+usage: infantry usage [show] | set <meter> <percent> [<resetsInMinutes>] | clear <meter> | override <meter> <workers|none> [<hours>] | override <meter> clear | rule <60:3,80:2,1|on|off|default> | balance <meter> <left> <spent|-> <currency> [<hours>] | clear-balance <meter> | history [<meter>] [<window label>] [<90m|24h|7d>]
 ```
 
 ### usage_settings (`SETTINGS_USAGE`)
@@ -479,6 +487,8 @@ with `-`), `any` (any next word), `multi` / `multi-any` (repeatable), `switch` (
 | `--endpoints` | value | --endpoints expects a file path |
 | `--token-file` | value | --token-file expects a file path |
 | `--force` | switch |  |
+| `--proof` | any | --proof expects the proof text: what you ran or changed and what you saw |
+| `--subtask` | multi-any | --subtask expects a subtask title ("title" or "title :: text"; repeat it for more) |
 | `--keep-worktree` | switch |  |
 | `--answer` | multi-any | --answer expects an option label (repeat it for a multi-select question) |
 | `--text` | any | --text expects the answer text |

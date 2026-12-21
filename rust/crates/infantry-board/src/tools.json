@@ -18,6 +18,19 @@
      "type": "string",
      "description": "Ticket type, e.g. defect or enhancement. checkpoint = a title-only milestone marker (old alias: checkout): no description, never a worker; when the queue reaches it or it is started it notifies the owner, plays a sound and goes to done."
     },
+    "subtasks": {
+     "type": "array",
+     "description": "The ticket's steps as real subtasks: [{\"title\": \"...\", \"text\": \"...\"}]. The ticket closes only when every subtask is marked done with its proof (infantry_subtask_done). Use these instead of a numbered list in the description.",
+     "items": {
+      "type": "object",
+      "properties": {
+       "title": { "type": "string" },
+       "text": { "type": "string" }
+      },
+      "required": ["title"],
+      "additionalProperties": false
+     }
+    },
     "projectId": {
      "type": "string",
      "description": "Project the ticket belongs to (default: this session's project)."
@@ -251,6 +264,10 @@
      "type": "string",
      "description": "Full ticket id, or its 8-char suffix."
     },
+    "force": {
+     "type": "boolean",
+     "description": "PM or owner only: move to done although subtasks are not done (logged on the ticket)."
+    },
     "status": {
      "type": "string",
      "description": "Target status, e.g. done, todo, backlog. Optional when before, top or bottom is given."
@@ -324,6 +341,10 @@
     "summary": {
      "type": "string",
      "description": "Optional done comment (commit, what changed, what was tested), stored on the ticket."
+    },
+    "force": {
+     "type": "boolean",
+     "description": "PM or owner only: close although subtasks are not done (logged on the ticket)."
     },
     "keepWorktree": {
      "type": "boolean",

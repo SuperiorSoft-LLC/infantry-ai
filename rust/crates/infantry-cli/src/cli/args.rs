@@ -36,6 +36,8 @@ const FLAGS: &[(&str, Kind, &str)] = &[
     ("--endpoints", Kind::Value, "--endpoints expects a file path"),
     ("--token-file", Kind::Value, "--token-file expects a file path"),
     ("--force", Kind::Bool, ""),
+    ("--proof", Kind::Any, "--proof expects the proof text: what you ran or changed and what you saw"),
+    ("--subtask", Kind::MultiAny, "--subtask expects a subtask title (\"title\" or \"title :: text\"; repeat it for more)"),
     ("--keep-worktree", Kind::Bool, ""),
     ("--answer", Kind::MultiAny, "--answer expects an option label (repeat it for a multi-select question)"),
     ("--text", Kind::Any, "--text expects the answer text"),

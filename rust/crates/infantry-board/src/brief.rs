@@ -48,6 +48,8 @@ pub struct BriefInput<'a> {
     pub links: &'a [LinkRow],
     pub runs: &'a [RunRow],
     pub comments: &'a [Comment],
+    /// SUBTASKS-1: the ticket's steps (empty = the plain finish line and the numbered-list fallback).
+    pub subtasks: &'a [crate::subtasks::Subtask],
     pub role: Option<&'a str>,
     pub agent_id: Option<&'a str>,
     pub agent_name: Option<&'a str>,
@@ -202,7 +204,9 @@ pub fn compose(env: &dyn BoardEnv, input: &BriefInput<'_>) -> Brief {
         team.push_str(&format!("\nYou report to {r} (`infantry send starter \"<message>\"`)."));
     }
     team.push('\n');
-    team.push_str(&FINISH_LINE.replace("<id>", &row.id));
+    // SUBTASKS-1: a ticket with steps closes itself when the last one is done.
+    let finish = if input.subtasks.is_empty() { FINISH_LINE } else { crate::subtasks::FINISH_LINE_SUBTASKS };
+    team.push_str(&finish.replace("<id>", &row.id));
     team.push('\n');
     team.push_str(crate::overlap_rule::OVERLAP_LINE);
     sections.push(("team".into(), team));
@@ -226,6 +230,9 @@ pub fn compose(env: &dyn BoardEnv, input: &BriefInput<'_>) -> Brief {
     let related = related_block(env, row, input.rows, input.links, input.ticket_files);
     let description = if related.is_some() { strip_related(&row.description) } else { row.description.as_str() };
     sections.push(("ticket".into(), format!("{}\n\n{}", row.title, description)));
+    if !input.subtasks.is_empty() {
+        sections.push(("subtasks".into(), crate::subtasks::brief_section(&row.id, input.subtasks)));
+    }
     // PIPE-BRIEF-1: a ticket with no DONE-report instruction of its own gets the host's standard block.
     if !has_done_report(&row.title, &row.description) {
         if let Some(b) = env.done_report_block(row.project_id.as_deref()).filter(|b| !b.trim().is_empty()) {

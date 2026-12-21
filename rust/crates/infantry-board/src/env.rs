@@ -109,6 +109,11 @@ pub trait BoardEnv: Send + Sync {
     fn project_known(&self, _project_id: &str) -> Option<bool> {
         None
     }
+    /// SUBTASKS-1: whether a numbered list in a description becomes subtasks when the ticket is created or started
+    /// (a switch; a real host answers yes).
+    fn convert_numbered_subtasks(&self) -> bool {
+        true
+    }
     fn new_ticket_id(&self) -> String {
         format!("ticket-{}", &uuid::Uuid::new_v4().to_string()[..8])
     }
@@ -368,6 +373,9 @@ pub struct StaticEnv {
     pub projects: Option<Vec<String>>,
     /// OVERLAP-RULE-1: the repo folder every project reports (None = no stale-fact check).
     pub repo_root: Option<std::path::PathBuf>,
+    /// SUBTASKS-1: convert a numbered description into subtasks on create and start. Off by default in this test env,
+    /// so the DONE-RULE-1 numbered-list fallback (tickets WITHOUT subtasks) stays testable; a real host answers yes.
+    pub convert_numbered: bool,
     pub sessions_on: bool,
     pub default_provider: Option<String>,
     pub providers: Vec<ProviderFacts>,
@@ -422,6 +430,9 @@ impl StaticEnv {
 }
 
 impl BoardEnv for StaticEnv {
+    fn convert_numbered_subtasks(&self) -> bool {
+        self.convert_numbered
+    }
     fn project_root(&self, _project_id: &str) -> Option<std::path::PathBuf> {
         self.repo_root.clone()
     }

@@ -333,6 +333,9 @@ pub struct TicketClose {
     /// Who closes: a session id, or None for the owner.
     #[serde(default)]
     pub closed_by: Option<String>,
+    /// SUBTASKS-1: close although subtasks are open (logged on the ticket).
+    #[serde(default)]
+    pub force: bool,
 }
 
 /// What a close did, step by step.
@@ -422,6 +425,8 @@ pub mod hooks {
     pub const TICKET_UNASSIGNED: &str = "ticket.unassigned";
     /// An agent's queue changed: `agentId`, `tickets`.
     pub const QUEUE_CHANGED: &str = "agent.queue_changed";
+    /// SUBTASKS-1: a subtask was added, edited, done, blocked, waived, reopened or removed: `ticketId`, `subtaskId`, `state`, `action`, `by`.
+    pub const SUBTASK_CHANGED: &str = "subtask.changed";
 }
 
 #[cfg(test)]

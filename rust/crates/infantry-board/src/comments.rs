@@ -19,7 +19,7 @@ use crate::env::BoardEnv;
 use crate::store;
 
 pub const MODULE_ID: &str = "Infantry_Board";
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 /// The notify entry for the human user: a notice in the app, not mail.
 pub const OWNER_ENTRY: &str = "owner";
 pub const OPEN: &str = "open";
@@ -108,6 +108,10 @@ impl Comments {
                 .unwrap_or(0);
             if current < SCHEMA_VERSION {
                 for s in MIGRATION {
+                    tx.execute(s, [])?;
+                }
+                // SUBTASKS-1 (storage version 2): the subtasks table. IF NOT EXISTS, so a version-1 database upgrades in place.
+                for s in crate::subtasks::DDL {
                     tx.execute(s, [])?;
                 }
                 tx.execute(

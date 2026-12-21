@@ -296,6 +296,9 @@ pub const PIPELINE_SHOW: &str = "pipeline_show";
 pub const PIPELINE_RECORD: &str = "pipeline_record";
 pub const PIPELINE_CHECK: &str = "pipeline_check";
 pub const PIPELINE_STATE: &str = "pipeline_state";
+pub const SUBTASK_LIST: &str = "subtask_list";
+pub const SUBTASK_ACT: &str = "subtask_act";
+pub const SUBTASKS: &str = "subtasks";
 pub const NOTIFY: &str = "notify";
 pub const SPOKEN: &str = "spoken";
 pub const SECRET_SET: &str = "secret_set";
@@ -626,6 +629,9 @@ pub const ALL: &[&str] = &[
     PIPELINE_RECORD,
     PIPELINE_CHECK,
     PIPELINE_STATE,
+    SUBTASK_LIST,
+    SUBTASK_ACT,
+    SUBTASKS,
     NOTIFY,
     SPOKEN,
     SECRET_SET,

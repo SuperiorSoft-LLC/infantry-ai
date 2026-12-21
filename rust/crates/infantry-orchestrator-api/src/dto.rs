@@ -431,6 +431,18 @@ pub struct TicketSave {
     /// SESSION-PROJECT-3: the project open in the page that creates the ticket (the rule's third source).
     #[serde(default)]
     pub open_project_id: Option<String>,
+    /// SUBTASKS-1: the ticket's steps, created with it (a create only; later changes go through the subtask frames and tools).
+    #[serde(default)]
+    pub subtasks: Option<Vec<SubtaskInput>>,
+}
+
+/// SUBTASKS-1: a subtask to create with its ticket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SubtaskInput {
+    pub title: String,
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 /// `ticket_move`: column (None = stay), place (None = bottom of a new column / stay), won't-fix.
@@ -444,6 +456,9 @@ pub struct TicketMove {
     pub position: Option<i32>,
     #[serde(default)]
     pub wont_fix: Option<bool>,
+    /// SUBTASKS-1: the PM or owner moves a ticket with open subtasks to done anyway (logged on the ticket).
+    #[serde(default)]
+    pub force: Option<bool>,
 }
 
 /// `ticket_list`'s filters. A blank field is no filter.

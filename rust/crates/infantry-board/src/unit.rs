@@ -41,6 +41,8 @@ pub const FRAMES: &[&str] = &[
     "pipeline_show",
     "pipeline_record",
     "pipeline_check",
+    "subtask_list",
+    "subtask_act",
 ];
 
 /// Every frame of a unit with the work half ([`FRAMES`] plus the work frames).
@@ -63,6 +65,8 @@ pub const ALL_FRAMES: &[&str] = &[
     "pipeline_show",
     "pipeline_record",
     "pipeline_check",
+    "subtask_list",
+    "subtask_act",
     "ticket_start",
     "ticket_start_next",
     "ticket_assign",
@@ -249,6 +253,29 @@ impl FrameUnit for BoardUnit {
                 let q: crate::ticket_files::TicketFilesQuery = serde_json::from_str(&env.data).map_err(|e| r(OrchError::Refused(format!("ticket_files payload: {e}"))))?;
                 let text = self.board.ticket_files_query(&q).map_err(r)?;
                 Ok(answer(false, crate::ticket_files::report_envelope(&text)))
+            }
+            // SUBTASKS-1: `subtask_list` (data = a ticket id) and `subtask_act` (a SubtaskAct) answer `subtasks`
+            // `{ticketId, subtasks, completed}`. A frame with no session is the owner; a session is a worker.
+            "subtask_list" | "subtask_act" => {
+                let req = if frame == "subtask_list" {
+                    crate::subtasks::SubtaskAct { ticket_id: env.data.trim().to_string(), action: "list".into(), ..Default::default() }
+                } else {
+                    decode_strict::<crate::subtasks::SubtaskAct>(&env.data, "subtask_act payload").map_err(|m| r(OrchError::Refused(m)))?
+                };
+                let session = env.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                let actor = crate::subtasks::SubtaskActor { label: session.clone().unwrap_or_else(|| "owner".into()), privileged: session.is_none(), session_id: session };
+                let (all, completed) = match &self.work {
+                    Some(w) => w.subtask_act(&actor, &req),
+                    None => self.board.subtask_act(&actor, &req).map(|a| (a, false)),
+                }
+                .map_err(r)?;
+                let t = self.board.find(&req.ticket_id).map_err(r)?;
+                let body = serde_json::json!({ "ticketId": t.id, "subtasks": all, "completed": completed });
+                let e = Envelope::new("subtasks", body.to_string());
+                if frame == "subtask_act" {
+                    publish(e.clone());
+                }
+                Ok(answer(false, e))
             }
             // PIPE-1: every pipeline frame answers `pipeline_state`; a change is pushed to every client.
             "pipeline_config" | "pipeline_show" | "pipeline_record" | "pipeline_check" => {
