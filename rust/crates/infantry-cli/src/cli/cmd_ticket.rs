@@ -883,7 +883,18 @@ fn close_ticket(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     let project = board_project(p, ctx.getenv);
     let Some(ticket) = resolve_ticket(ctx, &id, &project)? else { return Ok(1) };
     let tid = s(&ticket, "id").unwrap_or_default();
-    let req = json!({"ticketId": tid, "summary": p.val("summary"), "keepWorktree": p.flag("keep-worktree"), "closedBy": session_of(ctx), "force": p.flag("force")});
+    // SUBTASKS-1: `--force` (close with subtasks not done) goes through the tool, which knows the caller's role (PM or owner only).
+    if p.flag("force") {
+        let mut a = Map::new();
+        a.insert("ticketId".into(), Value::String(tid.clone()));
+        a.insert("keepWorktree".into(), Value::Bool(p.flag("keep-worktree")));
+        a.insert("force".into(), Value::Bool(true));
+        if let Some(sum) = p.val("summary") {
+            a.insert("summary".into(), Value::String(sum.to_string()));
+        }
+        return run_comment_tool(ctx, "infantry_ticket_close", a);
+    }
+    let req = json!({"ticketId": tid, "summary": p.val("summary"), "keepWorktree": p.flag("keep-worktree"), "closedBy": session_of(ctx), "force": false});
     let env = Envelope::new("ticket_close", req.to_string()).with_session(session_of(ctx));
     let answer = ctx.stream().request(&env, "ticket_closed", "ticket_close", false)?;
     let c: Value = serde_json::from_str(&answer.data).map_err(|e| format!("ticket_closed answer is not JSON: {e}"))?;
