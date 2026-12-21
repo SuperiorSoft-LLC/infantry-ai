@@ -234,19 +234,20 @@ export function useAgentList(): Agent[] {
 
 /** Sessions that belong to no project, newest first: the sidebar's "No project" group (empty with no project open). */
 export function useUnassignedAgentList(): Agent[] {
-  const { sessions, agents, tickets, projects } = useDaemon(
-    useShallow((s) => ({ sessions: s.sessions, agents: s.agents, tickets: s.tickets, projects: s.projects })),
+  const syncing = useSyncing();
+  const { sessions, agents } = useDaemon(
+    useShallow((s) => ({ sessions: s.sessions, agents: s.agents })),
   );
+  const tickets = useTicketSource();
+  const projects = useProjects((s) => s.projects);
   const projectId = useProjects((s) => s.currentId);
-  return useMemo(
-    () =>
-      projectId
-        ? withoutProject(withoutAssistant(Object.values(sessions)))
-            .sort((a, b) => b.record.spawnedAt - a.record.spawnedAt)
-            .map((v) => cachedAgent(v, agents, tickets, projects))
-        : [],
-    [sessions, agents, tickets, projects, projectId],
-  );
+  return useMemo(() => {
+    if (syncing || !projectId) return [];
+    const latest = agentLatest(Object.values(sessions), agents);
+    return withoutProject(withoutAssistant(Object.values(sessions)))
+      .sort((a, b) => b.record.spawnedAt - a.record.spawnedAt)
+      .map((v) => cachedAgent(v, agents, tickets, projects, latest));
+  }, [sessions, agents, tickets, projects, projectId, syncing]);
 }
 
 /** One session as an Agent (null when it is gone). */
