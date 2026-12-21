@@ -64,6 +64,27 @@ describe("subtasks store", () => {
   });
 });
 
+describe("subtasks store: agent changes (SUBTASKS-4)", () => {
+  it("takes a frame pushed for an agent's tick with no request, and a ticket push after done re-asks once, not in a loop", () => {
+    const l = link();
+    const s = createSubtasksStore(l);
+    s.getState().ensure("t1");
+    l.push(frame([st(1, "open"), st(2, "open"), st(3, "open")]));
+    expect(l.sent).toHaveLength(1);
+    // the agent ticks #1 through its tools: the daemon pushes the frame, the page asks for nothing
+    l.push(frame([st(1, "done", { proof: "ran it" }), st(2, "open"), st(3, "open")]));
+    expect(progressOf(s.getState().byTicket.t1).finished).toBe(1);
+    expect(l.sent).toHaveLength(1);
+    // closing tick: the subtasks frame (completed) and the ticket frame (done) arrive
+    l.push({ type: "subtasks", data: JSON.stringify({ ticketId: "t1", subtasks: [st(1, "done"), st(2, "done"), st(3, "waived")], completed: true }) });
+    l.push({ type: "ticket", data: JSON.stringify({ id: "t1", status: "done" }) });
+    expect(progressOf(s.getState().byTicket.t1)).toMatchObject({ total: 3, finished: 3 });
+    expect(l.sent).toHaveLength(2); // one refresh for the ticket push
+    l.push(frame([st(1, "done"), st(2, "done"), st(3, "waived")], l.sent[1].requestId));
+    expect(l.sent).toHaveLength(2); // its answer asks for nothing more: no loop
+  });
+});
+
 describe("subtask helpers", () => {
   const list = [st(1, "done"), st(2, "waived"), st(3, "blocked", { reason: "r" }), st(4, "open"), st(5, "open")];
   it("counts done and waived as finished; blocked apart", () => {
