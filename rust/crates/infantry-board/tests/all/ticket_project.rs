@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 //! SESSION-PROJECT-3: a new ticket's project: explicit > starter session's > open page's > sole project > none.
-mod common;
 
-use common::*;
+use crate::common::*;
 use infantry_board::env::StaticEnv;
 
 fn env(sole: Option<&str>) -> StaticEnv {

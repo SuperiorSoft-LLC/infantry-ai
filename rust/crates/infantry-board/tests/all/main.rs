@@ -10,4 +10,5 @@ mod kotlin_xcheck;
 mod schema_vs_kotlin;
 mod pipeline;
 mod ticket_files;
+mod ticket_project;
 mod work;
