@@ -21,8 +21,6 @@ pub const DEFAULT_MODE: ApprovalMode = ApprovalMode::Ask;
 /// PATH-SCOPE-2 settings: the switch (default ON), the allowed folders (a list), and the card's three answers.
 pub const GUARD_KEY: &str = "paths.guard.enabled";
 pub const ALLOWED_KEY: &str = "paths.allowed";
-/// The session-scoped list of folders the owner allowed with "Allow this folder for this ticket" (survives a restart).
-pub const GRANTED_KEY: &str = "paths.granted";
 /// The env the launcher sets to the OS files root (the daemon itself does not know where the OS keeps its files).
 pub const OS_ROOT_ENV: &str = "INFANTRY_OS_FILES_ROOT";
 /// The worktree root setting PATH-SCOPE-4 will add; an app value here is allowed as soon as it exists.
@@ -33,7 +31,6 @@ pub const WORKTREE_ROOT_KEY: &str = "paths.worktreeRoot";
 pub const LEGACY_PROJECTS_KEY: &str = "paths.legacyProjectFolders";
 pub const GUARD_LOG: &str = "path-guard.log";
 pub const CHOICE_ONCE: &str = "Allow once";
-pub const CHOICE_FOLDER: &str = "Allow this folder for this ticket";
 pub const CHOICE_DENY: &str = "Deny";
 
 /// A folder list setting: a JSON array of strings, or one folder per line.
@@ -160,12 +157,11 @@ impl Prompter for SessionPrompter {
         let config = std::env::var("CLAUDE_CONFIG_DIR").ok().map(std::path::PathBuf::from).or_else(|| {
             std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok().map(|h| std::path::Path::new(&h).join(".claude"))
         });
-        // The defaults, the OS root and every project's folder (read live), the owner's own list, the folders granted
+        // The defaults, the OS root and every project's folder (read live), the owner's own list: each adds, none replaces.
         // to this session: each adds, none replaces.
         let mut allowed = default_allowed(cwd, &std::env::temp_dir(), config);
         allowed.extend((self.roots)());
         allowed.extend(folder_list(&self.settings.resolve(ALLOWED_KEY, &d)["value"]));
-        allowed.extend(folder_list(&self.settings.resolve(GRANTED_KEY, &d)["value"]));
         Some(infantry_harness::PathScopeSpec { enabled, allowed })
     }
 
@@ -173,7 +169,6 @@ impl Prompter for SessionPrompter {
         use infantry_harness::PathChoice;
         let (p, s, t, ps) = (self.prompts.clone(), session.to_string(), tool.to_string(), paths.to_vec());
         let dir = self.state_dir.clone();
-        let settings = SettingsUnit { db: self.settings.db.clone() };
         let (agent, ticket) = (self.who)(session);
         let off = self.settings.resolve(GUARD_KEY, &json!({"session": session}));
         let guard_off = matches!(off.get("value"), Some(Value::Bool(false))) || off.get("value").and_then(Value::as_str) == Some("false");
@@ -183,7 +178,6 @@ impl Prompter for SessionPrompter {
                 question: format!("{t} wants to write outside the allowed folders: {}", ps.join(", ")),
                 options: vec![
                     opt(CHOICE_ONCE, "Let this one write through."),
-                    opt(CHOICE_FOLDER, "Let writes to this folder through until the ticket ends."),
                     opt(CHOICE_DENY, "Refuse; the agent is told so in plain words."),
                 ],
                 multi_select: false,
@@ -195,18 +189,9 @@ impl Prompter for SessionPrompter {
             let a = p.ask_question(&s, &spec).await;
             let (choice, word) = match (a.answered, a.answers.first().map(String::as_str)) {
                 (true, Some(CHOICE_ONCE)) => (PathChoice::AllowOnce, "allow-once"),
-                (true, Some(CHOICE_FOLDER)) => (PathChoice::AllowFolder, "allow-folder"),
                 (true, _) => (PathChoice::Deny, "deny"),
                 (false, _) => (PathChoice::Deny, "deny-unanswered"),
             };
-            if choice == PathChoice::AllowFolder {
-                let mut all = folder_list(&settings.resolve(GRANTED_KEY, &json!({"session": s}))["value"]);
-                all.extend(ps.iter().filter_map(|p| folder_of(p)).filter(|f| !all.contains(f)).collect::<Vec<_>>());
-                all.dedup();
-                if let Err(e) = settings.set_scoped(GRANTED_KEY, json!(all), "session", &s) {
-                    log_guard(&dir, &format!("session={s} could not store the granted folder: {e}"));
-                }
-            }
             log_guard(&dir, &format!("session={s} tool={t} paths={} decision={word}", ps.join(";")));
             done(choice);
         });
@@ -224,7 +209,6 @@ impl Prompter for SessionPrompter {
         // The daemon's own state folder (the Assistant's folder, session files) is the daemon's, not an agent's choice.
         allowed.push(self.state_dir.to_string_lossy().into_owned());
         allowed.extend(folder_list(&self.settings.resolve(ALLOWED_KEY, &d)["value"]));
-        allowed.extend(folder_list(&self.settings.resolve(GRANTED_KEY, &d)["value"]));
         match PathScope::new(true, &allowed).check(&cwd.to_string_lossy(), "/") {
             Verdict::Allow => Ok(()),
             Verdict::Outside(p) => {
@@ -368,13 +352,13 @@ mod tests {
                 if let Some(d) = seen.lock().unwrap().pop() {
                     let v: Value = serde_json::from_str(&d).unwrap();
                     assert!(v["question"].as_str().unwrap().contains("D:\\x\\a.txt"), "the card names the path");
-                    assert_eq!(v["options"].as_array().unwrap().len(), 3);
+                    assert_eq!(v["options"].as_array().unwrap().len(), 2, "Allow once / Deny only");
                     break v["promptId"].as_str().unwrap().to_string();
                 }
                 std::thread::sleep(std::time::Duration::from_millis(5));
             };
             let r = infantry_protocol::prompts::PromptResponse { prompt_id: id, decision: None, answers: vec![a.to_string()], other_text: None };
-            p.prompts.respond(&r, "test-client").unwrap();
+            p.prompts.respond(&r, "owner").unwrap();
         }
         rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap()
     }
@@ -384,10 +368,9 @@ mod tests {
         use infantry_harness::PathChoice as C;
         let (p, dir, seen, _rt) = rig("ans", 60_000);
         assert_eq!(ask(&p, &seen, Some(CHOICE_ONCE)), C::AllowOnce);
-        assert_eq!(ask(&p, &seen, Some(CHOICE_FOLDER)), C::AllowFolder);
         assert_eq!(ask(&p, &seen, Some(CHOICE_DENY)), C::Deny);
         let log = std::fs::read_to_string(dir.join(GUARD_LOG)).unwrap();
-        for w in ["decision=allow-once", "decision=allow-folder", "decision=deny"] {
+        for w in ["decision=allow-once", "decision=deny"] {
             assert!(log.contains(w), "{w} in {log}");
         }
         assert!(log.contains("tool=Write") && log.contains("a.txt"));
@@ -480,23 +463,98 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// PATH-SCOPE-6: there is no "allow this folder" answer: the card offers Allow once and Deny, and an answer that is
+    /// neither (an old client sending the retired label) is a Deny.
     #[test]
-    fn allow_this_folder_survives_a_daemon_restart() {
-        let (p, dir, seen, _rt) = rig("restart", 60_000);
-        assert_eq!(ask(&p, &seen, Some(CHOICE_FOLDER)), infantry_harness::PathChoice::AllowFolder);
-        let cwd = std::path::Path::new("C:/Work Files/p");
-        assert!(p.path_scope("s1", cwd).unwrap().allowed.iter().any(|a| a == "D:\\x"), "this session sees it at once");
-        // A restart: a new prompter over the same database.
-        let again = SessionPrompter {
-            state_dir: dir.clone(),
-            prompts: p.prompts.clone(),
-            settings: SettingsUnit { db: p.settings.db.clone() },
-            handle: p.handle.clone(),
-            roots: Arc::new(Vec::new),
-            who: Arc::new(|_| (None, None)),
+    fn the_card_offers_allow_once_and_deny_only_and_a_retired_answer_denies() {
+        let (p, dir, seen, _rt) = rig("two", 60_000);
+        let (tx, rx) = std::sync::mpsc::channel();
+        p.path_approval("s1", "Write", &["D:\\x\\a.txt".to_string()], Box::new(move |c| tx.send(c).unwrap()));
+        let id = loop {
+            if let Some(d) = seen.lock().unwrap().pop() { break serde_json::from_str::<Value>(&d).unwrap()["promptId"].as_str().unwrap().to_string(); }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         };
-        assert!(again.path_scope("s1", cwd).unwrap().allowed.iter().any(|a| a == "D:\\x"), "still allowed after the restart");
-        assert!(!again.path_scope("other-session", cwd).unwrap().allowed.iter().any(|a| a == "D:\\x"), "only for that session");
+        let old = infantry_protocol::prompts::PromptResponse { prompt_id: id.clone(), decision: None, answers: vec!["Allow this folder for this ticket".into()], other_text: None };
+        assert!(p.prompts.respond(&old, "owner").is_err(), "the retired label is no option");
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "and nothing is allowed by it");
+        let deny = infantry_protocol::prompts::PromptResponse { prompt_id: id, decision: None, answers: vec![CHOICE_DENY.into()], other_text: None };
+        p.prompts.respond(&deny, "owner").unwrap();
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), infantry_harness::PathChoice::Deny);
+        let cwd = std::path::Path::new("C:/Work Files/p");
+        assert!(!p.path_scope("s1", cwd).unwrap().allowed.iter().any(|a| a == "D:\\x"), "nothing is remembered");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// PATH-SCOPE-6: every non-owner identity is refused on a guard card, the card stays open and the write stays held;
+    /// a stored `paths.granted` value no longer widens anything.
+    #[test]
+    fn every_non_owner_identity_is_refused_and_the_write_stays_held() {
+        let (p, dir, seen, _rt) = rig("routes", 60_000);
+        p.settings.set_for_test("paths.granted", json!(["D:\\x"]));
+        assert!(!p.path_scope("s1", std::path::Path::new("C:/Work Files/p")).unwrap().allowed.iter().any(|a| a == "D:\\x"), "paths.granted is retired");
+        let (tx, rx) = std::sync::mpsc::channel();
+        p.path_approval("s1", "Write", &["D:\\x\\a.txt".to_string()], Box::new(move |c| tx.send(c).unwrap()));
+        let id = loop {
+            if let Some(d) = seen.lock().unwrap().pop() { break serde_json::from_str::<Value>(&d).unwrap()["promptId"].as_str().unwrap().to_string(); }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let r = infantry_protocol::prompts::PromptResponse { prompt_id: id.clone(), decision: None, answers: vec![CHOICE_ONCE.into()], other_text: None };
+        // The identities each route stamps: a raw ws frame / the CLI (a non-owner connection), the MCP tool (pm), a script
+        // run, a hook, a plugin, session_act.
+        for who in ["client:9", "pm:abcd1234", "script:test-daemon", "hook:on_mail", "plugin:Infantry_Notes", "tool:infantry_session_act"] {
+            assert!(p.prompts.respond(&r, who).unwrap_err().contains("only the owner"), "{who}");
+        }
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "the write is still held");
+        p.prompts.respond(&r, "owner").unwrap();
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), infantry_harness::PathChoice::AllowOnce);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// PATH-SCOPE-6, the raw websocket frame and the CLI (`infantry prompt answer` sends the same `prompt_response`): an
+    /// agent's connection (not the owner's) is refused through the real frame unit; the owner's connection resolves it.
+    #[test]
+    fn a_prompt_response_frame_from_an_agent_connection_is_refused_and_the_owner_one_resolves() {
+        let (p, dir, seen, _rt) = rig("ws", 60_000);
+        let unit = infantry_mail::notify::units::PromptsUnit::new(p.prompts.clone(), None);
+        let (tx, rx) = std::sync::mpsc::channel();
+        p.path_approval("s1", "Write", &["D:\\x\\a.txt".to_string()], Box::new(move |c| tx.send(c).unwrap()));
+        let id = loop {
+            if let Some(d) = seen.lock().unwrap().pop() { break serde_json::from_str::<Value>(&d).unwrap()["promptId"].as_str().unwrap().to_string(); }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let frame = Envelope::new("prompt_response", json!({"promptId": id, "answers": [CHOICE_ONCE]}).to_string());
+        let agent = FrameCtx { conn_id: 4, owner: false, bus: EventBus::new(8) };
+        let refused = unit.handle(&frame, &agent).err().expect("an agent connection must be refused");
+        assert!(format!("{refused:?}").contains("only the owner"), "{refused:?}");
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "still held");
+        let owner = FrameCtx { conn_id: 1, owner: true, bus: EventBus::new(8) };
+        unit.handle(&frame, &owner).ok().expect("the owner's connection answers");
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), infantry_harness::PathChoice::AllowOnce);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// PATH-SCOPE-6: a refused, closed, timed-out or ended card is a Deny (nothing is ever an allow by default).
+    #[test]
+    fn closed_ended_and_unreachable_cards_deny() {
+        // Timeout (no answer).
+        let (p, dir, seen, _rt) = rig("t6", 150);
+        assert_eq!(ask(&p, &seen, None), infantry_harness::PathChoice::Deny, "timeout");
+        let _ = std::fs::remove_dir_all(dir);
+        // The session ends while the card is open (closed / locked / no owner device: nobody answers, the session goes).
+        let (p, dir, seen, _rt) = rig("t7", 60_000);
+        let (tx, rx) = std::sync::mpsc::channel();
+        p.path_approval("s1", "Write", &["D:\\x\\a.txt".to_string()], Box::new(move |c| tx.send(c).unwrap()));
+        while seen.lock().unwrap().is_empty() { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        p.end("s1");
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), infantry_harness::PathChoice::Deny, "session ended");
+        seen.lock().unwrap().clear();
+        // The daemon closes every card (shutdown / the owner's window closed for good).
+        let (tx, rx) = std::sync::mpsc::channel();
+        p.path_approval("s2", "Write", &["D:\\x\\b.txt".to_string()], Box::new(move |c| tx.send(c).unwrap()));
+        while seen.lock().unwrap().is_empty() { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        p.prompts.close_all("shutdown");
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), infantry_harness::PathChoice::Deny, "closed");
+        // A refused answer (wrong identity) leaves the card open and the write held, never allowed.
         let _ = std::fs::remove_dir_all(dir);
     }
 

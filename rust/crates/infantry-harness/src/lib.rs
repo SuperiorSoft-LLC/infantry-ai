@@ -197,8 +197,6 @@ pub struct PathScopeSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathChoice {
     AllowOnce,
-    /// Allow the folder of the path for the rest of this ticket / session.
-    AllowFolder,
     Deny,
 }
 

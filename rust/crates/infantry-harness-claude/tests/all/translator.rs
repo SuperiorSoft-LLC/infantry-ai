@@ -1100,14 +1100,12 @@ fn a_write_outside_is_held_for_the_owner_and_each_answer_replies() {
 }
 
 #[test]
-fn allow_this_folder_covers_the_next_write_there_only() {
+fn allow_once_covers_only_that_write() {
     let mut t = guarded();
     t.feed(TranslatorInput::Hook { id: 1, body: write_call("D:\\x\\a.txt") });
-    t.answer_path("hook-1", infantry_harness::PathChoice::AllowFolder);
+    t.answer_path("hook-1", infantry_harness::PathChoice::AllowOnce);
     t.take_outbound();
-    assert!(t.feed(TranslatorInput::Hook { id: 2, body: write_call("D:/x/b.txt") }).is_empty());
-    assert_eq!(reply_of(&mut t), serde_json::json!({}));
-    assert_eq!(t.feed(TranslatorInput::Hook { id: 3, body: write_call("D:/y/b.txt") }).len(), 1);
+    assert_eq!(t.feed(TranslatorInput::Hook { id: 2, body: write_call("D:/x/b.txt") }).len(), 1, "the next write in the same folder is held again");
 }
 
 #[test]

@@ -124,7 +124,7 @@ fn a_session_writes_inside_then_outside_and_the_owner_answers() {
     println!("OUTSIDE (allow once) -> {text}\n  card: {}", cards[0]["question"]);
     assert_eq!(cards.len(), 1);
     assert!(cards[0]["question"].as_str().unwrap().contains("one.txt"));
-    assert_eq!(cards[0]["options"].as_array().unwrap().len(), 3);
+    assert_eq!(cards[0]["options"].as_array().unwrap().len(), 2, "Allow once / Deny only");
     assert!(text.contains("=> allow"), "{text}");
 
     // 3. outside, deny: the agent reads the plain refusal.
@@ -132,12 +132,11 @@ fn a_session_writes_inside_then_outside_and_the_owner_answers() {
     println!("OUTSIDE (deny) -> {text}");
     assert!(text.contains("=> deny") && text.contains("did not allow writing outside the allowed folders") && text.contains("two.txt"), "{text}");
 
-    // 4. outside, allow this folder: the second write to the same folder in the SAME turn asks nothing more.
+    // 4. PATH-SCOPE-6: no "allow this folder": a second write to the same folder asks again.
     let sib = outside.join("sub").join("four.txt").to_string_lossy().into_owned();
-    let (text, cards) = run(&mut c, &[&sib, &out2], &["Allow this folder for this ticket"]);
-    println!("OUTSIDE (allow folder) -> {text}\n  cards: {}", cards.len());
-    assert_eq!(cards.len(), 1, "the second file in that folder is covered");
-    assert!(!text.contains("=> deny"), "{text}");
+    let (text, cards) = run(&mut c, &[&sib, &out2], &["Allow once", "Allow once"]);
+    println!("OUTSIDE (same folder twice) -> {text}\n  cards: {}", cards.len());
+    assert_eq!(cards.len(), 2, "every write in that folder asks; nothing is remembered");
 
     // 5. outside and nobody answers: not run here (timeout = Deny is the unit test); a different folder still asks.
     let (text, cards) = run(&mut c, &[&out3], &["Deny"]);
@@ -146,7 +145,7 @@ fn a_session_writes_inside_then_outside_and_the_owner_answers() {
 
     let log = std::fs::read_to_string(tmp.join("state").join("path-guard.log")).unwrap();
     println!("path-guard.log:\n{log}");
-    for w in ["decision=allow-once", "decision=deny", "decision=allow-folder"] {
+    for w in ["decision=allow-once", "decision=deny"] {
         assert!(log.contains(w), "{w}");
     }
     let _ = std::fs::remove_dir_all(&tmp);

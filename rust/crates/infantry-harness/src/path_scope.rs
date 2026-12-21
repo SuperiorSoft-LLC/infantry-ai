@@ -16,7 +16,7 @@ const PATH_KEYS: &[&str] = &["file_path", "notebook_path", "path", "filePath"];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Allow,
-    /// Held: the owner is asked (allow once / allow this folder for this ticket / deny).
+    /// Held: the owner is asked (allow once / deny).
     Outside(String),
 }
 

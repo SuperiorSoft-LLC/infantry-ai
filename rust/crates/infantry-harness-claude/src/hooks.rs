@@ -275,7 +275,6 @@ pub struct Answers {
     /// PATH-SCOPE-2: the guard (None = off), the folders the owner allowed for this session, the held writes.
     scope: Option<PathScope>,
     cwd: String,
-    granted: Vec<String>,
     held: std::collections::HashMap<String, (u64, Vec<String>)>,
 }
 
@@ -288,7 +287,6 @@ impl Answers {
             policy: None,
             scope: None,
             cwd: String::new(),
-            granted: Vec::new(),
             held: Default::default(),
         }
     }
@@ -306,12 +304,7 @@ impl Answers {
 
     fn outside(&self, tool: &str, input: &Value) -> Vec<String> {
         let Some(scope) = &self.scope else { return Vec::new() };
-        let granted = PathScope::new(true, &self.granted);
-        scope
-            .check_tool(tool, input, &self.cwd)
-            .into_iter()
-            .filter(|p| granted.check(p, &self.cwd) != infantry_harness::path_scope::Verdict::Allow)
-            .collect()
+        scope.check_tool(tool, input, &self.cwd)
     }
 
     /// The host's answer to held write [key]; false = no such call.
@@ -319,17 +312,7 @@ impl Answers {
         let Some((id, paths)) = self.held.remove(key) else { return false };
         match choice {
             PathChoice::Deny => outbound.push(Outbound::HookReply { id, body: question_deny(&path_denied_message(&paths)) }),
-            c => {
-                if c == PathChoice::AllowFolder {
-                    for p in &paths {
-                        let n = p.replace('\\', "/");
-                        if let Some(i) = n.rfind('/') {
-                            self.granted.push(p[..i].to_string());
-                        }
-                    }
-                }
-                outbound.push(Outbound::HookReply { id, body: path_allow() });
-            }
+            PathChoice::AllowOnce => outbound.push(Outbound::HookReply { id, body: path_allow() }),
         }
         true
     }
