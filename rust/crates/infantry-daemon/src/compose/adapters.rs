@@ -192,6 +192,9 @@ impl BoardEnv for DaemonBoardEnv {
     fn default_ticket_project(&self) -> Option<String> {
         sole_project(&self.projects)
     }
+    fn session_project(&self, session_id: &str) -> Option<String> {
+        self.daemon.record(session_id).and_then(|r| r.project_id).filter(|p| !p.trim().is_empty())
+    }
     fn now_ms(&self) -> i64 {
         super::now_ms()
     }

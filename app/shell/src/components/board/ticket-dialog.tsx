@@ -68,7 +68,7 @@ export function TicketDialog({ ticketId, creating, onClose, onOpenTicket }: { ti
     save(
       ticket
         ? { id: ticket.id, title: v.title, description: v.description, ticketType: type, epicId, ...executorDraft(ticket, executor) }
-        : { title: v.title, description: v.description || undefined, ticketType: type, epicId, ...executorDraft(undefined, executor) },
+        : { title: v.title, description: v.description || undefined, ticketType: type, epicId, openProjectId: project ?? undefined, ...executorDraft(undefined, executor) },
     );
     onClose();
   });

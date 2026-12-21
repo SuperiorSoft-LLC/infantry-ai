@@ -425,6 +425,12 @@ pub struct TicketSave {
     pub mcp: Option<TicketMcp>,
     #[serde(default)]
     pub status: Option<String>,
+    /// SESSION-PROJECT-3: the session that creates the ticket (MCP, CLI, scripts); its project is the rule's second source.
+    #[serde(default)]
+    pub starter_session_id: Option<String>,
+    /// SESSION-PROJECT-3: the project open in the page that creates the ticket (the rule's third source).
+    #[serde(default)]
+    pub open_project_id: Option<String>,
 }
 
 /// `ticket_move`: column (None = stay), place (None = bottom of a new column / stay), won't-fix.

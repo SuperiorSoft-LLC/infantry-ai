@@ -149,6 +149,10 @@ pub trait BoardEnv: Send + Sync {
     fn default_ticket_project(&self) -> Option<String> {
         None
     }
+    /// SESSION-PROJECT-3: the project of a session (None = unknown session or no project).
+    fn session_project(&self, _session_id: &str) -> Option<String> {
+        None
+    }
     fn weight_executor(&self, _weight: Option<i32>) -> Option<WeightExecutor> {
         None
     }
@@ -397,6 +401,8 @@ pub struct StaticEnv {
     pub done_report: Option<String>,
     /// The project a ticket created without one gets.
     pub default_project: Option<String>,
+    /// (session id, project id) of known sessions.
+    pub session_projects: Vec<(String, String)>,
 }
 
 impl StaticEnv {
@@ -440,6 +446,9 @@ impl BoardEnv for StaticEnv {
     }
     fn default_ticket_project(&self) -> Option<String> {
         self.default_project.clone()
+    }
+    fn session_project(&self, session_id: &str) -> Option<String> {
+        self.session_projects.iter().find(|(s, _)| s == session_id).map(|(_, p)| p.clone())
     }
     fn weight_executor(&self, weight: Option<i32>) -> Option<WeightExecutor> {
         let w = weight?;

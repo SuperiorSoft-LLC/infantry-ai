@@ -215,7 +215,9 @@ pub fn call(ctx: &Ctx, name: &str, a: &Map<String, Value>, who: &Caller) -> Opti
         "infantry_ticket_create" => (|| {
             let mut req = TicketSave::default();
             save_fields(a, &mut req)?;
-            req.project_id = s(a, "projectId").or_else(|| who.project_id.clone());
+            req.project_id = s(a, "projectId");
+            req.starter_session_id = who.session_id.clone();
+            req.open_project_id = who.project_id.clone();
             req.status = s(a, "status");
             if let Some(e) = s(a, "epic").or_else(|| s(a, "epicId")) {
                 req.epic_id = epic_id(ctx.work, req.project_id.as_deref(), &e)?;

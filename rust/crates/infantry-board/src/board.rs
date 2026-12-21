@@ -370,6 +370,9 @@ impl Board {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| ex.and_then(|e| e.project_id.clone()))
+            // SESSION-PROJECT-3: explicit > starter session's > open page's > sole project (the same for every caller).
+            .or_else(|| req.starter_session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).and_then(|s| env.session_project(s)))
+            .or_else(|| req.open_project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
             .or_else(|| env.default_ticket_project().filter(|s| !s.trim().is_empty()));
         let epic_id = trimmed(&req.epic_id, ex.and_then(|e| e.epic_id.clone()));
         let use_worktree = req.use_worktree.or(ex.and_then(|e| e.use_worktree));

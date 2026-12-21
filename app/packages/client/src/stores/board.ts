@@ -50,6 +50,8 @@ export interface TicketDraft {
   description?: string;
   ticketType?: string;
   epicId?: string;
+  /** SESSION-PROJECT-3: the project open in the page that creates the ticket (the daemon ranks it after the starter's). */
+  openProjectId?: string;
   /** "" clears a pin; weight 0 clears it. */
   agentId?: string;
   provider?: string;
