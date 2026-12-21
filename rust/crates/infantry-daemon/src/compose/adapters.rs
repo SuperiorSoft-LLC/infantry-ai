@@ -554,6 +554,7 @@ impl SessionLauncher for DaemonLauncher {
             provider: r.provider.clone(),
             ticket_id: Some(r.ticket_id.clone()),
             project_id: r.project_id.clone(),
+            open_project: None,
             agent_id: r.agent_id.clone().filter(|a| !a.starts_with("role:")),
             context_limit: r.context_limit,
             runner: Some(r.runner.clone()),
@@ -1028,5 +1029,20 @@ mod starter_tests {
         assert_eq!(d.starter_of(&spawned).as_deref(), Some(lead.as_str()));
         assert_eq!(d.starter_of(&owner_worker), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// SESSION-PROJECT-1: the project rule's lookups over the board and the projects store.
+pub struct ProjectRuleLookup {
+    pub board: Arc<infantry_board::Board>,
+    pub projects: Arc<Projects>,
+}
+
+impl crate::project_rule::ProjectLookup for ProjectRuleLookup {
+    fn ticket_project(&self, ticket_id: &str) -> Option<String> {
+        self.board.find(ticket_id).ok()?.project_id.filter(|p| !p.trim().is_empty())
+    }
+    fn project_dirs(&self) -> Vec<(String, String)> {
+        self.projects.store.list().into_iter().filter(|p| !p.directory.trim().is_empty()).map(|p| (p.id, p.directory)).collect()
     }
 }

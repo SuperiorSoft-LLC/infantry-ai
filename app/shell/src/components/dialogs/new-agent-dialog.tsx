@@ -27,6 +27,7 @@ import { runnerStores } from "@/daemon/runner-stores";
 import { ExecutorPicker, RunnerPicker } from "./executor-picker";
 import { ContextLimitField } from "./context-limit-field";
 import { ModePicker } from "./mode-picker";
+import { projectsStore } from "@/components/git/use-projects";
 import { RoleAvatar } from "@/components/agents/agent-avatar";
 import { RoleGlyph } from "@/components/agents/role-icon";
 import { useRoles, useRolesLoaded } from "@/components/knowledge/use-knowledge";
@@ -237,5 +238,7 @@ export function addAgent(d: NewAgentDraft): void {
   const limit = parseContextLimit(d.contextLimit);
   if (limit != null) opts.contextLimit = limit;
   if (d.mode === "plan") opts.mode = "plan";
+  const open = projectsStore().getState().currentId;
+  if (open) opts.projectId = open;
   if (store.spawnWith(opts)) store.sendFrame({ type: "prompt", data: d.task.trim() });
 }

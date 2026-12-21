@@ -261,10 +261,15 @@ export function holdOf(r: Pick<SessionRecord, "state" | "waiting">): "needs-inpu
   return r.waiting ? "waiting" : null;
 }
 
-/** Sessions of the selected project. A session with no projectId is global (e.g. the Assistant) and always shows; no selected project shows all. */
+/** Sessions of the selected project only (SESSION-PROJECT-1: a session belongs to the project it was started in); no selected project shows all. */
 export function inProject<T extends { record: Pick<SessionRecord, "projectId"> }>(items: T[], projectId: string | null | undefined): T[] {
   if (!projectId) return items;
-  return items.filter((v) => !v.record.projectId || v.record.projectId === projectId);
+  return items.filter((v) => v.record.projectId === projectId);
+}
+
+/** Sessions that belong to no project: the sidebar's "No project" group. */
+export function withoutProject<T extends { record: Pick<SessionRecord, "projectId"> }>(items: T[]): T[] {
+  return items.filter((v) => !v.record.projectId);
 }
 
 /** The installation-wide Assistant (`record.global`): the one session the daemon makes for the Assistant box, or null until it has. */

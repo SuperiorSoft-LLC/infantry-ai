@@ -163,6 +163,9 @@ pub struct NewOpts {
     pub ticket_id: Option<String>,
     #[serde(skip)]
     pub project_id: Option<String>,
+    /// SESSION-PROJECT-1: the project open in the page that sends this `new` (the rule's fourth source).
+    #[serde(rename = "projectId")]
+    pub open_project: Option<String>,
     #[serde(skip)]
     pub agent_id: Option<String>,
     /// The most context (tokens) the session may hold; 0 = off. None = the setting's default applies.
@@ -446,6 +449,8 @@ pub struct Daemon {
     runners: std::sync::OnceLock<Arc<infantry_runner_source::RunnerRegistry>>,
     /// UPDATE-LIVE-1: no new turn starts (an update is being prepared); a turn into a session at rest waits in its queue.
     turns_paused: AtomicBool,
+    /// SESSION-PROJECT-1: a ticket's project and the projects' folders, for the project rule.
+    project_lookup: std::sync::OnceLock<Arc<dyn crate::project_rule::ProjectLookup>>,
 }
 
 /// RR-6b: one encoded frame with no session or sequence (the tunnel's hello).
@@ -581,6 +586,7 @@ impl Daemon {
             workspace_spec: std::sync::OnceLock::new(),
             runners: std::sync::OnceLock::new(),
             turns_paused: AtomicBool::new(false),
+            project_lookup: std::sync::OnceLock::new(),
         });
         d.refresh_held();
         Ok(d)
@@ -1204,7 +1210,14 @@ impl Daemon {
         rec.effort = some(&opts.effort);
         rec.role = some(&opts.role).or_else(|| some(&opts.name).map(|n| n.trim().to_lowercase()));
         rec.ticket_id = some(&opts.ticket_id);
-        rec.project_id = some(&opts.project_id);
+        let starter = some(&opts.spawner).and_then(|sp| self.record(&sp)).and_then(|r| r.project_id);
+        let lookup = self.project_lookup.get().map(|l| &**l);
+        let ticket = rec.ticket_id.as_deref().and_then(|t| lookup?.ticket_project(t));
+        rec.project_id = crate::project_rule::resolve(
+            &crate::project_rule::Candidates { explicit: opts.project_id.as_deref(), ticket: ticket.as_deref(), starter: starter.as_deref(), open_in_page: opts.open_project.as_deref() },
+            lookup,
+            Some(&cwd),
+        );
         rec.agent_id = some(&opts.agent_id);
         self.validate_executor(rec.model.as_deref(), rec.role.as_deref(), verb)?;
         // Order: the spawn's pin (a ticket's, or the New agent field) > the settings (session > role > project > app > default).
@@ -1553,6 +1566,47 @@ impl Daemon {
     /// PM-ROLE-1: sets what the first turn of a new conversation of a role starts with (set once, at composition).
     pub fn set_role_brief(&self, f: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>) {
         let _ = self.role_brief.set(f);
+    }
+
+    /// Attaches the project rule's lookups (once) and gives every session that has no project one, where unambiguous.
+    pub fn set_project_lookup(&self, l: Arc<dyn crate::project_rule::ProjectLookup>) {
+        let _ = self.project_lookup.set(l);
+        self.assign_missing_projects();
+    }
+
+    /// SESSION-PROJECT-1 migration: a session with no project gets the rule's answer (ticket, starter, folder);
+    /// one the rule cannot decide stays without. Returns how many were assigned. Idempotent.
+    pub fn assign_missing_projects(&self) -> usize {
+        let Some(lookup) = self.project_lookup.get().cloned() else { return 0 };
+        let dirs = lookup.project_dirs();
+        let mut n = 0;
+        // Starter chains settle in a few rounds: a starter assigned in one round hands its project on in the next.
+        for _ in 0..4 {
+            let mut round = 0;
+            for r in self.records().into_iter().filter(|r| r.project_id.as_deref().is_none_or(|p| p.trim().is_empty())) {
+                let starter = r.spawner_session_id.as_deref().and_then(|s| self.record(s)).and_then(|s| s.project_id);
+                let ticket = r.ticket_id.as_deref().and_then(|t| lookup.ticket_project(t));
+                let found = crate::project_rule::resolve(
+                    &crate::project_rule::Candidates { explicit: None, ticket: ticket.as_deref(), starter: starter.as_deref(), open_in_page: None },
+                    None,
+                    None,
+                )
+                .or_else(|| {
+                    let dir = r.worktree_path.clone().filter(|p| !p.trim().is_empty()).unwrap_or_else(|| r.working_dir.clone());
+                    crate::project_rule::project_of_dir(&dirs, &dir)
+                });
+                if let Some(p) = found {
+                    if self.set_project(&r.id, &p).is_ok() {
+                        round += 1;
+                    }
+                }
+            }
+            n += round;
+            if round == 0 {
+                break;
+            }
+        }
+        n
     }
 
     pub fn set_prompter(&self, p: Arc<dyn crate::harness::Prompter>) {

@@ -25,6 +25,7 @@ pub mod os_update;
 pub mod phone;
 pub mod own_files;
 pub mod pods;
+pub mod project_rule;
 pub mod held;
 pub mod loader_errors;
 pub mod run;

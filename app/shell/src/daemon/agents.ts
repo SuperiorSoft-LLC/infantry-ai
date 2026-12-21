@@ -5,7 +5,7 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ago } from "@infantry/ui";
-import { holdOf, inProject, isRunning, withoutAssistant, type AgentLastActivity, type AgentProfile, type ProjectSummary, type SessionView, type TicketSummary } from "@infantry/client";
+import { holdOf, inProject, withoutProject, isRunning, withoutAssistant, type AgentLastActivity, type AgentProfile, type ProjectSummary, type SessionView, type TicketSummary } from "@infantry/client";
 import type { Agent, AgentStatus } from "@/mock/types";
 import { useDaemon } from "./daemon";
 import { useProjects } from "@/components/git/use-projects";
@@ -230,6 +230,23 @@ export function useAgentList(): Agent[] {
       .sort((a, b) => b.record.spawnedAt - a.record.spawnedAt)
       .map((v) => cachedAgent(v, agents, tickets, projects, latest));
   }, [sessions, agents, tickets, projects, projectId, syncing]);
+}
+
+/** Sessions that belong to no project, newest first: the sidebar's "No project" group (empty with no project open). */
+export function useUnassignedAgentList(): Agent[] {
+  const { sessions, agents, tickets, projects } = useDaemon(
+    useShallow((s) => ({ sessions: s.sessions, agents: s.agents, tickets: s.tickets, projects: s.projects })),
+  );
+  const projectId = useProjects((s) => s.currentId);
+  return useMemo(
+    () =>
+      projectId
+        ? withoutProject(withoutAssistant(Object.values(sessions)))
+            .sort((a, b) => b.record.spawnedAt - a.record.spawnedAt)
+            .map((v) => cachedAgent(v, agents, tickets, projects))
+        : [],
+    [sessions, agents, tickets, projects, projectId],
+  );
 }
 
 /** One session as an Agent (null when it is gone). */

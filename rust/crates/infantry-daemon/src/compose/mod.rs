@@ -297,6 +297,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     // ---- the board + its work half -------------------------------------------------------------------------
     let env = Arc::new(adapters::DaemonBoardEnv::new(daemon.clone(), projects.clone(), state_dir, usage.clone(), db.clone()));
     let board = Arc::new(TicketBoard::new(db.clone(), env.clone()));
+    daemon.set_project_lookup(Arc::new(adapters::ProjectRuleLookup { board: board.clone(), projects: projects.clone() }));
     // RR-7: a remote runner's workspace is made by the runners plugin (set on the daemon at the composition root).
     let workspaces = Arc::new(adapters::DaemonWorkspaces { projects: projects.clone(), repo: repo.clone(), daemon: daemon.clone() });
     let launcher = Arc::new(adapters::DaemonLauncher { daemon: daemon.clone(), handle: handle.clone(), worktrees: projects.worktrees.clone(), projects: projects.clone(), repo: repo.clone() });
