@@ -181,3 +181,51 @@ fn a_session_will_not_start_outside_the_allowed_folders() {
     let _ = std::fs::remove_dir_all(&outside);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// PATH-SCOPE-6 pictures rig (`cargo test -- --ignored serve_for_pictures`, env PS6_DIR = a folder): serves a real daemon
+/// (own port, own state dir, no token, a fake claude that REALLY writes the file unless the guard denies it) and, for each
+/// `<PS6_DIR>/go-N.txt` holding a path, sends that write as a prompt and records the turn's text in `result-N.txt`.
+/// It never answers a card: a browser the test owner drives (Playwright) clicks Allow once / Deny in the real window.
+/// Ends when `<PS6_DIR>/stop` appears.
+#[test]
+#[ignore]
+fn serve_for_pictures() {
+    let dir = PathBuf::from(std::env::var("PS6_DIR").expect("PS6_DIR"));
+    let tmp = dir.join("daemon");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let js = FAKE_JS.replace("out.push(`${f}", "if (o.permissionDecision !== 'deny') { try { require('fs').mkdirSync(require('path').dirname(f), {recursive: true}); require('fs').writeFileSync(f, 'x'); } catch (e) {} }\n    out.push(`${f}");
+    std::fs::write(tmp.join("fake.js"), js).unwrap();
+    let cmd = tmp.join("fakeclaude.cmd");
+    std::fs::write(&cmd, "@echo off\r\nnode \"%~dp0fake.js\" %*\r\n").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (state, program) = (tmp.join("state"), cmd.to_string_lossy().into_owned());
+    std::fs::create_dir_all(&state).unwrap();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async move {
+            let mut h = infantry_harness_claude::ClaudeHarness::default().headless();
+            h.program = program;
+            let daemon = Daemon::new(Arc::new(Driven::new(Arc::new(h))), Config::new(state.clone(), state.clone())).unwrap();
+            infantry_daemon::compose::build(&daemon, &state).unwrap();
+            let policy = Arc::new(AccessPolicy::new("127.0.0.1", None).unwrap());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tx.send(listener.local_addr().unwrap().port()).unwrap();
+            server::serve(listener, App { daemon, policy }, std::future::pending()).await.unwrap();
+        });
+    });
+    let port = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    std::fs::write(dir.join("port.txt"), port.to_string()).unwrap();
+    let mut c = Client::connect(&format!("ws://127.0.0.1:{port}"), None).unwrap();
+    c.wait_for(T, |e| e.r#type == "ready").unwrap();
+    let mut n = 1;
+    while !dir.join("stop").exists() {
+        let go = dir.join(format!("go-{n}.txt"));
+        if let Ok(path) = std::fs::read_to_string(&go) {
+            c.send_frame("prompt", &format!("WRITE {}", path.trim()), None).unwrap();
+            let e = c.wait_for(Duration::from_secs(300), |e| e.data.contains("GUARD:")).expect("the turn's text");
+            std::fs::write(dir.join(format!("result-{n}.txt")), e.data).unwrap();
+            n += 1;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
