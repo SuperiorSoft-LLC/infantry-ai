@@ -1639,7 +1639,21 @@ impl Dispatcher {
                     self.hook(hooks::TICKET_DONE, &row.id, p, json!({ "sessionId": report.session_id, "commentId": c.id }));
                     self.report_done(&row, Some(&c.body));
                 }
-                (true, None) => self.failure(&row, report, "the worker ended cleanly without a done comment, so the ticket stays in_progress"),
+                (true, None) => {
+                    // FAIL-NOTICE-1: a worker that raised an issue and then ended clean is asking, not failing.
+                    let issue = self
+                        .board
+                        .comment_store()
+                        .and_then(|c| c.read(&row.id, "latestOpen", Some("issue"), None))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .rev()
+                        .find(|c| c.created_at >= since && c.author.session_id.as_deref() == Some(report.session_id.as_str()));
+                    match issue {
+                        Some(c) => self.needs_answer(&row, report, &c.body),
+                        None => self.failure(&row, report, "the worker ended cleanly without a done comment, so the ticket stays in_progress"),
+                    }
+                }
                 (false, _) => {
                     let what = format!("the worker's run ended {}{}", report.outcome, if detail.is_empty() { String::new() } else { format!(": {detail}") });
                     // PIPE-RESTART-1: a resume that dies inside its window did not work; a fresh session takes over.
@@ -1712,7 +1726,42 @@ impl Dispatcher {
         self.env.notify_notice(&starter, "ticket.done.auto", &row.id, "[AUTOMATIC] ticket done", &line);
     }
 
+    /// FAIL-NOTICE-1: a notice about session S is stale when the ticket left progress or a newer worker holds it.
+    fn superseded(&self, ticket_id: &str, session_id: &str) -> bool {
+        let Ok((rows, _, runs)) = self.board.rows() else { return false };
+        let Some(row) = rows.get(ticket_id) else { return true };
+        if row.status != status::IN_PROGRESS || row.session_id.as_deref().is_some_and(|s| s != session_id) {
+            return true;
+        }
+        let mine = runs.iter().filter(|r| r.ticket_id == ticket_id && r.session_id == session_id).map(|r| r.started_at).max().unwrap_or(0);
+        runs.iter().any(|r| r.ticket_id == ticket_id && r.session_id != session_id && r.started_at > mine)
+    }
+
+    /// FAIL-NOTICE-1: the worker ended clean with its own open issue comment. No failure: the starter is told once that
+    /// the ticket waits for an answer (the issue comment itself already woke the notify list).
+    fn needs_answer(&self, row: &TicketRow, report: &DoneReport, question: &str) {
+        if self.superseded(&row.id, &report.session_id) || !self.flight().told.insert(format!("{}:asked", report.session_id)) {
+            return;
+        }
+        if !self.auto_report() {
+            return;
+        }
+        let Some(starter) = row.started_by.clone().or_else(|| self.starter_of(&row.id)).filter(|s| !s.trim().is_empty() && s != "owner") else { return };
+        let first = question.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+        let line = format!(
+            "{} \"{}\" is waiting for your answer: {}. The worker stopped on an open issue comment (not a failure). Answer it with `infantry ticket comment {} \"<answer>\"`, then message the worker to continue.",
+            row.id,
+            take(&row.title, 60),
+            take(first, 200),
+            row.id
+        );
+        self.env.notify_notice(&starter, "ticket.needs_answer", &row.id, "[QUESTION] ticket waits for an answer", &line);
+    }
+
     fn failure(&self, row: &TicketRow, report: &DoneReport, what: &str) {
+        if self.superseded(&row.id, &report.session_id) {
+            return;
+        }
         let key = format!("{}:{}", report.session_id, if report.outcome == SUCCEEDED { "clean" } else { "died" });
         if !self.flight().told.insert(key) {
             return; // this session's failure was already told

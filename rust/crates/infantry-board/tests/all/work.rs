@@ -1074,3 +1074,63 @@ fn the_brief_tells_the_worker_not_to_complete_a_partly_done_ticket() {
     assert!(brief.contains("If any item of the ticket is not finished or not proven: do NOT complete; post kind issue listing the finished and unfinished items and what blocks each. A ticket is done only when every item is proven."), "{brief}");
     assert!(brief.contains("partly done"), "{brief}");
 }
+
+fn issue_by(o: &infantry_board::LocalOrchestrator, ticket: &str, session: &str, body: &str) {
+    use infantry_orchestrator_api::dto::{CommentAdd, CommentAuthor};
+    let author = CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some(session.into()), agent_id: None };
+    block_on(o.comment_add(CommentAdd { ticket_id: ticket.into(), body: body.into(), kind: Some("issue".into()), state: None, author, wake_kind: None, wake_key: None })).unwrap();
+}
+
+fn clean_end(o: &infantry_board::LocalOrchestrator, ticket: &str, session: &str) {
+    use infantry_orchestrator_api::DoneReport;
+    block_on(o.on_done(DoneReport { ticket_id: ticket.into(), session_id: session.into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0 })).unwrap();
+}
+
+/// FAIL-NOTICE-1 (a): a worker that posted an issue comment and ended clean is waiting for an answer, not failed.
+#[test]
+fn a_clean_end_after_an_issue_comment_is_a_question_not_a_failure() {
+    let (f, _l, o) = restart_setup("fail-notice-issue", StaticEnv { lead_mail: true, ..kotlin_daemon_env() });
+    let ids = tickets(&f, 1);
+    start_by(&o, &ids[0], "lead-1");
+    issue_by(&o, &ids[0], "s1", "Blocked: which base branch do you want?");
+    clean_end(&o, &ids[0], "s1");
+    let ticket_notes = ticket_notes(&o, &ids[0]);
+    assert!(!ticket_notes.iter().any(|b| b.contains("AUTOMATIC FAILURE")), "{ticket_notes:?}");
+    assert!(f.env.failed.lock().unwrap().is_empty(), "no failure mail: {:?}", f.env.failed.lock().unwrap());
+    assert!(!notes(&f).iter().any(|n| n.contains("AUTOMATIC FAILURE") || n.contains("without a done comment")), "{:?}", notes(&f));
+    let n = notes(&f);
+    assert!(n.iter().any(|n| n.contains("waiting for your answer") && n.contains("which base branch")), "the PM hears one question line: {n:?}");
+    let t = block_on(o.get(ids[0].clone())).unwrap();
+    assert_eq!(t.status, "in_progress", "the ticket stays in progress with its issue open");
+}
+
+/// FAIL-NOTICE-1 (b): a notice about session S is dropped when a newer worker holds the ticket, or the ticket left progress.
+#[test]
+fn no_failure_notice_for_a_session_a_newer_worker_replaced() {
+    use infantry_orchestrator_api::TicketUnassign;
+    let (f, _l, o) = restart_setup("fail-notice-stale", StaticEnv { lead_mail: true, ..kotlin_daemon_env() });
+    let ids = tickets(&f, 1);
+    start_by(&o, &ids[0], "lead-1");
+    let first = block_on(o.get(ids[0].clone())).unwrap().session_id.unwrap();
+    block_on(o.unassign(TicketUnassign { id: ids[0].clone(), now: true, note: None })).unwrap();
+    start_by(&o, &ids[0], "lead-1");
+    let second = block_on(o.get(ids[0].clone())).unwrap().session_id.unwrap();
+    assert_ne!(first, second, "a newer worker took over");
+    let before = f.env.failed.lock().unwrap().len();
+    clean_end(&o, &ids[0], &first);
+    kill(&_l, &o, &ids[0], &first, "late death of the old worker");
+    assert_eq!(f.env.failed.lock().unwrap().len(), before, "{:?}", f.env.failed.lock().unwrap());
+    assert!(!ticket_notes(&o, &ids[0]).iter().any(|b| b.contains("AUTOMATIC FAILURE")), "{:?}", ticket_notes(&o, &ids[0]));
+}
+
+/// FAIL-NOTICE-1 (c): a worker that ends clean having said nothing still gets the notice (unchanged).
+#[test]
+fn a_clean_end_with_no_comment_at_all_still_fails() {
+    let (f, _l, o) = restart_setup("fail-notice-silent", StaticEnv { lead_mail: true, ..kotlin_daemon_env() });
+    let ids = tickets(&f, 1);
+    start_by(&o, &ids[0], "lead-1");
+    // a note from another session, or a plain note of its own, is not a question.
+    clean_end(&o, &ids[0], "s1");
+    assert!(ticket_notes(&o, &ids[0]).iter().any(|b| b.contains("without a done comment")));
+    assert_eq!(f.env.failed.lock().unwrap().len(), 1);
+}
