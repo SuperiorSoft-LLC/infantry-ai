@@ -45,6 +45,8 @@ pub const OWNER_ONLY_SETTING_KEYS: &[&str] = &[
     "limits.pacing.",
     // BUILD-ROOT-1: where every session builds and caches: an agent must not point it at another drive.
     "paths.buildRoot",
+    // BUILD-ROOT-2: the size cap of the shared build folders: an agent must not raise it.
+    "paths.buildRoot.maxGb",
 ];
 
 pub fn is_owner_only_setting(key: &str) -> bool {

@@ -268,6 +268,7 @@ impl WorktreeSweep {
         if !self.removes_build_dirs() {
             return 0;
         }
+        self.sweep_build_root(false);
         let tickets = self.board.list(None, None).unwrap_or_default();
         let by_branch: HashMap<String, (String, String)> = tickets.iter().filter_map(|t| t.work_branch().map(|b| (b.to_string(), (t.id.clone(), t.status.clone())))).collect();
         let live = self.live_dirs();
@@ -301,6 +302,55 @@ impl WorktreeSweep {
             }
         }
         freed
+    }
+
+    /// BUILD-ROOT-2: delete the build-root folders the manifest lists for a ticket that is done, in the backlog, parked
+    /// (todo, pending) or gone from the board (archived), when no live session works on it; and a plain session's temp
+    /// folder once the session has ended. Only manifest entries: nothing is found by listing or by age. `dry_run` lists.
+    pub fn sweep_build_root(&self, dry_run: bool) -> Vec<crate::build_manifest::Removed> {
+        use crate::build_manifest as bm;
+        let (Some(m), Ok(root)) = (self.daemon.build_manifest(), self.daemon.build_root_path()) else { return vec![] };
+        // A board that cannot be read is not "every ticket is gone".
+        let Ok(tickets) = self.board.list(None, None) else { return vec![] };
+        let status: HashMap<String, String> = tickets.iter().map(|t| (t.id.clone(), t.status.clone())).collect();
+        let recs = self.daemon.records();
+        let ended = |r: &infantry_protocol::session::SessionRecord| matches!(r.state, infantry_protocol::session::SessionState::Exited | infantry_protocol::session::SessionState::Failed | infantry_protocol::session::SessionState::Orphaned);
+        let live_tickets: HashSet<String> = recs.iter().filter(|r| !ended(r)).filter_map(|r| r.ticket_id.clone()).collect();
+        let live_sessions: HashSet<String> = recs.iter().filter(|r| !ended(r)).map(|r| r.id.clone()).collect();
+        let mut out = Vec::new();
+        for t in m.tickets() {
+            let done_with_it = match status.get(&t).map(String::as_str) {
+                None | Some("done") | Some("backlog") | Some("todo") | Some("pending") | Some("archived") => true,
+                Some(_) => false,
+            };
+            if !done_with_it || live_tickets.contains(&t) {
+                continue;
+            }
+            for r in bm::clean_ticket(&root, &m, &t, dry_run).into_iter().flatten() {
+                if !dry_run && r.bytes > 0 {
+                    self.note(&t, &format!("[AUTOMATIC] build folder removed from the build root: {} ({} MB freed)", r.path, r.bytes / (1024 * 1024)));
+                }
+                out.push(r);
+            }
+        }
+        for e in m.entries().into_iter().filter(|e| e.kind == "session-tmp" && e.ticket.is_none()) {
+            if e.session.as_ref().is_some_and(|s| live_sessions.contains(s)) {
+                continue;
+            }
+            if let Ok(r) = bm::remove_entry(&root, &m, Path::new(&e.path), dry_run) {
+                out.push(r);
+            }
+        }
+        out
+    }
+
+    /// BUILD-ROOT-2: `infantry space`: the build root's size per top-level folder and in total, and the cap. Read-only.
+    pub fn space_json(&self) -> String {
+        let max_gb = number(self.settings.app(crate::build_manifest::MAX_GB_SETTING)).unwrap_or(crate::build_manifest::DEFAULT_MAX_GB);
+        match self.daemon.build_root_path() {
+            Ok(root) => serde_json::to_string(&crate::build_manifest::space(&root, max_gb)).unwrap_or_else(|_| "{}".into()),
+            Err(why) => serde_json::json!({"error": why}).to_string(),
+        }
     }
 
     /// WT-CLEAN-1: the one-shot "Clean up worktrees". The same rules as the sweeps, now, on every worktree (no

@@ -66,11 +66,34 @@ pub fn is_inside(root: &Path, path: &str) -> bool {
     }
 }
 
+/// The first 8 characters of a ticket id (`ticket-6b539306` -> `6b539306`): the name of its folder in the build root.
+pub fn ticket8(ticket_id: &str) -> String {
+    let id = ticket_id.trim().trim_start_matches("ticket-");
+    id.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect()
+}
+
+fn clean_id(session_id: &str) -> String {
+    session_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
+/// BUILD-ROOT-2: the temp folder of a session. A ticket's sessions share `<root>/<ticket8>/tmp` (deleted with the ticket);
+/// a session with no ticket keeps `<root>/tmp/<session>`.
+pub fn tmp_for(root: &Path, session_id: &str, ticket_id: Option<&str>) -> PathBuf {
+    match ticket_id.map(ticket8).filter(|t| !t.is_empty()) {
+        Some(t) => root.join(t).join(TMP_FOLDER),
+        None => root.join(TMP_FOLDER).join(clean_id(session_id)),
+    }
+}
+
 /// Sets the build, cache and temp variables in `env` (a session's environment) for `session_id`; `inherited` reads the
 /// daemon's own environment. A variable already set inside `root` (in `env`, else inherited) is kept.
 pub fn apply(env: &mut Vec<(String, String)>, root: &Path, session_id: &str, inherited: &dyn Fn(&str) -> Option<String>) {
-    let sid: String = session_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-    let tmp = root.join(TMP_FOLDER).join(&sid);
+    apply_for(env, root, session_id, None, inherited)
+}
+
+/// [`apply`] for a session that works on `ticket_id`: its temp folder is the ticket's.
+pub fn apply_for(env: &mut Vec<(String, String)>, root: &Path, session_id: &str, ticket_id: Option<&str>, inherited: &dyn Fn(&str) -> Option<String>) {
+    let tmp = tmp_for(root, session_id, ticket_id);
     let shared = SHARED.iter().map(|(k, sub)| (*k, root.join(sub)));
     let own = PER_SESSION.iter().map(|k| (*k, tmp.clone()));
     for (name, default) in shared.chain(own) {
@@ -85,10 +108,26 @@ pub fn apply(env: &mut Vec<(String, String)>, root: &Path, session_id: &str, inh
 
 /// Creates the folders [`apply`] points at (best effort: a build that cannot make its own folder fails loudly itself).
 pub fn ensure_dirs(root: &Path, session_id: &str) {
-    let sid: String = session_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-    for d in SHARED.iter().map(|(_, sub)| root.join(sub)).chain([root.join(TMP_FOLDER).join(sid)]) {
-        let _ = std::fs::create_dir_all(d);
+    ensure_dirs_for(root, session_id, None);
+}
+
+/// Creates the folders and answers what BUILD-ROOT-2's manifest records: every folder made, as `(path, kind, ticket)`.
+/// `shared` folders have no ticket (a ticket's cleanup never reaches them); the temp folder is `ticket-tmp` or `session-tmp`.
+pub fn ensure_dirs_for(root: &Path, session_id: &str, ticket_id: Option<&str>) -> Vec<(PathBuf, &'static str, Option<String>)> {
+    let tmp = tmp_for(root, session_id, ticket_id);
+    let mut made = Vec::new();
+    for d in SHARED.iter().map(|(_, sub)| root.join(sub)) {
+        if std::fs::create_dir_all(&d).is_ok() {
+            made.push((d, "shared", None));
+        }
     }
+    if std::fs::create_dir_all(&tmp).is_ok() {
+        made.push(match ticket_id.filter(|t| !ticket8(t).is_empty()) {
+            Some(t) => (tmp, "ticket-tmp", Some(t.to_string())),
+            None => (tmp, "session-tmp", None),
+        });
+    }
+    made
 }
 
 #[cfg(test)]
@@ -122,6 +161,18 @@ mod tests {
         assert_ne!(get(&a, "TEMP"), get(&b, "TEMP"));
         assert!(get(&a, "TEMP").unwrap().ends_with("s1"));
         assert_eq!(get(&a, "CARGO_TARGET_DIR"), get(&b, "CARGO_TARGET_DIR"), "the cargo target is shared");
+    }
+
+    #[test]
+    fn a_ticket_sessions_temp_is_the_tickets_folder_and_others_keep_the_session_folder() {
+        let (mut a, mut b, mut c) = (vec![], vec![], vec![]);
+        apply_for(&mut a, Path::new(ROOT), "s1", Some("ticket-6b539306"), &none);
+        apply_for(&mut b, Path::new(ROOT), "s2", Some("ticket-6b539306"), &none);
+        apply_for(&mut c, Path::new(ROOT), "s3", None, &none);
+        assert_eq!(get(&a, "TEMP"), get(&b, "TEMP"), "a ticket's sessions share its folder");
+        assert!(get(&a, "TEMP").unwrap().replace('\\', "/").ends_with("build-root/6b539306/tmp"), "{:?}", get(&a, "TEMP"));
+        assert!(get(&c, "TEMP").unwrap().ends_with("s3"));
+        assert_eq!(ticket8("ticket-6b539306"), "6b539306");
     }
 
     #[test]

@@ -414,6 +414,8 @@ pub struct Daemon {
     env_extra: std::sync::OnceLock<Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>>,
     /// BUILD-ROOT-1: the folder every local session builds and caches in (`paths.buildRoot`); an Err is why there is none.
     build_root: std::sync::OnceLock<Arc<dyn Fn() -> Result<std::path::PathBuf, String> + Send + Sync>>,
+    /// BUILD-ROOT-2: every build-root folder this daemon made, so cleanup deletes only those.
+    build_manifest: std::sync::OnceLock<Arc<crate::build_manifest::Manifest>>,
     /// The env one provider's sessions get on top (its stored key or subscription token, the API key variable blanked).
     provider_env: std::sync::OnceLock<Arc<dyn Fn(&str) -> Vec<(String, String)> + Send + Sync>>,
     /// HARNESS-OVERRIDE-USE-1: the owner's saved CLI location for a harness id (`cli.executable.<id>`), None = not set.
@@ -570,6 +572,7 @@ impl Daemon {
             launch: Mutex::new(Default::default()),
             env_extra: std::sync::OnceLock::new(),
             build_root: std::sync::OnceLock::new(),
+            build_manifest: std::sync::OnceLock::new(),
             provider_env: std::sync::OnceLock::new(),
             cli_override: std::sync::OnceLock::new(),
             cli_problem: std::sync::OnceLock::new(),
@@ -1749,6 +1752,23 @@ impl Daemon {
         let _ = self.build_root.set(f);
     }
 
+    /// BUILD-ROOT-2: the manifest of build-root folders (set once by the composition root).
+    pub fn set_build_manifest(&self, m: Arc<crate::build_manifest::Manifest>) {
+        let _ = self.build_manifest.set(m);
+    }
+
+    pub fn build_manifest(&self) -> Option<Arc<crate::build_manifest::Manifest>> {
+        self.build_manifest.get().cloned()
+    }
+
+    /// The build root now (`paths.buildRoot`); an Err says why there is none.
+    pub fn build_root_path(&self) -> Result<std::path::PathBuf, String> {
+        match self.build_root.get() {
+            Some(f) => f(),
+            None => Err("no build root is configured on this daemon".into()),
+        }
+    }
+
     pub fn set_env_extra(&self, f: Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>) {
         let _ = self.env_extra.set(f);
     }
@@ -1848,8 +1868,18 @@ impl Daemon {
             if let Some(f) = self.build_root.get() {
                 match f() {
                     Ok(root) => {
-                        crate::build_root::ensure_dirs(&root, &e.rec.id);
-                        crate::build_root::apply(&mut env, &root, &e.rec.id, &|k| std::env::var(k).ok());
+                        let ticket = e.rec.ticket_id.as_deref();
+                        let made = crate::build_root::ensure_dirs_for(&root, &e.rec.id, ticket);
+                        if let Some(m) = self.build_manifest.get() {
+                            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+                            for (path, kind, t) in made {
+                                let entry = crate::build_manifest::Entry { path: path.to_string_lossy().into_owned(), kind: kind.into(), ticket: t, session: Some(e.rec.id.clone()), created_ms: now };
+                                if let Err(why) = m.record(&entry) {
+                                    infantry_core::ilog!(warn, "[infantry] session {}: build folder {} not in the manifest: {why}", e.rec.id, path.display());
+                                }
+                            }
+                        }
+                        crate::build_root::apply_for(&mut env, &root, &e.rec.id, ticket, &|k| std::env::var(k).ok());
                     }
                     Err(why) => infantry_core::ilog!(warn, "[infantry] session {}: build folders not redirected: {why}", e.rec.id),
                 }

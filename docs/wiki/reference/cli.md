@@ -9,7 +9,7 @@ the overview below; a wrong command prints its own usage line and exits with cod
 
 These commands are served by the binary itself (`registry.rs`); `progress`, `run` and `waiting` also take raw words.
 
-`agent`, `agents`, `archive`, `ask`, `board`, `cancel`, `card`, `docs`, `epics`, `event`, `harness-install`, `harness-status`, `harnesses`, `health`, `inbox`, `install-cli`, `issue`, `kill`, `logs`, `mcp`, `memory`, `notify`, `plugin`, `pods`, `processes`, `project`, `prompt`, `read`, `remote`, `role`, `run-cmd`, `runner`, `runs`, `script`, `secret`, `send`, `session`, `settings`, `skill`, `submit`, `thread`, `threads`, `ticket`, `tickets`, `uninstall-cli`, `usage`, `waiting`, `watch`, `worktrees`
+`agent`, `agents`, `archive`, `ask`, `board`, `cancel`, `card`, `docs`, `epics`, `event`, `harness-install`, `harness-status`, `harnesses`, `health`, `inbox`, `install-cli`, `issue`, `kill`, `logs`, `mcp`, `memory`, `notify`, `plugin`, `pods`, `processes`, `project`, `prompt`, `read`, `remote`, `role`, `run-cmd`, `runner`, `runs`, `script`, `secret`, `send`, `session`, `settings`, `skill`, `space`, `submit`, `thread`, `threads`, `ticket`, `tickets`, `uninstall-cli`, `usage`, `waiting`, `watch`, `worktrees`
 
 ## Overview (`infantry --help`)
 

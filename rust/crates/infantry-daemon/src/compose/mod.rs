@@ -629,6 +629,11 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             let set = build_settings.app(crate::build_root::SETTING_KEY).and_then(|v| v.as_str().map(String::from));
             crate::build_root::resolve_root(set.as_deref(), std::env::var(crate::build_root::OS_ROOT_ENV).ok().as_deref())
         }));
+        // BUILD-ROOT-2: the manifest of every build-root folder this daemon makes; cleanup deletes only what it lists.
+        match crate::build_manifest::Manifest::open(db.clone()) {
+            Ok(m) => daemon.set_build_manifest(Arc::new(m)),
+            Err(why) => infantry_core::ilog!(warn, "[infantry] build manifest unavailable, build folders are NOT cleaned up: {why}"),
+        }
         // RR-6: what a start on a remote runner lends (the harness key, project secrets, a git token).
         let lender = crate::lender::Lender {
             setting: Arc::new({
@@ -983,6 +988,8 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         *worktrees_unit.stale.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(move || s.report_json()));
         let c = sweep.clone();
         *worktrees_unit.cleanup.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(move |dry| c.cleanup_json(dry)));
+        let sp = sweep.clone();
+        *worktrees_unit.space.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(move || sp.space_json()));
     }
     tools.set_worktree_sweep(sweep.clone());
     if mode.has_board() {

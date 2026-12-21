@@ -215,6 +215,9 @@ impl ScriptHost for Tools {
         if self.sweep.get().is_some() && !out.iter().any(|o| o.name == WORKTREES_CLEANUP) {
             out.push(worktrees_cleanup_tool());
         }
+        if self.sweep.get().is_some() && !out.iter().any(|o| o.name == SPACE_TOOL) {
+            out.push(space_tool());
+        }
         if let Some(h) = self.plugins() {
             for t in h.tools() {
                 if out.iter().any(|o| o.name == t.decl.name) {
@@ -262,6 +265,11 @@ impl ScriptHost for Tools {
         }
         if let Some(r) = self.harness.get().and_then(|h| harness_tool_call(h, name, args, inv.owner)) {
             return r;
+        }
+        if name == SPACE_TOOL {
+            if let Some(s) = self.sweep.get() {
+                return ToolResult::ok(s.space_json());
+            }
         }
         if name == WORKTREES_CLEANUP {
             if let Some(s) = self.sweep.get() {
@@ -444,6 +452,18 @@ fn worktrees_cleanup_tool() -> ToolInfo {
         description: "Clean up worktrees now with the worktrees.* rules: a done ticket's, a removed ticket's or an ended session's worktree is removed when safe (clean, no untracked files, branch merged into its epic/project base, or pushed with worktrees.removeWhenPushed), else its build output is deleted. Never a live session's, an open ticket's, or a path outside <repo>/.worktrees. dryRun (default true) only reports; a real run (dryRun=false) is owner only. Answers bytes freed and every skipped worktree with why.".into(),
         input_schema: json!({"type": "object", "properties": {"dryRun": {"type": "boolean", "description": "Default true: report only."}}, "additionalProperties": false}),
         read_only: false,
+    }
+}
+
+/// BUILD-ROOT-2: `infantry space`, read-only.
+const SPACE_TOOL: &str = "infantry_space";
+
+fn space_tool() -> ToolInfo {
+    ToolInfo {
+        name: SPACE_TOOL.into(),
+        description: "How much disk the build root uses (paths.buildRoot): bytes per top-level folder (a ticket's <ticket8> folder, cargo-target, sccache, tmp ...), the total, and the cap (paths.buildRoot.maxGb, default 30). Read only; it deletes nothing.".into(),
+        input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        read_only: true,
     }
 }
 
