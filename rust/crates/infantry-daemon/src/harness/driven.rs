@@ -103,6 +103,7 @@ enum Cmd {
     Close { force: bool },
     /// The owner's answer to an approval the CLI asked for.
     Approve { id: String, allow: bool },
+    PathAnswer { id: String, choice: infantry_harness::PathChoice },
     /// The owner's answers to a CLI's questions.
     Answer { id: String, answers: Vec<HarnessAnswer> },
     /// A message for the running turn; the answer says whether the CLI took it.
@@ -204,6 +205,11 @@ impl Worker {
                         }
                         self.state.turn.store(false, Ordering::SeqCst);
                     }
+                    Some(Cmd::PathAnswer { id, choice }) => {
+                        if let Some(d) = driver.as_mut() {
+                            d.answer_path(&id, choice).await;
+                        }
+                    }
                     Some(Cmd::Approve { id, allow }) => {
                         if let Some(d) = driver.as_mut() {
                             d.answer(&id, allow).await;
@@ -268,7 +274,8 @@ impl Worker {
         base.env = self.req.env.clone();
         base.mcp = self.req.mcp.clone();
         base.program = self.req.program.clone();
-        let runner = self.runner.clone();
+        base.path_scope = self.req.prompter.as_ref().and_then(|p| p.path_scope(&self.req.session_id, &self.req.cwd));
+        let runner: Arc<dyn Runner> = self.runner.clone();
         HarnessDriver::new(self.harness.clone(), runner, base)
     }
 
@@ -317,6 +324,17 @@ impl Worker {
                         self.sink.emit(HarnessEvent::Stderr(format!("[harness] {tool} needs an approval nobody can answer here: denied")));
                         d.answer(&id, false).await;
                     }
+                },
+                Ev::PathApprovalRequested { id, tool, paths } => match self.req.prompter.clone() {
+                    Some(p) => {
+                        let back = self.back.clone();
+                        p.path_approval(&self.req.session_id, &tool, &paths, Box::new(move |choice| {
+                            if let Some(b) = back.upgrade() {
+                                let _ = b.send(Cmd::PathAnswer { id, choice });
+                            }
+                        }));
+                    }
+                    None => d.answer_path(&id, infantry_harness::PathChoice::Deny).await,
                 },
                 Ev::QuestionAsked { id, questions } => match self.req.prompter.clone() {
                     Some(p) => {

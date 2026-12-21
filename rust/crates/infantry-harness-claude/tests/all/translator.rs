@@ -1056,3 +1056,76 @@ fn headless_ask_user_question_waits_for_the_answer_and_returns_it_to_the_tool() 
     assert_eq!(body["hookSpecificOutput"]["permissionDecision"], "allow");
     assert_eq!(body["hookSpecificOutput"]["updatedInput"]["answers"]["Which db?"], "SQLite");
 }
+
+// ---- PATH-SCOPE-2: the write-tool place guard ----
+
+fn guarded() -> Headless {
+    let spec = infantry_harness::PathScopeSpec { enabled: true, allowed: vec!["C:/Work Files".into()] };
+    Headless::new(ApprovalMode::AllowAll).with_path_scope(Some(&spec), "C:/Work Files/p")
+}
+
+fn write_call(path: &str) -> String {
+    serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": path}}).to_string()
+}
+
+fn reply_of(t: &mut Headless) -> Value {
+    match t.take_outbound().pop() {
+        Some(Outbound::HookReply { body, .. }) => serde_json::from_str(&body).unwrap(),
+        _ => panic!("no hook reply"),
+    }
+}
+
+#[test]
+fn a_write_inside_the_allowed_folders_passes_without_asking() {
+    let mut t = guarded();
+    let ev = t.feed(TranslatorInput::Hook { id: 1, body: write_call("C:/Work Files/p/a.rs") });
+    assert!(ev.is_empty());
+    assert_eq!(reply_of(&mut t), serde_json::json!({}));
+}
+
+#[test]
+fn a_write_outside_is_held_for_the_owner_and_each_answer_replies() {
+    for (choice, decision) in [(infantry_harness::PathChoice::AllowOnce, "allow"), (infantry_harness::PathChoice::Deny, "deny")] {
+        let mut t = guarded();
+        let ev = t.feed(TranslatorInput::Hook { id: 5, body: write_call("D:\\x\\a.txt") });
+        assert_eq!(ev, vec![HarnessEvent::PathApprovalRequested { id: "hook-5".into(), tool: "Write".into(), paths: vec!["D:\\x\\a.txt".into()] }]);
+        assert!(t.take_outbound().is_empty(), "held: no reply until the owner answers");
+        t.answer_path("hook-5", choice);
+        let r = reply_of(&mut t);
+        assert_eq!(r["hookSpecificOutput"]["permissionDecision"], decision);
+        if decision == "deny" {
+            assert!(r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("D:\\x\\a.txt"));
+        }
+    }
+}
+
+#[test]
+fn allow_this_folder_covers_the_next_write_there_only() {
+    let mut t = guarded();
+    t.feed(TranslatorInput::Hook { id: 1, body: write_call("D:\\x\\a.txt") });
+    t.answer_path("hook-1", infantry_harness::PathChoice::AllowFolder);
+    t.take_outbound();
+    assert!(t.feed(TranslatorInput::Hook { id: 2, body: write_call("D:/x/b.txt") }).is_empty());
+    assert_eq!(reply_of(&mut t), serde_json::json!({}));
+    assert_eq!(t.feed(TranslatorInput::Hook { id: 3, body: write_call("D:/y/b.txt") }).len(), 1);
+}
+
+#[test]
+fn guard_off_or_unwired_never_holds() {
+    let off = infantry_harness::PathScopeSpec { enabled: false, allowed: vec![] };
+    let mut t = Headless::new(ApprovalMode::AllowAll).with_path_scope(Some(&off), "C:/");
+    assert!(t.feed(TranslatorInput::Hook { id: 1, body: write_call("D:/x") }).is_empty());
+    let mut t = Headless::new(ApprovalMode::AllowAll);
+    assert!(t.feed(TranslatorInput::Hook { id: 1, body: write_call("D:/x") }).is_empty());
+}
+
+#[test]
+fn the_settings_wire_the_write_hook_only_when_the_guard_is_on() {
+    let ev = |_: &str| String::new();
+    let wire = |on| hooks::HookWiring { event_command: &ev, url: "http://h", approval: ApprovalMode::Ask, timeout_sec: 60, watch_url: None, policy_matcher: None, path_guard: on };
+    let pre = |on| -> Value { serde_json::from_str::<Value>(&hooks::settings(Some(&wire(on)), false)).unwrap()["hooks"]["PreToolUse"].clone() };
+    assert_eq!(pre(false).as_array().unwrap().len(), 1);
+    let on = pre(true);
+    let m = on[1]["matcher"].as_str().unwrap();
+    assert!(m.contains("Write") && m.contains("Edit") && m.contains("NotebookEdit"));
+}

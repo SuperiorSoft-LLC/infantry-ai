@@ -182,6 +182,24 @@ pub struct LaunchRequest {
     /// The program the user chose for this CLI (a saved location); the driver spawns it in place of the one the harness
     /// planned, with the same arguments. None = the harness's own choice.
     pub program: Option<String>,
+    /// PATH-SCOPE-2: the place guard for this session (None = no guard wired).
+    pub path_scope: Option<PathScopeSpec>,
+}
+
+/// The place guard a session runs with: the switch and the allowed folders (both settings, per computer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathScopeSpec {
+    pub enabled: bool,
+    pub allowed: Vec<String>,
+}
+
+/// The owner's answer to a held write outside the allowed folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathChoice {
+    AllowOnce,
+    /// Allow the folder of the path for the rest of this ticket / session.
+    AllowFolder,
+    Deny,
 }
 
 /// The name of the daemon's own MCP server (`infantry mcp`), the infantry entry of every [`McpPlan`].
@@ -288,6 +306,7 @@ impl LaunchRequest {
             mcp: McpPlan::default(),
             watch_launcher: None,
             program: None,
+            path_scope: None,
         }
     }
 
@@ -424,6 +443,9 @@ pub enum HarnessEvent {
     ToolFinished { id: String, output: String, exit_code: Option<i32>, ok: bool },
     /// The CLI wants permission; the host answers with [`HarnessDriver::answer`] (same [id]).
     ApprovalRequested { id: String, tool: String, input: String },
+    /// PATH-SCOPE-2: a write tool names [paths] outside the allowed folders; the host answers with
+    /// [`HarnessDriver::answer_path`] (same [id]).
+    PathApprovalRequested { id: String, tool: String, paths: Vec<String> },
     /// The CLI asks the owner one or more questions (a choice menu); the host answers every one, in order, with
     /// [`HarnessDriver::answer_questions`] (same [id]).
     QuestionAsked { id: String, questions: Vec<HarnessQuestion> },
@@ -462,6 +484,8 @@ pub trait Translator: Send {
     }
     /// The host's answer to [`HarnessEvent::ApprovalRequested`] [id] (typically queued as an [`Outbound::HookReply`]).
     fn answer(&mut self, _id: &str, _allow: bool) {}
+    /// The host's answer to [`HarnessEvent::PathApprovalRequested`] [id].
+    fn answer_path(&mut self, _id: &str, _choice: PathChoice) {}
     /// The host's answers to [`HarnessEvent::QuestionAsked`] [id], one per question in order.
     fn answer_questions(&mut self, _id: &str, _answers: Vec<HarnessAnswer>) {}
     /// Types [text] into the running turn (the CLI takes it at its next step without stopping). False = it cannot now.

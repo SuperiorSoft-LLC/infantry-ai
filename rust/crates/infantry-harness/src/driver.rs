@@ -486,6 +486,14 @@ impl HarnessDriver {
         self.deliver_outbound().await;
     }
 
+    /// The host's answer to [`HarnessEvent::PathApprovalRequested`] [id].
+    pub async fn answer_path(&mut self, id: &str, choice: crate::PathChoice) {
+        if let Some(live) = self.live.as_mut() {
+            live.translator.answer_path(id, choice);
+        }
+        self.deliver_outbound().await;
+    }
+
     /// The host's answers to [`HarnessEvent::QuestionAsked`] [id].
     pub async fn answer_questions(&mut self, id: &str, answers: Vec<crate::HarnessAnswer>) {
         if let Some(live) = self.live.as_mut() {

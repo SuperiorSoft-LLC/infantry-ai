@@ -33,6 +33,15 @@ pub trait Prompter: Send + Sync {
     fn mode(&self, session: &str, project: Option<&str>, role: Option<&str>) -> infantry_harness::ApprovalMode;
     fn approve(&self, session: &str, tool: &str, input: &str, done: Box<dyn FnOnce(bool) + Send>);
     fn ask(&self, session: &str, questions: Vec<infantry_harness::HarnessQuestion>, done: Box<dyn FnOnce(Vec<infantry_harness::HarnessAnswer>) + Send>);
+    /// PATH-SCOPE-2: the place guard of a session working in [cwd] (None = no guard).
+    fn path_scope(&self, _session: &str, _cwd: &std::path::Path) -> Option<infantry_harness::PathScopeSpec> {
+        None
+    }
+    /// PATH-SCOPE-2: a write tool names [paths] outside the allowed folders. [done] runs once the owner, the timer or the
+    /// session's end resolved it; the default (nobody to ask) denies.
+    fn path_approval(&self, _session: &str, _tool: &str, _paths: &[String], done: Box<dyn FnOnce(infantry_harness::PathChoice) + Send>) {
+        done(infantry_harness::PathChoice::Deny)
+    }
     /// The session ended: its open cards close.
     fn end(&self, _session: &str) {}
 }

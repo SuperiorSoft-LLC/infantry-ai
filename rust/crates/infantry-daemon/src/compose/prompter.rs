@@ -18,6 +18,32 @@ pub const MODE_KEY: &str = "toolApproval.mode";
 pub const MODE_ENV: [&str; 2] = ["INFANTRY_TOOL_APPROVAL", "AGENTHQ_TOOL_APPROVAL"];
 pub const DEFAULT_MODE: ApprovalMode = ApprovalMode::Ask;
 
+/// PATH-SCOPE-2 settings: the switch (default ON), the allowed folders (a list), and the card's three answers.
+pub const GUARD_KEY: &str = "paths.guard.enabled";
+pub const ALLOWED_KEY: &str = "paths.allowed";
+pub const GUARD_LOG: &str = "path-guard.log";
+pub const CHOICE_ONCE: &str = "Allow once";
+pub const CHOICE_FOLDER: &str = "Allow this folder for this ticket";
+pub const CHOICE_DENY: &str = "Deny";
+
+/// A folder list setting: a JSON array of strings, or one folder per line.
+pub fn folder_list(v: &Value) -> Vec<String> {
+    let items: Vec<String> = match v {
+        Value::Array(a) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+        Value::String(s) => s.lines().map(str::to_string).collect(),
+        _ => Vec::new(),
+    };
+    items.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+/// The folders a session may write when `paths.allowed` is not set: its own working folder, the session's temp, the
+/// harness's own config folder. (More folders, such as the OS files folder, are the owner's `paths.allowed` entries.)
+pub fn default_allowed(cwd: &std::path::Path, temp: &std::path::Path, config: Option<std::path::PathBuf>) -> Vec<String> {
+    let mut v = vec![cwd.to_string_lossy().into_owned(), temp.to_string_lossy().into_owned()];
+    v.extend(config.map(|c| c.to_string_lossy().into_owned()));
+    v
+}
+
 /// A mode's wire name (`deny`, `ask`, `allowEdits`, `allowAll`; case and `_`/`-` ignored).
 pub fn parse_mode(text: &str) -> Option<ApprovalMode> {
     match text.trim().to_ascii_lowercase().replace(['_', '-', ' '], "").as_str() {
@@ -30,9 +56,20 @@ pub fn parse_mode(text: &str) -> Option<ApprovalMode> {
 }
 
 pub struct SessionPrompter {
+    /// Where the place guard's decision log (`path-guard.log`) goes.
+    pub state_dir: std::path::PathBuf,
     pub prompts: Arc<PendingPrompts>,
     pub settings: SettingsUnit,
     pub handle: tokio::runtime::Handle,
+}
+
+/// One line of the place guard's decision log.
+fn log_guard(dir: &std::path::Path, line: &str) {
+    use std::io::Write;
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(GUARD_LOG)) {
+        let _ = writeln!(f, "{ms} {line}");
+    }
 }
 
 impl SessionPrompter {
@@ -84,6 +121,50 @@ impl Prompter for SessionPrompter {
                 }
             }
             done(answers);
+        });
+    }
+
+    fn path_scope(&self, session: &str, cwd: &std::path::Path) -> Option<infantry_harness::PathScopeSpec> {
+        let d = json!({"session": session});
+        let on = self.settings.resolve(GUARD_KEY, &d);
+        let enabled = !matches!(on.get("value"), Some(Value::Bool(false))) && on.get("value").and_then(Value::as_str) != Some("false");
+        let mut allowed = folder_list(&self.settings.resolve(ALLOWED_KEY, &d)["value"]);
+        if allowed.is_empty() {
+            let config = std::env::var("CLAUDE_CONFIG_DIR").ok().map(std::path::PathBuf::from).or_else(|| {
+                std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok().map(|h| std::path::Path::new(&h).join(".claude"))
+            });
+            allowed = default_allowed(cwd, &std::env::temp_dir(), config);
+        }
+        Some(infantry_harness::PathScopeSpec { enabled, allowed })
+    }
+
+    fn path_approval(&self, session: &str, tool: &str, paths: &[String], done: Box<dyn FnOnce(infantry_harness::PathChoice) + Send>) {
+        use infantry_harness::PathChoice;
+        let (p, s, t, ps) = (self.prompts.clone(), session.to_string(), tool.to_string(), paths.to_vec());
+        let dir = self.state_dir.clone();
+        self.handle.spawn(async move {
+            let opt = |l: &str, d: &str| PromptOption { label: l.into(), description: d.into() };
+            let spec = QuestionSpec {
+                question: format!("{t} wants to write outside the allowed folders: {}", ps.join(", ")),
+                options: vec![
+                    opt(CHOICE_ONCE, "Let this one write through."),
+                    opt(CHOICE_FOLDER, "Let writes to this folder through until the ticket ends."),
+                    opt(CHOICE_DENY, "Refuse; the agent is told so in plain words."),
+                ],
+                multi_select: false,
+                allow_other: false,
+                timeout_ms: None,
+                recommended: Some(CHOICE_DENY.into()),
+            };
+            let a = p.ask_question(&s, &spec).await;
+            let (choice, word) = match (a.answered, a.answers.first().map(String::as_str)) {
+                (true, Some(CHOICE_ONCE)) => (PathChoice::AllowOnce, "allow-once"),
+                (true, Some(CHOICE_FOLDER)) => (PathChoice::AllowFolder, "allow-folder"),
+                (true, _) => (PathChoice::Deny, "deny"),
+                (false, _) => (PathChoice::Deny, "deny-unanswered"),
+            };
+            log_guard(&dir, &format!("session={s} tool={t} paths={} decision={word}", ps.join(";")));
+            done(choice);
         });
     }
 
@@ -187,6 +268,85 @@ mod tests {
         assert_eq!(parse_mode(" ASK "), Some(ApprovalMode::Ask));
         assert_eq!(parse_mode("deny"), Some(ApprovalMode::Deny));
         assert_eq!(parse_mode("yolo"), None);
+    }
+
+    fn rig(tag: &str, timeout_ms: i64) -> (SessionPrompter, std::path::PathBuf, Arc<std::sync::Mutex<Vec<String>>>, tokio::runtime::Runtime) {
+        let dir = std::env::temp_dir().join(format!("ps2-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(infantry_core::db::Db::open(dir.join("infantry.db")).unwrap());
+        db.write(|c| c.execute_batch("CREATE TABLE IF NOT EXISTS settings (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)")).unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let prompts = Arc::new(PendingPrompts::new(
+            None,
+            Arc::new(|_: &str| None),
+            Arc::new(move |_: &str| infantry_mail::notify::prompts::TimeoutPolicy { timeout_ms, ..Default::default() }),
+            Arc::new(|| 1),
+        ));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        prompts.set_sink(move |ty, data, _| {
+            if ty == "prompt_request" {
+                s.lock().unwrap().push(data);
+            }
+        });
+        (SessionPrompter { state_dir: dir.clone(), prompts, settings: SettingsUnit { db }, handle: rt.handle().clone() }, dir, seen, rt)
+    }
+
+    /// Asks the guard and answers like a client would (None = nobody answers).
+    fn ask(p: &SessionPrompter, seen: &Arc<std::sync::Mutex<Vec<String>>>, answer: Option<&str>) -> infantry_harness::PathChoice {
+        let (tx, rx) = std::sync::mpsc::channel();
+        p.path_approval("s1", "Write", &["D:\\x\\a.txt".to_string()], Box::new(move |c| tx.send(c).unwrap()));
+        if let Some(a) = answer {
+            let id = loop {
+                if let Some(d) = seen.lock().unwrap().pop() {
+                    let v: Value = serde_json::from_str(&d).unwrap();
+                    assert!(v["question"].as_str().unwrap().contains("D:\\x\\a.txt"), "the card names the path");
+                    assert_eq!(v["options"].as_array().unwrap().len(), 3);
+                    break v["promptId"].as_str().unwrap().to_string();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            let r = infantry_protocol::prompts::PromptResponse { prompt_id: id, decision: None, answers: vec![a.to_string()], other_text: None };
+            p.prompts.respond(&r, "test-client").unwrap();
+        }
+        rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap()
+    }
+
+    #[test]
+    fn a_write_outside_raises_a_card_and_each_answer_comes_back_and_is_logged() {
+        use infantry_harness::PathChoice as C;
+        let (p, dir, seen, _rt) = rig("ans", 60_000);
+        assert_eq!(ask(&p, &seen, Some(CHOICE_ONCE)), C::AllowOnce);
+        assert_eq!(ask(&p, &seen, Some(CHOICE_FOLDER)), C::AllowFolder);
+        assert_eq!(ask(&p, &seen, Some(CHOICE_DENY)), C::Deny);
+        let log = std::fs::read_to_string(dir.join(GUARD_LOG)).unwrap();
+        for w in ["decision=allow-once", "decision=allow-folder", "decision=deny"] {
+            assert!(log.contains(w), "{w} in {log}");
+        }
+        assert!(log.contains("tool=Write") && log.contains("a.txt"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nobody_answering_is_a_deny_after_the_timeout_and_is_logged() {
+        let (p, dir, seen, _rt) = rig("to", 150);
+        assert_eq!(ask(&p, &seen, None), infantry_harness::PathChoice::Deny);
+        assert!(std::fs::read_to_string(dir.join(GUARD_LOG)).unwrap().contains("decision=deny"), "the card's recommended answer is Deny, so a timeout denies");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_guard_is_on_by_default_with_the_working_folder_allowed_and_the_settings_change_it() {
+        let (p, dir, _seen, _rt) = rig("set", 1000);
+        let cwd = std::path::Path::new("C:/Work Files/p");
+        let spec = p.path_scope("s1", cwd).unwrap();
+        assert!(spec.enabled, "default ON");
+        assert!(spec.allowed.iter().any(|a| a.contains("Work Files")));
+        p.settings.set_for_test(ALLOWED_KEY, json!(["E:/owner-files", "F:/more"]));
+        assert_eq!(p.path_scope("s1", cwd).unwrap().allowed, vec!["E:/owner-files".to_string(), "F:/more".to_string()]);
+        p.settings.set_for_test(GUARD_KEY, json!(false));
+        assert!(!p.path_scope("s1", cwd).unwrap().enabled);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

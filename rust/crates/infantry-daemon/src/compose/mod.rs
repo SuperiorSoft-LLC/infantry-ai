@@ -379,6 +379,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         });
     }
     daemon.set_prompter(Arc::new(prompter::SessionPrompter {
+        state_dir: state_dir.to_path_buf(),
         prompts: prompts.clone(),
         settings: settings::SettingsUnit { db: db.clone() },
         handle: handle.clone(),

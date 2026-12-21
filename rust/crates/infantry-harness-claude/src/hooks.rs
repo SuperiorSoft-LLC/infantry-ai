@@ -9,9 +9,11 @@
 //! - ASK-STUCK-1: a `PreToolUse` http hook on `AskUserQuestion` answers it, so the CLI never draws its menu in a terminal
 //!   nobody sees;
 //! - STALL-2: the watch's `PreToolUse` / `PostToolUse` http hook on shell tools (the daemon rewrites a long command),
-//!   when the session's env turns the watch on.
+//!   when the session's env turns the watch on;
+//! - PATH-SCOPE-2: a `PreToolUse` http hook on the write tools holds a write outside the allowed folders and asks the host.
 
-use infantry_harness::{ApprovalMode, HarnessAnswer, HarnessEvent, HarnessQuestion, Outbound};
+use infantry_harness::path_scope::{PathScope, WRITE_TOOLS};
+use infantry_harness::{ApprovalMode, HarnessAnswer, HarnessEvent, HarnessQuestion, Outbound, PathChoice, PathScopeSpec};
 use serde_json::{json, Map, Value};
 
 pub const EV_START: &str = "start";
@@ -56,6 +58,8 @@ pub struct HookWiring<'a> {
     pub watch_url: Option<String>,
     /// PM-ENFORCE-1: the tools a role policy inspects (None = no policy); they reach the same blocking hook.
     pub policy_matcher: Option<String>,
+    /// PATH-SCOPE-2: wire the write-tool place guard.
+    pub path_guard: bool,
 }
 
 /// The watch URL a session's env asks for: `<INFANTRY_MAIL_BASE>/watch/rewrite/claude` when `INFANTRY_WATCH=on`.
@@ -109,6 +113,10 @@ pub fn settings(hooks: Option<&HookWiring<'_>>, bypass: bool) -> String {
         if let Some(m) = &w.policy_matcher {
             pre.push(json!({"matcher": m, "hooks": [http(w.url, w.timeout_sec)]}));
         }
+        if w.path_guard {
+            let matcher = WRITE_TOOLS.iter().filter(|t| t.chars().next().is_some_and(char::is_uppercase)).copied().collect::<Vec<_>>().join("|");
+            pre.push(json!({"matcher": matcher, "hooks": [http(w.url, w.timeout_sec)]}));
+        }
         if let Some(url) = &w.watch_url {
             pre.push(json!({"matcher": WATCH_MATCHER, "hooks": [watch_hook(url)]}));
             h.insert(POST_TOOL_USE.into(), json!([{"matcher": WATCH_MATCHER, "hooks": [watch_hook(&format!("{url}-post"))]}]));
@@ -137,6 +145,8 @@ pub enum Call {
     Question { input: Value },
     /// A `PreToolUse` call of a tool a role policy inspects: (tool, input).
     Tool { tool: String, input: Value },
+    /// PATH-SCOPE-2: a write-type tool call (tool, input).
+    Write { tool: String, input: Value },
     /// Anything else (answered with no decision).
     Other,
 }
@@ -147,6 +157,7 @@ pub fn read_call(body: &str) -> Call {
     let input = v.get("tool_input").map(Value::to_string).unwrap_or_else(|| "{}".into());
     match v.get("hook_event_name").and_then(Value::as_str) {
         Some(PERMISSION_REQUEST) => Call::Permission { tool, input },
+        Some(PRE_TOOL_USE) if WRITE_TOOLS.contains(&tool.as_str()) => Call::Write { tool, input: v.get("tool_input").cloned().unwrap_or(Value::Null) },
         Some(PRE_TOOL_USE) if tool == QUESTION_TOOL => Call::Question { input: v.get("tool_input").cloned().unwrap_or(Value::Null) },
         // An older CLI that does not name the event: a permission request carries a tool, a question names its tool.
         Some(PRE_TOOL_USE) => Call::Tool { tool, input: v.get("tool_input").cloned().unwrap_or(Value::Null) },
@@ -231,6 +242,23 @@ pub fn question_allow(mut input: Value, answers: Map<String, Value>) -> String {
     json!({"hookSpecificOutput": {"hookEventName": PRE_TOOL_USE, "permissionDecision": "allow", "updatedInput": input}}).to_string()
 }
 
+/// The reply to a write the guard lets through (no decision: claude's own permission flow goes on).
+pub const WRITE_PASS: &str = "{}";
+
+/// The refusal the agent reads when a write outside the allowed folders is denied (owner, timeout or session end).
+pub fn path_denied_message(paths: &[String]) -> String {
+    format!(
+        "Infantry AI did not allow writing outside the allowed folders ({}). Do not try another route to the same place: \
+         work inside your own working folder, or ask the owner in plain text to allow that folder.",
+        paths.join(", ")
+    )
+}
+
+/// The reply to a write the owner allowed.
+pub fn path_allow() -> String {
+    json!({"hookSpecificOutput": {"hookEventName": PRE_TOOL_USE, "permissionDecision": "allow"}}).to_string()
+}
+
 pub fn question_deny(reason: &str) -> String {
     json!({"hookSpecificOutput": {"hookEventName": PRE_TOOL_USE, "permissionDecision": "deny", "permissionDecisionReason": reason}})
         .to_string()
@@ -244,11 +272,25 @@ pub struct Answers {
     /// Question id -> (hook call, tool input, each question's own text).
     questions: std::collections::HashMap<String, (u64, Value, Vec<String>)>,
     policy: Option<crate::policy::Policy>,
+    /// PATH-SCOPE-2: the guard (None = off), the folders the owner allowed for this session, the held writes.
+    scope: Option<PathScope>,
+    cwd: String,
+    granted: Vec<String>,
+    held: std::collections::HashMap<String, (u64, Vec<String>)>,
 }
 
 impl Answers {
     pub fn new(approval: ApprovalMode) -> Self {
-        Answers { approval, pending: Default::default(), questions: Default::default(), policy: None }
+        Answers {
+            approval,
+            pending: Default::default(),
+            questions: Default::default(),
+            policy: None,
+            scope: None,
+            cwd: String::new(),
+            granted: Vec::new(),
+            held: Default::default(),
+        }
     }
 
     pub fn with_policy(mut self, p: Option<crate::policy::Policy>) -> Self {
@@ -256,9 +298,45 @@ impl Answers {
         self
     }
 
+    /// Turns the place guard on for this process (PATH-SCOPE-2); `cwd` resolves relative paths.
+    pub fn set_path_scope(&mut self, spec: Option<&PathScopeSpec>, cwd: &str) {
+        self.scope = spec.filter(|s| s.enabled).map(|s| PathScope::new(true, &s.allowed));
+        self.cwd = cwd.to_string();
+    }
+
+    fn outside(&self, tool: &str, input: &Value) -> Vec<String> {
+        let Some(scope) = &self.scope else { return Vec::new() };
+        let granted = PathScope::new(true, &self.granted);
+        scope
+            .check_tool(tool, input, &self.cwd)
+            .into_iter()
+            .filter(|p| granted.check(p, &self.cwd) != infantry_harness::path_scope::Verdict::Allow)
+            .collect()
+    }
+
+    /// The host's answer to held write [key]; false = no such call.
+    pub fn answer_path(&mut self, key: &str, choice: PathChoice, outbound: &mut Vec<Outbound>) -> bool {
+        let Some((id, paths)) = self.held.remove(key) else { return false };
+        match choice {
+            PathChoice::Deny => outbound.push(Outbound::HookReply { id, body: question_deny(&path_denied_message(&paths)) }),
+            c => {
+                if c == PathChoice::AllowFolder {
+                    for p in &paths {
+                        let n = p.replace('\\', "/");
+                        if let Some(i) = n.rfind('/') {
+                            self.granted.push(p[..i].to_string());
+                        }
+                    }
+                }
+                outbound.push(Outbound::HookReply { id, body: path_allow() });
+            }
+        }
+        true
+    }
+
     /// Permission requests waiting for the host.
     pub fn open(&self) -> bool {
-        !self.pending.is_empty() || !self.questions.is_empty()
+        !self.pending.is_empty() || !self.questions.is_empty() || !self.held.is_empty()
     }
 
     /// Reads one hook call: answers it now (into [outbound]) or asks the host (an event).
@@ -295,6 +373,20 @@ impl Answers {
                     Vec::new()
                 }
             },
+            Call::Write { tool, input } => {
+                if let Some(why) = self.policy.as_ref().and_then(|p| p.refuse(&tool, &input)) {
+                    outbound.push(Outbound::HookReply { id, body: question_deny(&why) });
+                    return vec![HarnessEvent::Warning(format!("claude: role policy refused {tool}"))];
+                }
+                let paths = self.outside(&tool, &input);
+                if paths.is_empty() {
+                    outbound.push(Outbound::HookReply { id, body: WRITE_PASS.into() });
+                    return Vec::new();
+                }
+                let key = format!("hook-{id}");
+                self.held.insert(key.clone(), (id, paths.clone()));
+                vec![HarnessEvent::PathApprovalRequested { id: key, tool, paths }]
+            }
             Call::Other => {
                 outbound.push(Outbound::HookReply { id, body: "{}".into() });
                 Vec::new()

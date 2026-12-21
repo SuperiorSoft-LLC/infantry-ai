@@ -165,6 +165,7 @@ impl ClaudeHarness {
             timeout_sec: self.hook_timeout_sec,
             watch_url: hooks::watch_url(&req.env),
             policy_matcher: policy::Policy::from_env(&req.env).map(|p| p.matcher()),
+            path_guard: req.path_scope.as_ref().is_some_and(|s| s.enabled),
         });
         a.extend(["--settings".into(), hooks::settings(wiring.as_ref(), req.approval == ApprovalMode::AllowAll)]);
         if req.mcp.delivered().next().is_some() {
@@ -373,7 +374,7 @@ impl Harness for ClaudeHarness {
                 Ok(LaunchPlan {
                     spec,
                     stdin: Some(prompt.as_bytes().to_vec()),
-                    translator: Box::new(headless::Headless::new(req.approval).with_policy(policy::Policy::from_env(&req.env))),
+                    translator: Box::new(headless::Headless::new(req.approval).with_policy(policy::Policy::from_env(&req.env)).with_path_scope(req.path_scope.as_ref(), &req.cwd.to_string_lossy())),
                     tail: Vec::new(),
                 })
             }
@@ -393,7 +394,7 @@ impl Harness for ClaudeHarness {
                 Ok(LaunchPlan {
                     spec: spec.pty(self.pty),
                     stdin: None,
-                    translator: Box::new(interactive::Interactive::new(&session_id, req.approval, self.timings).with_policy(policy::Policy::from_env(&req.env))),
+                    translator: Box::new(interactive::Interactive::new(&session_id, req.approval, self.timings).with_policy(policy::Policy::from_env(&req.env)).with_path_scope(req.path_scope.as_ref(), &req.cwd.to_string_lossy())),
                     tail,
                 })
             }

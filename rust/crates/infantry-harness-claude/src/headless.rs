@@ -26,6 +26,12 @@ impl Headless {
         Headless { answers: Answers::new(approval), out: Vec::new(), ended: false, started: false, last_stderr: None }
     }
 
+    /// PATH-SCOPE-2: the place guard of this process.
+    pub fn with_path_scope(mut self, spec: Option<&infantry_harness::PathScopeSpec>, cwd: &str) -> Self {
+        self.answers.set_path_scope(spec, cwd);
+        self
+    }
+
     fn line(&mut self, line: &str) -> Vec<HarnessEvent> {
         let mut out = vec![HarnessEvent::Stdout(line.to_string())];
         let Ok(v) = serde_json::from_str::<Value>(line) else { return out };
@@ -86,6 +92,12 @@ impl Translator for Headless {
     fn answer(&mut self, id: &str, allow: bool) {
         let mut ob = Vec::new();
         self.answers.answer(id, allow, &mut ob);
+        self.out.extend(ob);
+    }
+
+    fn answer_path(&mut self, id: &str, choice: infantry_harness::PathChoice) {
+        let mut ob = Vec::new();
+        self.answers.answer_path(id, choice, &mut ob);
         self.out.extend(ob);
     }
 

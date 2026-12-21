@@ -19,6 +19,10 @@ pub const SETTINGS: &str = "settings";
 /// The bus event a `settings_set` emits: `{"key": ...}`.
 pub const SETTINGS_CHANGED_EVENT: &str = "settings.changed";
 
+/// PATH-SCOPE-2: turning the place guard off takes this sentence in the request's `confirm` field.
+pub const GUARD_KEY: &str = "paths.guard.enabled";
+pub const GUARD_OFF_CONFIRM: &str = "I understand agents may then write anywhere on this computer";
+
 pub struct SettingsUnit {
     pub db: Arc<Db>,
 }
@@ -220,6 +224,11 @@ impl SettingsUnit {
         Ok(changed)
     }
 
+    #[cfg(test)]
+    pub fn set_for_test(&self, key: &str, v: Value) {
+        self.set(key, Some(&v), &json!({"confirm": GUARD_OFF_CONFIRM})).unwrap();
+    }
+
     pub fn set(&self, key: &str, value: Option<&Value>, d: &Value) -> Result<(), String> {
         let scope = text(d, "scope").unwrap_or_else(|| "app".into()).to_lowercase();
         let row = if scope == "app" {
@@ -236,6 +245,18 @@ impl SettingsUnit {
                 .ok_or_else(|| format!("scope {scope} needs its target ({})", if scope == "role" { "project and role" } else { scope.as_str() }))?;
             row_key(&scope, &target, key)
         };
+        if key == GUARD_KEY && matches!(value, Some(Value::Bool(false))) || value.and_then(Value::as_str) == Some("false") && key == GUARD_KEY {
+            if text(d, "confirm").as_deref() != Some(GUARD_OFF_CONFIRM) {
+                return Err(format!("turning the place guard off needs the sentence in `confirm`: {GUARD_OFF_CONFIRM}"));
+            }
+            eprintln!("[settings] {GUARD_KEY} turned OFF (scope {scope})");
+            let _ = self.db.write(|c| {
+                c.execute(
+                    "INSERT INTO settings(key, value, updated_at) VALUES ('paths.guard.offLog', ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    rusqlite::params![json!(format!("guard turned off at app/{scope} with the confirmation sentence")).to_string(), super::now_ms()],
+                )
+            });
+        }
         let stored = value.cloned().unwrap_or(Value::Null).to_string();
         let now = super::now_ms();
         self.db
@@ -316,6 +337,23 @@ mod tests {
         assert_eq!(mail_limits(&u), MailLimits { per_sender_per_window: 3, window_ms: 300_000, max_per_thread: 7, duplicate_window_ms: 0 });
         u.set("limits.mail.perSenderPerWindow", Some(&json!(0)), &json!({})).unwrap();
         assert_eq!(mail_limits(&u).per_sender_per_window, usize::MAX, "0 = no sender limit");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn turning_the_place_guard_off_needs_the_sentence_and_leaves_a_log_row() {
+        let dir = std::env::temp_dir().join(format!("ps2-off-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(Db::open(dir.join("infantry.db")).unwrap());
+        db.write(|c| c.execute_batch("CREATE TABLE IF NOT EXISTS settings (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)")).unwrap();
+        let u = SettingsUnit { db };
+        assert!(u.set(GUARD_KEY, Some(&json!(false)), &json!({})).is_err());
+        assert!(u.set(GUARD_KEY, Some(&json!(false)), &json!({"confirm": "yes"})).is_err());
+        assert!(u.app(GUARD_KEY).is_none(), "refused: nothing stored");
+        u.set(GUARD_KEY, Some(&json!(true)), &json!({})).unwrap();
+        u.set(GUARD_KEY, Some(&json!(false)), &json!({"confirm": GUARD_OFF_CONFIRM})).unwrap();
+        assert_eq!(u.app(GUARD_KEY), Some(json!(false)));
+        assert!(u.app("paths.guard.offLog").is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

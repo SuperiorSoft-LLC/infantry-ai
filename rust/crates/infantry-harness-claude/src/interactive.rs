@@ -175,6 +175,12 @@ impl Interactive {
         self
     }
 
+    /// PATH-SCOPE-2: the place guard of this process.
+    pub fn with_path_scope(mut self, spec: Option<&infantry_harness::PathScopeSpec>, cwd: &str) -> Self {
+        self.answers.set_path_scope(spec, cwd);
+        self
+    }
+
     pub fn new(session_id: &str, approval: ApprovalMode, t: Timings) -> Self {
         Interactive {
             t,
@@ -747,6 +753,12 @@ impl Translator for Interactive {
             }
             None => true,
         }
+    }
+
+    fn answer_path(&mut self, id: &str, choice: infantry_harness::PathChoice) {
+        let mut ob = Vec::new();
+        self.answers.answer_path(id, choice, &mut ob);
+        self.out.extend(ob);
     }
 
     fn answer(&mut self, id: &str, allow: bool) {
