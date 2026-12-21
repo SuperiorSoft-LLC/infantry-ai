@@ -302,6 +302,12 @@ impl Board {
                 return Err(OrchError::Refused(format!("unknown project '{}': infantry_projects lists the project ids", take(pid, 80))));
             }
         }
+        let mut req = req;
+        // OVERLAP-RULE-1: stale-fact guard; the brief gets "exists at <file:line>" lines (or a warning) for each backticked name.
+        let root = req.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty()).and_then(|p| self.env.project_root(p));
+        if let (Some(root), Some(d)) = (root, req.description.as_mut()) {
+            *d = crate::overlap_rule::with_facts(d, &root);
+        }
         let a = self.save(req, publish)?;
         // Best effort, as MCP create always was: a missing comment table never fails the create itself.
         let _ = self.record_creator(&a.ticket.id, creator, notify);

@@ -201,6 +201,9 @@ impl BoardEnv for DaemonBoardEnv {
     fn project_known(&self, project_id: &str) -> Option<bool> {
         Some(self.projects.store.get(project_id).is_ok())
     }
+    fn project_root(&self, project_id: &str) -> Option<std::path::PathBuf> {
+        super::project_dir(&self.projects, project_id)
+    }
     fn project_json(&self, project_id: &str) -> Option<String> {
         self.projects.store.get(project_id).ok().and_then(|p| serde_json::to_string(&p).ok())
     }

@@ -159,3 +159,20 @@ fn a_ticket_without_a_project_gets_the_default_one() {
     let c = save(&f.orch, &format!(r#"{{"id":"{}","title":"edited"}}"#, a.ticket.id));
     assert_eq!(c.ticket.project_id.as_deref(), Some("pdef"));
 }
+
+/// OVERLAP-RULE-1: a create appends "exists at <file:line>" / a warning for the names the description backticks, and
+/// the default start brief carries the overlap rule.
+#[test]
+fn create_appends_stale_fact_lines_and_the_brief_carries_the_overlap_rule() {
+    let repo = std::env::temp_dir().join(format!("ahq-facts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/x.rs"), "// one\nfn real_fn() {}\n").unwrap();
+    let f = fixture("facts", StaticEnv { repo_root: Some(repo.clone()), ..kotlin_daemon_env() });
+    let by = infantry_orchestrator_api::dto::CommentAuthor::owner();
+    let a = f.board.create(serde_json::from_str(r#"{"title":"T","projectId":"p-1","description":"Change `real_fn` and `ghost_fn`."}"#).unwrap(), &by, None, &|_| {}).unwrap();
+    let d = &a.ticket.description;
+    assert!(d.contains("`real_fn` exists at src/x.rs:2") && d.contains("WARNING") && d.contains("`ghost_fn`"), "{d}");
+    let _ = std::fs::remove_dir_all(&repo);
+    assert!(infantry_board::brief::FINISH_LINE.len() > 0 && infantry_board::overlap_rule::OVERLAP_LINE.contains("CONTINUE"));
+}

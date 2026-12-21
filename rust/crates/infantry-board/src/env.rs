@@ -101,6 +101,10 @@ pub trait BoardEnv: Send + Sync {
     fn project_json(&self, _project_id: &str) -> Option<String> {
         None
     }
+    /// OVERLAP-RULE-1: the project's repo folder, searched for the names a new ticket's description backticks (None = no check).
+    fn project_root(&self, _project_id: &str) -> Option<std::path::PathBuf> {
+        None
+    }
     /// CREATE-ONE-1: whether a project with this id exists (None = no project registry here; nothing is checked).
     fn project_known(&self, _project_id: &str) -> Option<bool> {
         None
@@ -362,6 +366,8 @@ pub struct StaticEnv {
     pub agents: Vec<BoardAgent>,
     /// CREATE-ONE-1: the known project ids; None = no registry (nothing is checked).
     pub projects: Option<Vec<String>>,
+    /// OVERLAP-RULE-1: the repo folder every project reports (None = no stale-fact check).
+    pub repo_root: Option<std::path::PathBuf>,
     pub sessions_on: bool,
     pub default_provider: Option<String>,
     pub providers: Vec<ProviderFacts>,
@@ -416,6 +422,9 @@ impl StaticEnv {
 }
 
 impl BoardEnv for StaticEnv {
+    fn project_root(&self, _project_id: &str) -> Option<std::path::PathBuf> {
+        self.repo_root.clone()
+    }
     fn project_known(&self, project_id: &str) -> Option<bool> {
         self.projects.as_ref().map(|ps| ps.iter().any(|p| p == project_id))
     }

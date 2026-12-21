@@ -203,6 +203,8 @@ pub fn compose(env: &dyn BoardEnv, input: &BriefInput<'_>) -> Brief {
     }
     team.push('\n');
     team.push_str(&FINISH_LINE.replace("<id>", &row.id));
+    team.push('\n');
+    team.push_str(crate::overlap_rule::OVERLAP_LINE);
     sections.push(("team".into(), team));
     if let Some(i) = env.instructions(input.role, input.agent_id, row.project_id.as_deref()).filter(|i| !i.trim().is_empty()) {
         sections.push(("instructions".into(), i));
