@@ -544,9 +544,9 @@ fn restart_refuses_a_live_worker_a_todo_ticket_and_an_unknown_ticket() {
     let (f, l, o) = restart_setup("restart-refuse", StaticEnv { lead_mail: true, ..kotlin_daemon_env() });
     let ids = tickets(&f, 2);
     start_by(&o, &ids[0], "lead-1");
-    let live = block_on(o.restart(restart(&ids[0], false))).unwrap_err().to_string();
+    let live = block_on(o.restart(restart(&ids[0], false))).err().expect("refused").to_string();
     assert!(live.contains("live worker") && live.contains("s1"), "{live}");
-    let todo = block_on(o.restart(restart(&ids[1], false))).unwrap_err().to_string();
+    let todo = block_on(o.restart(restart(&ids[1], false))).err().expect("refused").to_string();
     assert!(todo.contains("only an in_progress ticket restarts"), "{todo}");
     assert!(block_on(o.restart(restart("nope-nope", false))).is_err());
     assert_eq!(l.n.load(Ordering::SeqCst), 1, "a refusal launches nothing");
@@ -1012,4 +1012,65 @@ mod one_path {
         tool(&d, "infantry_ticket_comment", json!({"ticketId": ids[2], "body": "commit def", "kind": "done", "complete": true}), &w).unwrap();
         assert_eq!(block_on(o.get(ids[2].clone())).unwrap().status, "done");
     }
+}
+
+/// DONE-RULE-1: the ticket's worker session `s1` (the ticket was started, so it is in_progress).
+fn done_rule_setup(tag: &str, description: &str) -> (Fixture, Arc<FakeLauncher>, Arc<Dispatcher>, infantry_board::LocalOrchestrator, String, infantry_orchestrator_api::dto::CommentAuthor) {
+    use infantry_orchestrator_api::dto::CommentAuthor;
+    let (f, l, d, o) = setup(tag, StaticEnv { lead_mail: true, ..kotlin_daemon_env() }, Duration::ZERO);
+    f.env.push_ids(&["ticket-00000001"]);
+    let body = serde_json::json!({"title": "Rule", "projectId": "p1", "agentId": "role:backend", "description": description});
+    save(&f.orch, &body.to_string());
+    start_by(&o, "ticket-00000001", "lead-1");
+    let worker = CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some("s1".into()), agent_id: None };
+    (f, l, d, o, "ticket-00000001".into(), worker)
+}
+
+fn comment_kinds(o: &infantry_board::LocalOrchestrator, id: &str) -> Vec<(String, String)> {
+    use infantry_orchestrator_api::CommentQuery;
+    block_on(o.comments(CommentQuery { ticket_id: id.into(), which: None, kind: None, limit: None })).unwrap().into_iter().map(|c| (c.kind, c.body)).collect()
+}
+
+/// DONE-RULE-1 (a): a numbered list in the description means a completing done comment must name every number.
+#[test]
+fn a_completing_done_comment_must_answer_every_numbered_item() {
+    let (_f, _l, d, o, id, worker) = done_rule_setup("done-rule-numbers", "Intro\n1. BASE: do a\n2. READ: do b\n3. RED FIRST: do c\n");
+    let err = d.complete(&id, "1: base ok. 2: read ok.", worker.clone(), true).err().expect("refused").to_string();
+    assert!(err.contains('3') && !err.contains("1, 2") && err.contains("kind issue"), "{err}");
+    assert_eq!(block_on(o.get(id.clone())).unwrap().status, "in_progress", "a refused done does not move the ticket");
+    assert!(comment_kinds(&o, &id).iter().any(|(k, b)| k == "issue" && b.contains("2: read ok")), "the refused text is kept as an issue");
+    assert!(!comment_kinds(&o, &id).iter().any(|(k, _)| k == "done"));
+    // each accepted way of naming a number
+    let ok = d.complete(&id, "1: base. item 2 read. #3 red first.", worker, true).unwrap();
+    assert!(ok.completed);
+    assert_eq!(block_on(o.get(id)).unwrap().status, "done");
+}
+
+/// DONE-RULE-1 (a): 1 must not be read out of 10 or 11.
+#[test]
+fn a_number_is_not_found_inside_a_longer_number() {
+    let (_f, _l, d, _o, id, worker) = done_rule_setup("done-rule-digits", "1. one\n2. two\n");
+    let err = d.complete(&id, "11: eleven. 12: twelve. item 20", worker, true).err().expect("refused").to_string();
+    assert!(err.contains('1') && err.contains('2'), "{err}");
+}
+
+/// DONE-RULE-1 (b): a completing done comment that says it is not done is refused and kept as an issue.
+#[test]
+fn a_completing_done_comment_that_says_not_done_is_refused() {
+    for (i, text) in ["NOT DONE: tests missing", "this is Not Complete", "two items SKIPPED", "left Unfinished"].iter().enumerate() {
+        let (_f, _l, d, o, id, worker) = done_rule_setup(&format!("done-rule-notdone-{i}"), "plain ticket, no list");
+        let err = d.complete(&id, text, worker, true).err().expect("refused").to_string();
+        assert!(err.contains("kind issue"), "{err}");
+        assert_eq!(block_on(o.get(id.clone())).unwrap().status, "in_progress");
+        assert!(comment_kinds(&o, &id).iter().any(|(k, b)| k == "issue" && b == text), "kept as an issue: {text}");
+    }
+}
+
+/// DONE-RULE-1 (c): the brief carries the finish and blocked wording.
+#[test]
+fn the_brief_tells_the_worker_not_to_complete_a_partly_done_ticket() {
+    let (_f, l, _d, _o, _id, _w) = done_rule_setup("done-rule-brief", "plain");
+    let brief = l.briefs.lock().unwrap()[0].1.clone();
+    assert!(brief.contains("If any item of the ticket is not finished or not proven: do NOT complete; post kind issue listing the finished and unfinished items and what blocks each. A ticket is done only when every item is proven."), "{brief}");
+    assert!(brief.contains("partly done"), "{brief}");
 }

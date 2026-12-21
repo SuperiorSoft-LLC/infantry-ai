@@ -1329,6 +1329,11 @@ impl Dispatcher {
         if !complete {
             return Err(OrchError::Refused("complete needs the ticket not done yet; a plain done comment goes through comment_add".into()));
         }
+        // DONE-RULE-1: a completing comment that says it is not done, or skips a numbered item, is kept as an issue.
+        if let Some(why) = crate::done_rule::refusal(&t.description, body) {
+            self.comment(&t.id, body, "issue", author)?;
+            return Err(OrchError::Refused(why));
+        }
         let sid = author.session_id.clone();
         if t.status == status::IN_PROGRESS && sid.is_some() && t.session_id == sid {
             self.done(&TicketDone { ticket_id: t.id.clone(), session_id: sid.unwrap_or_default(), summary: body.to_string(), stop_worker: false })?;

@@ -27,9 +27,11 @@ pub const LEDGER_COMMENTS: usize = 8;
 pub const FINISH_LINE: &str = "WHEN YOU ARE FINISHED: finish with ONE done comment that also completes the ticket \
 (`infantry ticket comment <id> --kind done --complete \"<summary>\"`, MCP: infantry_ticket_comment kind=done complete=true): \
 the commit sha, what changed, what you tested and did not test, any problem, and a line 'Files read: <paths>'. \
-It moves the ticket to done in the same step; no separate move is needed. The board then starts the next ticket of your lane. Then stop.";
+It moves the ticket to done in the same step; no separate move is needed. The board then starts the next ticket of your lane. Then stop. \
+If any item of the ticket is not finished or not proven: do NOT complete; post kind issue listing the finished and unfinished items and what blocks each. A ticket is done only when every item is proven.";
 
-pub const BLOCKED_LINE: &str = "If you are blocked, leave the ticket in_progress and post an issue comment saying what blocks you \
+pub const BLOCKED_LINE: &str = "If you are blocked, leave the ticket in_progress and post an issue comment saying what blocks you, \
+or what is only partly done (the items finished and not finished) \
 (pending is set by the daemon from a blocked_by link; a move there by hand is refused).";
 
 /// A composed brief.

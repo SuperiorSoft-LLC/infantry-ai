@@ -17,6 +17,7 @@ pub mod board;
 pub mod brief;
 pub mod comments;
 pub mod dispatch;
+pub mod done_rule;
 pub mod env;
 pub mod epics;
 pub mod epic_move;
