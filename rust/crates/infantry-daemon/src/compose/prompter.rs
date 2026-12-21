@@ -21,6 +21,12 @@ pub const DEFAULT_MODE: ApprovalMode = ApprovalMode::Ask;
 /// PATH-SCOPE-2 settings: the switch (default ON), the allowed folders (a list), and the card's three answers.
 pub const GUARD_KEY: &str = "paths.guard.enabled";
 pub const ALLOWED_KEY: &str = "paths.allowed";
+/// The session-scoped list of folders the owner allowed with "Allow this folder for this ticket" (survives a restart).
+pub const GRANTED_KEY: &str = "paths.granted";
+/// The env the launcher sets to the OS files root (the daemon itself does not know where the OS keeps its files).
+pub const OS_ROOT_ENV: &str = "INFANTRY_OS_FILES_ROOT";
+/// The worktree root setting PATH-SCOPE-4 will add; an app value here is allowed as soon as it exists.
+pub const WORKTREE_ROOT_KEY: &str = "paths.worktreeRoot";
 pub const GUARD_LOG: &str = "path-guard.log";
 pub const CHOICE_ONCE: &str = "Allow once";
 pub const CHOICE_FOLDER: &str = "Allow this folder for this ticket";
@@ -61,6 +67,14 @@ pub struct SessionPrompter {
     pub prompts: Arc<PendingPrompts>,
     pub settings: SettingsUnit,
     pub handle: tokio::runtime::Handle,
+    /// The folders every session may write besides its own: the OS files root and every project's directory.
+    pub roots: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+}
+
+/// The folder a file path is in (its path up to the last separator); None for a bare name.
+pub fn folder_of(path: &str) -> Option<String> {
+    let i = path.rfind(['/', '\\'])?;
+    (i > 0).then(|| path[..i].to_string())
 }
 
 /// One line of the place guard's decision log.
@@ -128,13 +142,15 @@ impl Prompter for SessionPrompter {
         let d = json!({"session": session});
         let on = self.settings.resolve(GUARD_KEY, &d);
         let enabled = !matches!(on.get("value"), Some(Value::Bool(false))) && on.get("value").and_then(Value::as_str) != Some("false");
-        let mut allowed = folder_list(&self.settings.resolve(ALLOWED_KEY, &d)["value"]);
-        if allowed.is_empty() {
-            let config = std::env::var("CLAUDE_CONFIG_DIR").ok().map(std::path::PathBuf::from).or_else(|| {
-                std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok().map(|h| std::path::Path::new(&h).join(".claude"))
-            });
-            allowed = default_allowed(cwd, &std::env::temp_dir(), config);
-        }
+        let config = std::env::var("CLAUDE_CONFIG_DIR").ok().map(std::path::PathBuf::from).or_else(|| {
+            std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok().map(|h| std::path::Path::new(&h).join(".claude"))
+        });
+        // The defaults, the OS root and every project's folder (read live), the owner's own list, the folders granted
+        // to this session: each adds, none replaces.
+        let mut allowed = default_allowed(cwd, &std::env::temp_dir(), config);
+        allowed.extend((self.roots)());
+        allowed.extend(folder_list(&self.settings.resolve(ALLOWED_KEY, &d)["value"]));
+        allowed.extend(folder_list(&self.settings.resolve(GRANTED_KEY, &d)["value"]));
         Some(infantry_harness::PathScopeSpec { enabled, allowed })
     }
 
@@ -142,6 +158,7 @@ impl Prompter for SessionPrompter {
         use infantry_harness::PathChoice;
         let (p, s, t, ps) = (self.prompts.clone(), session.to_string(), tool.to_string(), paths.to_vec());
         let dir = self.state_dir.clone();
+        let settings = SettingsUnit { db: self.settings.db.clone() };
         self.handle.spawn(async move {
             let opt = |l: &str, d: &str| PromptOption { label: l.into(), description: d.into() };
             let spec = QuestionSpec {
@@ -163,6 +180,14 @@ impl Prompter for SessionPrompter {
                 (true, _) => (PathChoice::Deny, "deny"),
                 (false, _) => (PathChoice::Deny, "deny-unanswered"),
             };
+            if choice == PathChoice::AllowFolder {
+                let mut all = folder_list(&settings.resolve(GRANTED_KEY, &json!({"session": s}))["value"]);
+                all.extend(ps.iter().filter_map(|p| folder_of(p)).filter(|f| !all.contains(f)).collect::<Vec<_>>());
+                all.dedup();
+                if let Err(e) = settings.set_scoped(GRANTED_KEY, json!(all), "session", &s) {
+                    log_guard(&dir, &format!("session={s} could not store the granted folder: {e}"));
+                }
+            }
             log_guard(&dir, &format!("session={s} tool={t} paths={} decision={word}", ps.join(";")));
             done(choice);
         });
@@ -289,7 +314,7 @@ mod tests {
                 s.lock().unwrap().push(data);
             }
         });
-        (SessionPrompter { state_dir: dir.clone(), prompts, settings: SettingsUnit { db }, handle: rt.handle().clone() }, dir, seen, rt)
+        (SessionPrompter { state_dir: dir.clone(), prompts, settings: SettingsUnit { db }, handle: rt.handle().clone(), roots: Arc::new(Vec::new) }, dir, seen, rt)
     }
 
     /// Asks the guard and answers like a client would (None = nobody answers).
@@ -343,9 +368,55 @@ mod tests {
         assert!(spec.enabled, "default ON");
         assert!(spec.allowed.iter().any(|a| a.contains("Work Files")));
         p.settings.set_for_test(ALLOWED_KEY, json!(["E:/owner-files", "F:/more"]));
-        assert_eq!(p.path_scope("s1", cwd).unwrap().allowed, vec!["E:/owner-files".to_string(), "F:/more".to_string()]);
+        let allowed = p.path_scope("s1", cwd).unwrap().allowed;
+        assert!(allowed.contains(&"E:/owner-files".to_string()) && allowed.contains(&"F:/more".to_string()));
+        assert!(allowed.iter().any(|a| a.contains("Work Files")), "paths.allowed adds to the defaults");
         p.settings.set_for_test(GUARD_KEY, json!(false));
         assert!(!p.path_scope("s1", cwd).unwrap().enabled);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_default_allowed_list_holds_the_os_root_and_every_live_project_and_paths_allowed_adds_to_it() {
+        use infantry_harness::path_scope::{PathScope, Verdict};
+        let live: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(vec!["E:/OS Files".into(), "F:/proj-a".into()]));
+        let (mut p, dir, _seen, _rt) = rig("roots", 1000);
+        let l = live.clone();
+        p.roots = Arc::new(move || l.lock().unwrap().clone());
+        let cwd = std::path::Path::new("F:/proj-a/.worktrees/t1");
+        let judge = |p: &SessionPrompter, path: &str| {
+            let spec = p.path_scope("s1", cwd).unwrap();
+            PathScope::new(spec.enabled, &spec.allowed).check(path, "F:/proj-a/.worktrees/t1")
+        };
+        assert_eq!(judge(&p, "E:/OS Files/Dev/work/x.rs"), Verdict::Allow, "OS files root");
+        assert_eq!(judge(&p, "F:/proj-a/src/a.rs"), Verdict::Allow, "a project folder");
+        assert!(matches!(judge(&p, "D:\\stuff\\a.txt"), Verdict::Outside(_)), "D:\\ is held");
+        assert!(matches!(judge(&p, "C:\\Users\\me\\notes.txt"), Verdict::Outside(_)), "the user home is held");
+        assert!(matches!(judge(&p, "G:/proj-b/a.rs"), Verdict::Outside(_)), "a project not created yet");
+        live.lock().unwrap().push("G:/proj-b".into());
+        assert_eq!(judge(&p, "G:/proj-b/a.rs"), Verdict::Allow, "a new project works at once");
+        p.settings.set_for_test(ALLOWED_KEY, json!(["H:/extra"]));
+        assert_eq!(judge(&p, "H:/extra/a"), Verdict::Allow, "paths.allowed adds");
+        assert_eq!(judge(&p, "F:/proj-a/src/a.rs"), Verdict::Allow, "and does not replace the defaults");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn allow_this_folder_survives_a_daemon_restart() {
+        let (p, dir, seen, _rt) = rig("restart", 60_000);
+        assert_eq!(ask(&p, &seen, Some(CHOICE_FOLDER)), infantry_harness::PathChoice::AllowFolder);
+        let cwd = std::path::Path::new("C:/Work Files/p");
+        assert!(p.path_scope("s1", cwd).unwrap().allowed.iter().any(|a| a == "D:\\x"), "this session sees it at once");
+        // A restart: a new prompter over the same database.
+        let again = SessionPrompter {
+            state_dir: dir.clone(),
+            prompts: p.prompts.clone(),
+            settings: SettingsUnit { db: p.settings.db.clone() },
+            handle: p.handle.clone(),
+            roots: Arc::new(Vec::new),
+        };
+        assert!(again.path_scope("s1", cwd).unwrap().allowed.iter().any(|a| a == "D:\\x"), "still allowed after the restart");
+        assert!(!again.path_scope("other-session", cwd).unwrap().allowed.iter().any(|a| a == "D:\\x"), "only for that session");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -383,6 +383,17 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         prompts: prompts.clone(),
         settings: settings::SettingsUnit { db: db.clone() },
         handle: handle.clone(),
+        roots: {
+            // The OS files root (the launcher sets it), the worktree root (PATH-SCOPE-4's setting, a seam until it lands) and
+            // every project's directory, read at each ask so a new project is allowed at once.
+            let (projects, s) = (projects.clone(), settings::SettingsUnit { db: db.clone() });
+            Arc::new(move || {
+                let mut v: Vec<String> = crate::auth::env(prompter::OS_ROOT_ENV).into_iter().collect();
+                v.extend(s.app(prompter::WORKTREE_ROOT_KEY).and_then(|x| x.as_str().map(String::from)));
+                v.extend(projects.store.list().into_iter().map(|p| p.directory));
+                v.into_iter().map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect()
+            })
+        },
     }));
     // NEEDS-INPUT-1: the `session.needs_input` / `session.input_answered` hook events and the PM routing of a card.
     needs_input::wire(&prompts, &daemon, &db, &env, &bus);

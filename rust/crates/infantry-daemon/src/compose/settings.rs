@@ -229,6 +229,11 @@ impl SettingsUnit {
         self.set(key, Some(&v), &json!({"confirm": GUARD_OFF_CONFIRM})).unwrap();
     }
 
+    /// Sets [key] at a scope ([scope] = `session`, `project`; [target] = its id).
+    pub fn set_scoped(&self, key: &str, value: Value, scope: &str, target: &str) -> Result<(), String> {
+        self.set(key, Some(&value), &json!({"scope": scope, scope: target}))
+    }
+
     pub fn set(&self, key: &str, value: Option<&Value>, d: &Value) -> Result<(), String> {
         let scope = text(d, "scope").unwrap_or_else(|| "app".into()).to_lowercase();
         let row = if scope == "app" {
