@@ -13,7 +13,9 @@ fn exe() -> &'static str {
 
 /// A fresh `<root>/allowed` and `<root>/forbidden` under cargo's test folder (the build root, never D:; never a folder a session was granted).
 fn arena(name: &str) -> (PathBuf, PathBuf, PathBuf) {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("wall1-{name}-{}", std::process::id()));
+    // INFANTRY_WALL_TEST_TMP: a folder the Low test process may write (cargo's own tmp can carry a Medium label).
+    let base = std::env::var_os("INFANTRY_WALL_TEST_TMP").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")));
+    let root = base.join(format!("wall1-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (a, f) = (root.join("allowed"), root.join("forbidden"));
     std::fs::create_dir_all(&a).unwrap();
@@ -350,5 +352,48 @@ fn a_walled_program_still_draws_in_a_pseudo_console() {
     assert!(plain.contains("PTYPLAIN"), "control: unwalled draws in the pty, got {plain:?}");
     let walled = conpty::drawn_by(&format!("\"{}\" --allow \"{}\" -- powershell -NoProfile -Command \"Write-Host PTYWALLED; Start-Sleep 3\"", exe(), a.display()), 15);
     assert!(walled.contains("PTYWALLED"), "a walled program drew nothing in the pseudo-console: {walled:?}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// WALL-OFF-1: Git's shell started by its fixed path (not through the variable) is swapped for the private copy.
+#[test]
+fn a_leading_git_shell_in_the_command_line_is_swapped_for_the_private_copy_and_nothing_else() {
+    let git = Path::new(r"C:\Program Files\Git");
+    let private = Path::new(r"C:\os\wall-msys\usr\bin");
+    let sw = |l: &str| infantry_wall::swap_git_shell(l, git, private);
+    assert_eq!(sw(r#""C:\Program Files\Git\usr\bin\bash.exe" -c "echo hi""#), r#""C:\os\wall-msys\usr\bin\bash.exe" -c "echo hi""#);
+    assert_eq!(sw(r#"c:\program files\git\bin\sh.exe -c x"#), r#""C:\os\wall-msys\usr\bin\sh.exe" -c x"#.to_string().replace("C:\\os", "C:\\os"));
+    assert_eq!(sw("cmd /c echo hi"), "cmd /c echo hi", "another program is left as written");
+    assert_eq!(sw(r#"C:\Program Files\Git\usr\bin\bash.exe.bak x"#), r#"C:\Program Files\Git\usr\bin\bash.exe.bak x"#, "only the exact program");
+    assert_eq!(sw(r#"cmd /c "C:\Program Files\Git\usr\bin\bash.exe" -c x"#), r#"cmd /c "C:\Program Files\Git\usr\bin\bash.exe" -c x"#, "only a leading program");
+}
+
+/// WALL-OFF-1: the case the first fix missed: Git's bash started by its FIXED PATH (a hook, a script, a tool that does not read
+/// CLAUDE_CODE_GIT_BASH_PATH) while another Git Bash is open. The wall's tree gets the private runtime there too, and the
+/// private copy is used even when the wrapper itself runs Low and cannot mark it read-only (os error 1299).
+#[test]
+fn a_walled_git_bash_started_by_its_fixed_path_beside_an_open_one_works() {
+    let real_bash = Path::new(r"C:\Program Files\Git\usr\bin\bash.exe");
+    if !real_bash.is_file() {
+        eprintln!("skipped: no Git for Windows");
+        return;
+    }
+    let (root, a, f) = arena("msysfixed");
+    let mut open = Command::new(real_bash).args(["-c", "read x"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let o = Command::new(exe())
+        .arg("--allow").arg(&a)
+        .arg("--msys-dir").arg(root.join("msys"))
+        .arg("--")
+        .raw_arg(format!("\"{}\" -c \"echo fixed-path-ok; echo x > /c/bos-wall-never/x\"", real_bash.display()))
+        .env_remove("CLAUDE_CODE_GIT_BASH_PATH")
+        .output()
+        .unwrap();
+    drop(open.stdin.take());
+    let _ = open.wait();
+    let out = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(out.contains("fixed-path-ok"), "walled bash by its fixed path did not start beside an open one: {out}");
+    assert!(!out.contains("NtCreateDirectoryObject"), "{out}");
+    assert!(std::fs::read_dir(&f).unwrap().next().is_none(), "the wall must still hold");
     let _ = std::fs::remove_dir_all(root);
 }

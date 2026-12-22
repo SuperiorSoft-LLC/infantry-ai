@@ -70,16 +70,33 @@ fn real() -> i32 {
     }
     // WALL-2: run the walled tree's Git Bash from a private copy of the msys runtime (its own shared-object namespace), so
     // it starts while an unwalled Git Bash is open. Off unless the caller names a folder (`--msys-dir` or INFANTRY_WALL_MSYS_DIR).
+    let mut private: Option<(std::path::PathBuf, std::path::PathBuf)> = None;
     if let Some(dir) = msys_dir.or_else(|| std::env::var_os("INFANTRY_WALL_MSYS_DIR").map(Into::into)) {
         if let Some(bash) = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH").filter(|v| !v.is_empty()).map(std::path::PathBuf::from).or_else(find_git_bash).and_then(|b| git_root_of_bash(&b).map(|r| (b, r))) {
             match private_msys(&bash.1, &dir) {
-                Ok(p) => std::env::set_var("CLAUDE_CODE_GIT_BASH_PATH", p),
+                Ok(p) => {
+                    std::env::set_var("CLAUDE_CODE_GIT_BASH_PATH", &p);
+                    // WALL-OFF-1: every msys program the walled tree starts by name (bash, sh, sed ...) is the private copy.
+                    if let Some(bin) = p.parent() {
+                        let old = std::env::var_os("PATH").unwrap_or_default();
+                        let mut paths = vec![bin.to_path_buf()];
+                        paths.extend(std::env::split_paths(&old));
+                        if let Ok(joined) = std::env::join_paths(paths) {
+                            std::env::set_var("PATH", joined);
+                        }
+                        private = Some((bash.1.clone(), bin.to_path_buf()));
+                    }
+                }
                 Err(e) => eprintln!("infantry-wall-exec: warning: no private msys runtime ({e}); a walled Git Bash may fail while another is open"),
             }
         }
     }
     // The wrapped command goes on as written (see raw_tail_after_dashes); the quoted join is only the fallback.
-    let line = raw_tail_after_dashes().unwrap_or_else(|| args.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" "));
+    let mut line = raw_tail_after_dashes().unwrap_or_else(|| args.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" "));
+    // Git's own shell started by its fixed path would use the runtime a Medium Git Bash may hold: use the private copy.
+    if let Some((root, bin)) = &private {
+        line = swap_git_shell(&line, root, bin);
+    }
     match run_walled(mode, &line, cwd.as_deref()) {
         Ok(c) => c as i32,
         Err(e) => { eprintln!("infantry-wall-exec: {e}"); 125 }

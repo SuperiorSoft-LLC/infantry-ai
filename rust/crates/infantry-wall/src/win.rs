@@ -462,7 +462,12 @@ pub fn private_msys(git_root: &Path, dest: &Path) -> io::Result<std::path::PathB
     std::fs::create_dir_all(&dst_bin)?;
     // WALL-3: the copy sits inside the OS folder, which the wall may write; mark it Medium BEFORE the copy so nothing in it
     // is writable by the walled tree (read and execute only). Never marked Low-writable.
-    unsafe { label_medium(dest)? };
+    // The hardening (read and execute only for the wall) needs a caller at Medium or above: a wrapper started from a Low-labelled
+    // folder (any build run out of the OS folder) is itself Low and the system refuses the label (os error 1299). That must not
+    // cost the walled tree its private runtime (WALL-OFF-1): the copy is used all the same and the warning says what is missing.
+    if let Err(e) = unsafe { label_medium(dest) } {
+        eprintln!("infantry-wall-exec: warning: the private msys copy could not be marked read-only ({e}); it is used as it is");
+    }
     for e in std::fs::read_dir(&src_bin)? {
         let p = e?.path();
         if p.is_file() {
@@ -483,6 +488,31 @@ pub fn private_msys(git_root: &Path, dest: &Path) -> io::Result<std::path::PathB
     std::fs::write(dest.join("etc").join("fstab"), fstab)?;
     std::fs::write(&stamp_file, stamp)?;
     Ok(dst_bin.join("bash.exe"))
+}
+
+/// WALL-OFF-1: the command line with a leading Git `bash.exe` / `sh.exe` (by its fixed path, quoted or not) replaced by the same
+/// program of the private runtime, so a walled tree that starts Git's shell by its absolute path does not hit the Medium
+/// runtime's shared-object namespace. Anything else is returned as it was.
+pub fn swap_git_shell(line: &str, git_root: &Path, private_bin: &Path) -> String {
+    let t = line.trim_start();
+    let (quoted, rest) = match t.strip_prefix('"') {
+        Some(r) => (true, r),
+        None => (false, t),
+    };
+    for dir in [git_root.join("usr").join("bin"), git_root.join("bin")] {
+        for prog in ["bash.exe", "sh.exe"] {
+            let real = dir.join(prog).display().to_string();
+            if rest.len() >= real.len() && rest.is_char_boundary(real.len()) && rest[..real.len()].eq_ignore_ascii_case(&real) {
+                let after = &rest[real.len()..];
+                let after = if quoted { after.strip_prefix('"').unwrap_or(after) } else { after };
+                if !quoted && !(after.is_empty() || after.starts_with(' ')) {
+                    continue;
+                }
+                return format!("\"{}\"{after}", private_bin.join(prog).display());
+            }
+        }
+    }
+    line.to_string()
 }
 
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
