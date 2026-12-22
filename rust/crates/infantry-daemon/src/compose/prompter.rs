@@ -60,8 +60,8 @@ fn opened() -> &'static std::sync::Mutex<std::collections::HashMap<String, Vec<s
 fn open_for_session(session: &str, paths: &[String], log_dir: &std::path::Path) {
     for p in paths {
         let path = std::path::Path::new(p);
-        // The folder the write lands in (the nearest one that exists).
-        let Some(dir) = path.ancestors().find(|a| a.is_dir()) else { continue };
+        // The folder the write lands in; a folder that does not exist yet is not opened (the wall refuses to make it).
+        let dir = if path.is_dir() { path } else { match path.parent() { Some(d) if d.is_dir() => d, _ => continue } };
         match infantry_wall::ensure_grant(dir) {
             Ok(()) => {
                 let mut m = opened().lock().unwrap();

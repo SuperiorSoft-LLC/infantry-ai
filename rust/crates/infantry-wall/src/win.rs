@@ -253,10 +253,38 @@ fn has_user_write_owner(dir: &Path) -> bool {
 /// Grant once: a folder that already carries the ACE and label is left alone; a folder that does not exist is skipped.
 pub fn ensure_grant(dir: &Path) -> io::Result<()> {
     // Never make a folder here: an allowed entry that does not exist (a stale project path) is not the wall's to create.
-    if !dir.is_dir() || is_granted(dir) {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    // A whole drive is never marked (an allowed folder is a folder), and a drive whose file system keeps no ACLs or labels
+    // (FAT, exFAT) cannot be marked at all: the call is refused before anything is touched.
+    if dir.parent().is_none_or(|p| p.as_os_str().is_empty()) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "a drive root is never opened for a session"));
+    }
+    if !volume_has_acls(dir) {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "this drive keeps no ACLs: the wall cannot mark a folder on it"));
+    }
+    if is_granted(dir) {
         return Ok(());
     }
     grant(dir, Mode::Low)
+}
+
+/// False for a path on a drive whose file system keeps no ACLs (FAT, exFAT). Anything else (also a path with no drive letter)
+/// is true.
+pub fn volume_has_acls(path: &Path) -> bool {
+    const FILE_PERSISTENT_ACLS: u32 = 0x8;
+    let s = path.display().to_string();
+    let b = s.as_bytes();
+    if b.len() < 2 || b[1] != b':' || !b[0].is_ascii_alphabetic() {
+        return true;
+    }
+    let root = format!("{}:\\", b[0] as char);
+    let mut flags = 0u32;
+    unsafe {
+        let ok = GetVolumeInformationW(wide(&root).as_ptr(), null_mut(), 0, null_mut(), null_mut(), &mut flags, null_mut(), 0);
+        ok == 0 || flags & FILE_PERSISTENT_ACLS != 0
+    }
 }
 
 /// Close `dir` again: the Low label comes off, and so does the one WRITE_OWNER ACE [grant] added for the owner (the

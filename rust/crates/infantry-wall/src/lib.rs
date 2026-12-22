@@ -18,6 +18,10 @@ pub fn ensure_grant(_dir: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 #[cfg(not(windows))]
+pub fn volume_has_acls(_path: &std::path::Path) -> bool {
+    true
+}
+#[cfg(not(windows))]
 pub fn revoke(_dir: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }

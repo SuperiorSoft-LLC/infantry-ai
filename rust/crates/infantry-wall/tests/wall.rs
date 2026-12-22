@@ -162,3 +162,13 @@ fn git_bash_and_git_still_run_inside_the_wall() {
     assert!(String::from_utf8_lossy(&o.stdout).contains("bash-ok"), "{err}");
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_drive_root_and_a_drive_without_acls_are_never_marked() {
+    // The owner's D: is exFAT. Marking must be refused before anything is touched (these calls only read).
+    assert!(infantry_wall::ensure_grant(Path::new("C:\\")).is_err(), "a drive root is never opened");
+    for drive in infantry_wall::uncovered_volumes() {
+        assert!(!infantry_wall::volume_has_acls(Path::new(&format!("{drive}anything"))), "{drive}");
+    }
+    assert!(infantry_wall::volume_has_acls(Path::new(env!("CARGO_TARGET_TMPDIR"))), "the build root is NTFS");
+}
