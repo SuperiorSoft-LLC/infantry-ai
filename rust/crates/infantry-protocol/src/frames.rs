@@ -197,6 +197,9 @@ pub const TICKET_START_NEXT: &str = "ticket_start_next";
 pub const SETTINGS_GET: &str = "settings_get";
 pub const SETTINGS_SET: &str = "settings_set";
 pub const SETTINGS: &str = "settings";
+pub const WALL_GET: &str = "wall_get";
+pub const WALL_SET: &str = "wall_set";
+pub const WALL: &str = "wall";
 pub const NOTIFY_KINDS: &str = "notify_kinds";
 pub const NOTIFY_KINDS_LIST: &str = "notify_kinds_list";
 pub const NOTIFY_KIND_SET: &str = "notify_kind_set";
@@ -530,6 +533,9 @@ pub const ALL: &[&str] = &[
     SETTINGS_GET,
     SETTINGS_SET,
     SETTINGS,
+    WALL_GET,
+    WALL_SET,
+    WALL,
     NOTIFY_KINDS,
     NOTIFY_KINDS_LIST,
     NOTIFY_KIND_SET,

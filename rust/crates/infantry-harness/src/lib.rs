@@ -186,11 +186,13 @@ pub struct LaunchRequest {
     pub path_scope: Option<PathScopeSpec>,
 }
 
-/// The place guard a session runs with: the switch and the allowed folders (both settings, per computer).
+/// The place guard a session runs with: the switch and the allowed folders (both settings, per computer), and (WALL-OFF-1)
+/// whether the OS wall is on for THIS session. The wall is off unless the owner turned it on for the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathScopeSpec {
     pub enabled: bool,
     pub allowed: Vec<String>,
+    pub wall: bool,
 }
 
 /// The owner's answer to a held write outside the allowed folders.

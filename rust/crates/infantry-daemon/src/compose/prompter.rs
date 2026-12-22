@@ -32,6 +32,8 @@ pub const LEGACY_PROJECTS_KEY: &str = "paths.legacyProjectFolders";
 pub const GUARD_LOG: &str = "path-guard.log";
 pub const CHOICE_ONCE: &str = "Allow once";
 pub const CHOICE_DENY: &str = "Deny";
+pub const CHOICE_RESTART_OFF: &str = "Restart with the wall off";
+pub const CHOICE_KEEP: &str = "Keep waiting";
 
 /// A folder list setting: a JSON array of strings, or one folder per line.
 pub fn folder_list(v: &Value) -> Vec<String> {
@@ -105,6 +107,24 @@ pub struct SessionPrompter {
     pub roots: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// PATH-SCOPE-3: a session's (agent role, ticket id), for the guard card.
     pub who: Arc<dyn Fn(&str) -> (Option<String>, Option<String>) + Send + Sync>,
+    /// WALL-OFF-1: the per-chat wall's bookkeeping, log and restart door.
+    pub wall: WallParts,
+}
+
+/// WALL-OFF-1: what the wall needs besides the settings: which labels a chat added, the readable log, and how to restart a chat.
+#[derive(Clone)]
+pub struct WallParts {
+    pub book: Arc<super::wall_state::WallBook>,
+    pub log: super::wall_state::WallLog,
+    /// Restarts a session (the owner's answer on the "restart with the wall off" card).
+    pub restart: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+impl WallParts {
+    #[cfg(test)]
+    pub fn for_test(dir: &std::path::Path) -> Self {
+        WallParts { book: Arc::new(super::wall_state::WallBook::with_labels(None, Box::new(super::wall_state::NothingExists))), log: super::wall_state::WallLog::new(dir.join("walllog")), restart: Arc::new(|_| {}) }
+    }
 }
 
 /// What a guarded tool wants, for the card: `write` or `run`. (The card's wire value also allows `worktree`; core never
@@ -195,7 +215,23 @@ impl Prompter for SessionPrompter {
         let mut allowed = default_allowed(cwd, &std::env::temp_dir(), config);
         allowed.extend((self.roots)());
         allowed.extend(folder_list(&self.settings.resolve(ALLOWED_KEY, &d)["value"]));
-        Some(infantry_harness::PathScopeSpec { enabled, allowed })
+        // WALL-OFF-1: the OS wall is on only for a chat the owner turned it on for. Every other chat: no wrapper, no labels.
+        let wall = super::wall_state::wall_on(&self.settings, session);
+        if wall {
+            let rep = self.wall.book.start(session, &allowed);
+            let list = |v: &[std::path::PathBuf]| v.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("; ");
+            let took = rep.took.iter().map(|(d, t)| format!("{} {} ms", d.display(), t.as_millis())).collect::<Vec<_>>().join("; ");
+            self.wall.log.line(session, &format!("event=walled folders=[{}] newly-labelled=[{}] labelling-took=[{took}]", list(&rep.walled), list(&rep.added)));
+            for (f, why) in &rep.skipped {
+                self.wall.log.line(session, &format!("event=not-walled folder={f} reason={why}"));
+            }
+        } else {
+            // Not walled (any more): take away what this chat's wall added earlier, so an off chat leaves nothing behind.
+            for (dir, res) in self.wall.book.release(session) {
+                self.wall.log.line(session, &format!("event=unwalled folder={} result={}", dir.display(), res.unwrap_or_else(|e| format!("could not remove the label: {e}"))));
+            }
+        }
+        Some(infantry_harness::PathScopeSpec { enabled, allowed, wall })
     }
 
     fn path_approval(&self, session: &str, tool: &str, paths: &[String], done: Box<dyn FnOnce(infantry_harness::PathChoice) + Send>) {
@@ -205,6 +241,7 @@ impl Prompter for SessionPrompter {
         let (agent, ticket) = (self.who)(session);
         let off = self.settings.resolve(GUARD_KEY, &json!({"session": session}));
         let guard_off = matches!(off.get("value"), Some(Value::Bool(false))) || off.get("value").and_then(Value::as_str) == Some("false");
+        let (walled, wall_log) = (super::wall_state::wall_on(&self.settings, session), self.wall.log.clone());
         self.handle.spawn(async move {
             let opt = |l: &str, d: &str| PromptOption { label: l.into(), description: d.into() };
             let spec = QuestionSpec {
@@ -226,8 +263,13 @@ impl Prompter for SessionPrompter {
                 (false, _) => (PathChoice::Deny, "deny-unanswered"),
             };
             log_guard(&dir, &format!("session={s} tool={t} paths={} decision={word}", ps.join(";")));
+            if walled {
+                // WALL-OFF-1: what the walled chat tried and what was answered (tool and folders: never the content written).
+                wall_log.line(&s, &format!("event={} tool={t} paths={}", if matches!(choice, PathChoice::AllowOnce) { "opened-by-owner" } else { "blocked" }, ps.join(";")));
+            }
             // WALL-1: the OS wall refuses what the owner has not opened. A yes opens the folder for the rest of the session.
-            if matches!(choice, PathChoice::AllowOnce) {
+            // Only a walled chat has a wall to open: another chat's yes labels nothing.
+            if walled && matches!(choice, PathChoice::AllowOnce) {
                 open_for_session(&s, &ps, &dir);
             }
             done(choice);
@@ -256,7 +298,42 @@ impl Prompter for SessionPrompter {
         }
     }
 
+    fn wall_note(&self, session: &str, line: &str) {
+        self.wall.log.line(session, line);
+    }
+
+    fn wall_silent(&self, session: &str, reason: &str) {
+        let (p, s, log, restart, settings) = (self.prompts.clone(), session.to_string(), self.wall.log.clone(), self.wall.restart.clone(), SettingsUnit { db: self.settings.db.clone() });
+        log.line(session, &format!("event=silent reason={reason}"));
+        let (path, reason) = (log.path().display().to_string(), reason.to_string());
+        self.handle.spawn(async move {
+            let opt = |l: &str, d: &str| PromptOption { label: l.into(), description: d.into() };
+            let spec = QuestionSpec {
+                question: format!("This chat has the wall on and has shown nothing yet. {reason} The wall log is at {path}. Restart it with the wall off?"),
+                options: vec![
+                    opt(CHOICE_RESTART_OFF, "Turn the wall off for this chat and start it again."),
+                    opt(CHOICE_KEEP, "Keep the wall on and keep waiting."),
+                ],
+                multi_select: false,
+                allow_other: false,
+                timeout_ms: None,
+                recommended: Some(CHOICE_RESTART_OFF.into()),
+                guard: None,
+            };
+            let a = p.ask_question(&s, &spec).await;
+            if a.answered && a.answers.first().map(String::as_str) == Some(CHOICE_RESTART_OFF) {
+                // The owner answered this card (a card answers only to the owner's own client): the switch goes off for this chat.
+                let _ = settings.set_scoped(super::wall_state::WALL_KEY, json!(false), "session", &s);
+                log.line(&s, "event=switch on=false by=owner (answered the silent-chat card); restarting the chat");
+                restart(&s);
+            }
+        });
+    }
+
     fn end(&self, session: &str) {
+        for (dir, res) in self.wall.book.release(session) {
+            self.wall.log.line(session, &format!("event=ended folder={} result={}", dir.display(), res.unwrap_or_else(|e| format!("could not remove the label: {e}"))));
+        }
         close_for_session(session, &self.state_dir);
         self.prompts.end_session(session);
     }
@@ -286,7 +363,7 @@ mod tests {
         let frames: Frames = Arc::default();
         let sink = frames.clone();
         prompts.set_sink(move |ty, data, _session| sink.lock().unwrap().push((ty.to_string(), data)));
-        (SessionPrompter { state_dir: dir.clone(), roots: Arc::new(Vec::new), who: Arc::new(|_| (None, None)), prompts, settings: SettingsUnit { db }, handle: tokio::runtime::Handle::current() }, frames, dir)
+        (SessionPrompter { state_dir: dir.clone(), roots: Arc::new(Vec::new), who: Arc::new(|_| (None, None)), prompts, settings: SettingsUnit { db }, handle: tokio::runtime::Handle::current(), wall: WallParts::for_test(&dir) }, frames, dir)
     }
 
     /// A `settings_set` through the unit's own frame, as a client sends it.
@@ -378,7 +455,7 @@ mod tests {
                 s.lock().unwrap().push(data);
             }
         });
-        (SessionPrompter { state_dir: dir.clone(), prompts, settings: SettingsUnit { db }, handle: rt.handle().clone(), roots: Arc::new(Vec::new), who: Arc::new(|_| (None, None)) }, dir, seen, rt)
+        (SessionPrompter { state_dir: dir.clone(), prompts, settings: SettingsUnit { db }, handle: rt.handle().clone(), roots: Arc::new(Vec::new), who: Arc::new(|_| (None, None)), wall: WallParts::for_test(&dir) }, dir, seen, rt)
     }
 
     /// Asks the guard and answers like a client would (None = nobody answers).
@@ -420,6 +497,25 @@ mod tests {
         let (p, dir, seen, _rt) = rig("to", 150);
         assert_eq!(ask(&p, &seen, None), infantry_harness::PathChoice::Deny);
         assert!(std::fs::read_to_string(dir.join(GUARD_LOG)).unwrap().contains("decision=deny"), "the card's recommended answer is Deny, so a timeout denies");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_wall_is_off_by_default_on_for_the_chosen_chat_only_and_logged() {
+        use super::super::wall_state::WALL_KEY;
+        let (p, dir, _seen, _rt) = rig("wall", 1000);
+        let cwd = std::path::Path::new("C:/Work Files/p");
+        assert!(!p.path_scope("s1", cwd).unwrap().wall, "default: no wall, no wrapper, no labels");
+        let ctx = FrameCtx { conn_id: 1, owner: true, bus: EventBus::new(8) };
+        p.settings.handle(&Envelope::new(SETTINGS_SET, json!({"key": WALL_KEY, "value": true, "scope": "session", "session": "s1"}).to_string()), &ctx).unwrap();
+        let on = p.path_scope("s1", cwd).unwrap();
+        assert!(on.wall && on.enabled, "the chosen chat is walled");
+        assert!(!p.path_scope("s2", cwd).unwrap().wall, "every other chat is exactly as before");
+        let log = p.wall.log.tail("s1").join("\n");
+        assert!(log.contains("event=walled") && log.contains("folders=["), "{log}");
+        assert!(p.wall.log.tail("s2").is_empty(), "an off chat writes nothing to the wall log");
+        p.settings.handle(&Envelope::new(SETTINGS_SET, json!({"key": WALL_KEY, "value": false, "scope": "session", "session": "s1"}).to_string()), &ctx).unwrap();
+        assert!(!p.path_scope("s1", cwd).unwrap().wall, "and off again");
         let _ = std::fs::remove_dir_all(dir);
     }
 

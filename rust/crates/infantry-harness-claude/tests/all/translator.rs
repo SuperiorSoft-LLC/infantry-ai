@@ -1060,7 +1060,7 @@ fn headless_ask_user_question_waits_for_the_answer_and_returns_it_to_the_tool() 
 // ---- PATH-SCOPE-2: the write-tool place guard ----
 
 fn guarded() -> Headless {
-    let spec = infantry_harness::PathScopeSpec { enabled: true, allowed: vec!["C:/Work Files".into()] };
+    let spec = infantry_harness::PathScopeSpec { enabled: true, wall: false, allowed: vec!["C:/Work Files".into()] };
     Headless::new(ApprovalMode::AllowAll).with_path_scope(Some(&spec), "C:/Work Files/p")
 }
 
@@ -1110,7 +1110,7 @@ fn allow_once_covers_only_that_write() {
 
 #[test]
 fn guard_off_or_unwired_never_holds() {
-    let off = infantry_harness::PathScopeSpec { enabled: false, allowed: vec![] };
+    let off = infantry_harness::PathScopeSpec { enabled: false, wall: false, allowed: vec![] };
     let mut t = Headless::new(ApprovalMode::AllowAll).with_path_scope(Some(&off), "C:/");
     assert!(t.feed(TranslatorInput::Hook { id: 1, body: write_call("D:/x") }).is_empty());
     let mut t = Headless::new(ApprovalMode::AllowAll);

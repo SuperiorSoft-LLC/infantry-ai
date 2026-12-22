@@ -82,7 +82,7 @@ impl Harness for Driven {
         let runner = req.runner.clone();
         let (tx, rx) = mpsc::unbounded_channel();
         let state = Arc::new(State::default());
-        let worker = Worker { harness: self.harness.clone(), runner, req, sink, state: state.clone(), discard_end: false, back: tx.downgrade() };
+        let worker = Worker { harness: self.harness.clone(), runner, req, sink, state: state.clone(), discard_end: false, back: tx.downgrade(), walled: std::cell::Cell::new(false), watch: None };
         std::thread::Builder::new()
             .name(format!("infantry-harness-{}", self.harness.id()))
             .spawn(move || worker.run(rx))
@@ -165,9 +165,64 @@ struct Worker {
     discard_end: bool,
     /// This worker's own command channel (weak: the session's drop still ends the worker): an owner's answer comes back on it.
     back: mpsc::WeakUnboundedSender<Cmd>,
+    /// WALL-OFF-1: this session's process tree runs inside the OS wall (set when the driver is made).
+    walled: std::cell::Cell<bool>,
+    /// WALL-OFF-1: what a walled chat has drawn since its turn started.
+    watch: Option<WallWatch>,
 }
 
+/// WALL-OFF-1: the silent-chat watch of a walled chat. Only the kind, size and time of output are kept, never its text.
+struct WallWatch {
+    since: Instant,
+    drew: bool,
+    warned: bool,
+    last: Option<(&'static str, usize, Duration)>,
+}
+
+impl WallWatch {
+    fn note(&mut self, kind: &'static str, bytes: usize) {
+        self.drew = true;
+        self.last = Some((kind, bytes, self.since.elapsed()));
+    }
+}
+
+/// How long a walled chat may draw nothing before it says so: the setting `limits.wall.silentSeconds`, read by the daemon at
+/// the start; this is the value when the harness is built without one.
+pub const WALL_SILENT_DEFAULT: Duration = Duration::from_secs(60);
+
 impl Worker {
+    fn wall_note(&self, line: &str) {
+        if let Some(p) = self.req.prompter.as_ref() {
+            p.wall_note(&self.req.session_id, line);
+        }
+    }
+
+    /// WALL-OFF-1: a walled chat that has drawn nothing within the silent window says so once: the log gets the reason and the
+    /// chat gets a card with the log path and an offer to restart it with the wall off.
+    fn check_silent(&mut self, d: &HarnessDriver) {
+        let Some(w) = self.watch.as_mut() else { return };
+        if w.drew || w.warned || w.since.elapsed() < WALL_SILENT_DEFAULT {
+            return;
+        }
+        w.warned = true;
+        let secs = w.since.elapsed().as_secs();
+        let reason = if d.proc_id().is_some() {
+            format!("Its program is running but has drawn nothing for {secs} s, so the wall may be blocking it.")
+        } else {
+            format!("Its program is not running any more (it stopped within {secs} s with nothing drawn).")
+        };
+        if let Some(p) = self.req.prompter.clone() {
+            p.wall_silent(&self.req.session_id, &reason);
+        }
+    }
+
+    fn last_output_text(&self) -> String {
+        match self.watch.as_ref().and_then(|w| w.last) {
+            Some((kind, bytes, at)) => format!("last-output kind={kind} bytes={bytes} at=+{}s", at.as_secs()),
+            None => "last-output none".to_string(),
+        }
+    }
+
     fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>) {
         let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(rt) => rt,
@@ -195,7 +250,12 @@ impl Worker {
                 match cmd {
                     Some(Cmd::Turn(turn, reply)) => {
                         let d = driver.get_or_insert_with(|| self.driver(turn.resume.clone()));
-                        let _ = reply.send(self.start(d, &turn.prompt).await);
+                        let started = self.start(d, &turn.prompt).await;
+                        if started.is_ok() && self.walled.get() {
+                            self.wall_note(&format!("event=turn-started pid={}", d.pid().map(|p| p.to_string()).unwrap_or_else(|| "?".into())));
+                            self.watch = Some(WallWatch { since: Instant::now(), drew: false, warned: false, last: None });
+                        }
+                        let _ = reply.send(started);
                     }
                     Some(Cmd::Interrupt) => {
                         if let Some(d) = driver.as_mut() {
@@ -249,6 +309,7 @@ impl Worker {
                         if let Some(d) = driver.as_mut() {
                             let evs = d.poll(POLL_STEP).await;
                             self.forward(d, evs).await;
+                            self.check_silent(d);
                         }
                     }
                 }
@@ -266,15 +327,16 @@ impl Worker {
         base.model = self.req.model.clone();
         base.effort = self.req.effort.clone();
         base.context_limit = self.req.context_limit;
-        // With no prompter nobody can answer an ask: such a session runs as it always did (allow all).
+        // APPROVAL-FAIL-CLOSED: with no prompter nobody can answer an ask, so the session is Deny (read only), never Allow-All.
         // PLAN-MODE-1: plan mode is never widened, prompter or not.
-        base.approval = if self.req.prompter.is_some() || self.req.approval == ApprovalMode::Plan { self.req.approval } else { ApprovalMode::AllowAll };
+        base.approval = effective_approval(self.req.prompter.is_some(), self.req.approval);
         base.resume = resume;
         base.env_remove = ENV_REMOVE.map(String::from).to_vec();
         base.env = self.req.env.clone();
         base.mcp = self.req.mcp.clone();
         base.program = self.req.program.clone();
         base.path_scope = self.req.prompter.as_ref().and_then(|p| p.path_scope(&self.req.session_id, &self.req.cwd));
+        self.walled.set(base.path_scope.as_ref().is_some_and(|s| s.wall));
         let runner: Arc<dyn Runner> = self.runner.clone();
         HarnessDriver::new(self.harness.clone(), runner, base)
     }
@@ -306,9 +368,24 @@ impl Worker {
         for e in evs {
             match e {
                 Ev::ProviderSession(id) => self.sink.emit(HarnessEvent::ProviderSession(id)),
-                Ev::Text(t) | Ev::TextDelta(t) => self.sink.emit(HarnessEvent::Text(t)),
-                Ev::Stdout(l) => self.sink.emit(HarnessEvent::Stdout(l)),
-                Ev::Stderr(l) => self.sink.emit(HarnessEvent::Stderr(l)),
+                Ev::Text(t) | Ev::TextDelta(t) => {
+                    if let Some(w) = self.watch.as_mut() {
+                        w.note("text", t.len());
+                    }
+                    self.sink.emit(HarnessEvent::Text(t))
+                }
+                Ev::Stdout(l) => {
+                    if let Some(w) = self.watch.as_mut() {
+                        w.note("stdout", l.len());
+                    }
+                    self.sink.emit(HarnessEvent::Stdout(l))
+                }
+                Ev::Stderr(l) => {
+                    if let Some(w) = self.watch.as_mut() {
+                        w.note("stderr", l.len());
+                    }
+                    self.sink.emit(HarnessEvent::Stderr(l))
+                }
                 Ev::Warning(w) => self.sink.emit(HarnessEvent::Stderr(format!("[harness] {w}"))),
                 Ev::Error(err) => self.sink.emit(HarnessEvent::Stderr(format!("[harness] error: {err}"))),
                 Ev::ApprovalRequested { id, tool, input } => match self.req.prompter.clone() {
@@ -356,6 +433,9 @@ impl Worker {
                         continue;
                     }
                     let end = if end == End::Completed { TurnEnd::Completed } else { TurnEnd::Failed };
+                    if self.walled.get() {
+                        self.wall_note(&format!("event=turn-ended end={end:?} {}", self.last_output_text()));
+                    }
                     let alive = d.proc_id().is_some();
                     self.state.alive.store(alive, Ordering::SeqCst);
                     self.sink.emit(HarnessEvent::TurnEnded {
@@ -366,10 +446,16 @@ impl Worker {
                     });
                 }
                 Ev::Exited { code } => {
+                    if self.walled.get() {
+                        self.wall_note(&format!("event=process-exited code={} {}", code.map(|c| c.to_string()).unwrap_or_else(|| "?".into()), self.last_output_text()));
+                    }
                     self.state.alive.store(false, Ordering::SeqCst);
                     self.sink.emit(HarnessEvent::Exited { code });
                 }
                 Ev::ToolStarted { name, input, .. } => {
+                    if let Some(w) = self.watch.as_mut() {
+                        w.note("tool", 0);
+                    }
                     // Codex reports `file_change` as a summary only: its diff is read from the folder (changes.rs).
                     let writes = if name == "file_change" {
                         super::changes::summary_writes(&self.req.cwd, &input, infantry_harness::writes::WRITE_MAX_BYTES)
@@ -396,5 +482,26 @@ impl Worker {
                 Ev::TurnStarted | Ev::Reasoning(_) | Ev::ToolFinished { .. } | Ev::TaskNotice { .. } => {}
             }
         }
+    }
+}
+
+/// APPROVAL-FAIL-CLOSED: the mode a session runs in. With no approval handler (prompter) nobody can answer an ask, so the
+/// session is held read only ([`ApprovalMode::Deny`]); it is never widened to Allow-All. Plan mode is never widened either.
+pub fn effective_approval(has_prompter: bool, requested: ApprovalMode) -> ApprovalMode {
+    if has_prompter || requested == ApprovalMode::Plan { requested } else { ApprovalMode::Deny }
+}
+
+#[cfg(test)]
+mod approval_fail_closed_tests {
+    use super::*;
+
+    #[test]
+    fn no_handler_means_deny_never_allow_all() {
+        for asked in [ApprovalMode::AllowAll, ApprovalMode::Ask, ApprovalMode::AllowEdits, ApprovalMode::Deny] {
+            assert_eq!(effective_approval(false, asked), ApprovalMode::Deny, "{asked:?} with no handler");
+        }
+        assert_eq!(effective_approval(false, ApprovalMode::Plan), ApprovalMode::Plan);
+        assert_eq!(effective_approval(true, ApprovalMode::Ask), ApprovalMode::Ask);
+        assert_eq!(effective_approval(true, ApprovalMode::AllowAll), ApprovalMode::AllowAll);
     }
 }

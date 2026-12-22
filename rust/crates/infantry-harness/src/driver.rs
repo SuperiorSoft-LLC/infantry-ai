@@ -282,8 +282,9 @@ impl HarnessDriver {
         if let Some(p) = req.program.as_ref() {
             plan.spec.program = p.clone();
         }
-        // WALL-1: the guard on means the OS wall on: the session's whole process tree may write only the allowed folders.
-        if let Some(scope) = req.path_scope.as_ref().filter(|s| s.enabled) {
+        // WALL-1 / WALL-OFF-1: the OS wall is on only for a session the owner turned it on for (`wall` in the scope): then the
+        // session's whole process tree may write only the allowed folders. Any other session starts exactly as without a wall.
+        if let Some(scope) = req.path_scope.as_ref().filter(|s| s.wall) {
             plan.spec.wall = wall_folders(&scope.allowed, req.hooks.as_ref().map(|h| h.events_file.as_str()));
         }
         let pty = plan.spec.pty.is_some();

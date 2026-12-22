@@ -1938,12 +1938,7 @@ impl Daemon {
             state_dir: self.cfg.state_dir.clone(),
             env,
             mcp,
-            approval: match self.prompter.get() {
-                // PLAN-MODE-1: plan mode wins over the approval setting; each harness maps it onto its own read-only hold.
-                _ if e.rec.plan_mode => infantry_harness::ApprovalMode::Plan,
-                Some(p) => p.mode(&e.rec.id, e.rec.project_id.as_deref(), e.rec.role.as_deref()),
-                None => infantry_harness::ApprovalMode::AllowAll,
-            },
+            approval: approval_for(self.prompter.get().map(|p| p.mode(&e.rec.id, e.rec.project_id.as_deref(), e.rec.role.as_deref())), e.rec.plan_mode),
             prompter: self.prompter.get().cloned(),
         };
         let harness = self.harness_for(Some(&e.rec.provider)).ok_or_else(|| format!("no harness named `{}` on this daemon", e.rec.provider))?;
@@ -3079,5 +3074,30 @@ mod broken_cli_start_tests {
         assert!(d.launch(NewOpts::default()).is_ok());
         assert_eq!(d.records().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// APPROVAL-FAIL-CLOSED: a session's approval mode. `from_handler` is what the approval handler answered (None: no handler is
+/// wired). Plan mode wins over the setting (PLAN-MODE-1); no handler means Deny, never Allow-All.
+pub fn approval_for(from_handler: Option<infantry_harness::ApprovalMode>, plan_mode: bool) -> infantry_harness::ApprovalMode {
+    use infantry_harness::ApprovalMode as M;
+    match from_handler {
+        _ if plan_mode => M::Plan,
+        Some(m) => m,
+        None => M::Deny,
+    }
+}
+
+#[cfg(test)]
+mod approval_fail_closed_tests {
+    use super::approval_for;
+    use infantry_harness::ApprovalMode as M;
+
+    #[test]
+    fn no_handler_is_deny_not_allow_all() {
+        assert_eq!(approval_for(None, false), M::Deny);
+        assert_eq!(approval_for(None, true), M::Plan);
+        assert_eq!(approval_for(Some(M::Ask), false), M::Ask);
+        assert_eq!(approval_for(Some(M::AllowAll), true), M::Plan);
     }
 }

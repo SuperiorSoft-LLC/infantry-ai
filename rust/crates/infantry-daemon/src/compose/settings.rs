@@ -59,12 +59,15 @@ pub const OWNER_ONLY_SETTING_KEYS: &[&str] = &[
     "paths.granted",
     "paths.guard.enabled",
     "paths.legacyProjectFolders",
+    // WALL-OFF-1: the wall switch (session scope, one chat): only the owner turns it on or off, never an agent.
+    "paths.wall.enabled",
+    "limits.wall.",
 ];
 
 /// PATH-SCOPE-5: the keys of the folder guard whose every change is logged.
 pub fn is_guard_setting(key: &str) -> bool {
     let k = key.trim().to_lowercase();
-    ["paths.allowed", "paths.granted", "paths.guard.enabled", "paths.legacyprojectfolders"].contains(&k.as_str())
+    ["paths.allowed", "paths.granted", "paths.guard.enabled", "paths.legacyprojectfolders", "paths.wall.enabled"].contains(&k.as_str())
 }
 
 pub fn is_owner_only_setting(key: &str) -> bool {
