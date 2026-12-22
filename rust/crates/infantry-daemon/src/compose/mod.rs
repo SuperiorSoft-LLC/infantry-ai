@@ -31,6 +31,7 @@ pub mod ui_bundles;
 mod needs_input;
 mod notify_kinds;
 mod prompter;
+mod legacy_seed;
 mod config;
 mod settings;
 pub mod scope;
@@ -388,6 +389,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         Some(r) => infantry_core::ilog!(info, "[infantry] PATH-SCOPE-5: OS files root = {r}"),
         None => infantry_core::ilog!(warn, "[infantry] PATH-SCOPE-5: OS files root is NOT set ({} / {}): the folder guard allows only the owner's paths.allowed; nothing is guessed", crate::build_root::OS_ROOT_ENV, crate::build_root::OS_ROOT_ENV_FROM_OS),
     }
+    legacy_seed::seed(&settings::SettingsUnit { db: db.clone() }, state_dir, !projects.store.list().is_empty());
     let who_daemon = Arc::downgrade(&daemon);
     daemon.set_prompter(Arc::new(prompter::SessionPrompter {
         who: Arc::new(move |s| who_daemon.upgrade().and_then(|d| d.record(s)).map(|r| (r.role, r.ticket_id)).unwrap_or_default()),

@@ -87,6 +87,17 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
         applies
     });
     let state_dir = explicit_state.clone().or_else(|| os_env.as_ref().and_then(|o| o.state_dir.clone())).unwrap_or_else(default_state_dir);
+    // 0.9.2: the folder guard and build root need the OS files folder. An installed app is not told it, so it is derived from the
+    // OS's own settings (`fs.root` in os.json, else the OS default folder when it exists). A value already set always wins.
+    if auth::env(infantry_daemon::build_root::OS_ROOT_ENV).is_none() && std::env::var(infantry_daemon::build_root::OS_ROOT_ENV_FROM_OS).map_or(true, |v| v.trim().is_empty()) {
+        if let Some(app_dir) = os_env.as_ref().and_then(|o| o.app_dir.as_deref()) {
+            let user_home = infantry_core::paths::home(&|k| std::env::var(k).ok());
+            if let Some(root) = os_app::derive_files_root(app_dir, &user_home, &|p| std::fs::read_to_string(p).ok(), &|p| p.is_dir()) {
+                infantry_core::ilog!(info, "[infantry] OS files root derived from the OS settings: {}", root.display());
+                std::env::set_var(infantry_daemon::build_root::OS_ROOT_ENV, &root);
+            }
+        }
+    }
     if let Err(e) = std::fs::create_dir_all(&state_dir) {
         fail(format!("state dir {}: {e}", state_dir.display()));
     }

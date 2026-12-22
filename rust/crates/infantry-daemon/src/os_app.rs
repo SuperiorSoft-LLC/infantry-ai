@@ -86,6 +86,35 @@ pub fn applies_to(os: &OsEnv, explicit_state: Option<&Path>) -> bool {
     os.state_dir.as_deref().is_some_and(|o| norm(o) == norm(explicit))
 }
 
+/// 0.9.2: the OS files root for an installed app, derived from what the OS itself says, never guessed. The OS home is three
+/// folders above the app folder (`<home>/apps/<id>/<version>`); its `os.json` names the root in `fs.root`. With no `fs.root`
+/// the OS's own default (`<user home>/BattalionOS Files`) counts only when that folder exists. `None` otherwise.
+pub fn derive_files_root(app_dir: &Path, user_home: &Path, read: &dyn Fn(&Path) -> Option<String>, is_dir: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    let home = app_dir.parent()?.parent()?.parent()?;
+    let named = read(&home.join("os.json"))
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.pointer("/fs/root").and_then(|r| r.as_str()).map(|r| r.trim().to_string()))
+        .filter(|r| !r.is_empty() && Path::new(r).is_absolute());
+    named.map(PathBuf::from).or_else(|| Some(user_home.join("BattalionOS Files")).filter(|d| is_dir(d)))
+}
+
+#[cfg(test)]
+mod files_root_tests {
+    use super::*;
+    fn app() -> PathBuf { PathBuf::from("/h/BattalionOS/apps/infantry-ai/0.9.2") }
+    #[test]
+    fn the_os_setting_wins_and_the_default_folder_counts_only_when_it_exists() {
+        let root = if cfg!(windows) { "C:/Files" } else { "/files" };
+        let with = |p: &Path| (p == Path::new("/h/BattalionOS/os.json")).then(|| format!("{{\"fs\":{{\"root\":\"{root}\"}}}}"));
+        assert_eq!(derive_files_root(&app(), Path::new("/u"), &with, &|_| true), Some(PathBuf::from(root)));
+        let none = |_: &Path| Some("{\"armory\":{}}".to_string());
+        assert_eq!(derive_files_root(&app(), Path::new("/u"), &none, &|d| d == Path::new("/u/BattalionOS Files")), Some(PathBuf::from("/u/BattalionOS Files")));
+        assert_eq!(derive_files_root(&app(), Path::new("/u"), &none, &|_| false), None, "nothing guessed");
+        let rel = |_: &Path| Some("{\"fs\":{\"root\":\"relative\"}}".to_string());
+        assert_eq!(derive_files_root(&app(), Path::new("/u"), &rel, &|_| false), None, "a relative root is refused");
+    }
+}
+
 /// The running side: the stop secret (kept as a digest) and the stop signal.
 pub struct OsRuntime {
     pub env: OsEnv,
