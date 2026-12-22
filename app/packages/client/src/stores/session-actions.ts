@@ -89,7 +89,19 @@ export interface SwapRequest {
   displayName?: string;
 }
 
+/** WALL-OFF-1: one chat's OS wall: whether it is on, where its log is, and the last log lines about this chat. */
+export interface WallState {
+  sessionId: string;
+  on: boolean;
+  logPath: string;
+  log: string[];
+}
+
 export interface SessionActions {
+  /** WALL-OFF-1: the chat's wall switch and log (`wall_get`). */
+  wall(sessionId: string): Promise<WallState>;
+  /** WALL-OFF-1: turns the wall on or off for this chat (`wall_set`, owner only); it applies when the chat next starts. */
+  setWall(sessionId: string, on: boolean): Promise<WallState>;
   restart(sessionId: string, force?: boolean): Promise<Envelope>;
   swap(req: SwapRequest): Promise<SessionSwapped>;
   /** Changes the session's context limit (tokens, 0 = off; null = back to the settings default). */
@@ -157,6 +169,18 @@ export function createSessionActions(link: FrameLink, timeoutMs = 30_000): Sessi
 
   return {
     restart: (sessionId, force = false) => request("session_restart", sessionId, { sessionId, force: String(force) }, ["session_restart", "session_restarted"], true),
+    async wall(sessionId) {
+      const e = await request("wall_get", sessionId, { sessionId }, ["wall"]);
+      const r = json<WallState>(e.data);
+      if (!r) throw "wall: unreadable answer";
+      return r;
+    },
+    async setWall(sessionId, on) {
+      const e = await request("wall_set", sessionId, { sessionId, on }, ["wall"]);
+      const r = json<WallState>(e.data);
+      if (!r) throw "wall: unreadable answer";
+      return r;
+    },
     async swap(req) {
       const body: Record<string, string> = { sessionId: req.sessionId, provider: req.provider };
       if (req.model) body.model = req.model;

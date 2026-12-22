@@ -16,7 +16,7 @@ import { ContextLimitField } from "@/components/dialogs/context-limit-field";
 import { ExecutorPicker, type ExecutorValue } from "@/components/dialogs/executor-picker";
 import { ModePicker } from "@/components/dialogs/mode-picker";
 
-type Modal = "restart" | "swap" | "limit" | "delete";
+type Modal = "restart" | "swap" | "limit" | "delete" | "wall";
 
 const modal = createStore<{ open: Modal | null; sessionId: string | null }>(() => ({ open: null, sessionId: null }));
 
@@ -38,6 +38,7 @@ export function SessionDialogs() {
   if (open === "restart") return <RestartDialog sessionId={sessionId} onClose={close} />;
   if (open === "swap") return <SwapDialog sessionId={sessionId} onClose={close} />;
   if (open === "limit") return <ContextLimitDialog sessionId={sessionId} onClose={close} />;
+  if (open === "wall") return <WallDialog sessionId={sessionId} onClose={close} />;
   return <DeleteDialog sessionId={sessionId} onClose={close} />;
 }
 
@@ -164,6 +165,71 @@ function ContextLimitDialog({ sessionId, onClose }: { sessionId: string; onClose
             {effect}
           </p>
         )}
+        <Refusal text={why} />
+      </div>
+    </AppDialog>
+  );
+}
+
+/** WALL-OFF-1: the OS wall for ONE chat. Off unless turned on here; the log says what was walled, what was blocked and why a chat shows nothing. */
+function WallDialog({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
+  const [state, setState] = useState<{ on: boolean; logPath: string; log: string[] } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [why, setWhy] = useState<string | null>(null);
+  const [changed, setChanged] = useState(false);
+  useEffect(() => {
+    sessionActions().wall(sessionId).then(setState, (e) => setWhy(String(e)));
+  }, [sessionId]);
+  const flip = (on: boolean): void => {
+    setBusy(true);
+    setWhy(null);
+    sessionActions()
+      .setWall(sessionId, on)
+      .then((s) => (setState(s), setChanged(true)), (e) => setWhy(String(e)))
+      .finally(() => setBusy(false));
+  };
+  const restart = (): void => {
+    setBusy(true);
+    sessionActions()
+      .restart(sessionId, false)
+      .then(onClose, (e) => setWhy(String(e)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <AppDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title="Wall for this chat"
+      description="Off by default. On, Windows itself refuses every write outside the allowed folders, for this chat only."
+      footer={
+        <div className="flex gap-2">
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            Close
+          </Button>
+          {changed && (
+            <Button size="sm" disabled={busy} onClick={restart}>
+              Restart this chat now
+            </Button>
+          )}
+          {state && (
+            <Button size="sm" variant={state.on ? "destructive" : "default"} disabled={busy} onClick={() => flip(!state.on)}>
+              {state.on ? "Turn the wall off" : "Turn the wall on"}
+            </Button>
+          )}
+        </div>
+      }
+    >
+      <div className="space-y-3 text-[13px]">
+        <p role="status">
+          Wall for <span className="font-mono text-xs">{sessionId.slice(0, 8)}</span>: <strong>{state ? (state.on ? "ON" : "OFF") : "…"}</strong>
+        </p>
+        {changed && <p className="text-xs text-muted-foreground">The change applies when this chat next starts. Restart it to apply it now.</p>}
+        <div className="space-y-1">
+          <span className="text-xs text-muted-foreground">Wall log {state ? `(${state.logPath})` : ""}</span>
+          <pre aria-label="wall log" className="max-h-56 overflow-auto rounded-md border p-2 font-mono text-[11px] leading-snug whitespace-pre-wrap">
+            {state ? (state.log.length ? state.log.join("\n") : "Nothing logged for this chat yet.") : "…"}
+          </pre>
+        </div>
         <Refusal text={why} />
       </div>
     </AppDialog>

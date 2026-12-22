@@ -206,7 +206,13 @@ fn has_low_label(dir: &Path) -> bool {
         for i in 0..(*sacl).AceCount as u32 {
             let mut ace: *mut core::ffi::c_void = null_mut();
             if GetAce(sacl, i, &mut ace) != 0 && (*(ace as *const ACE_HEADER)).AceType == 0x11 /* SYSTEM_MANDATORY_LABEL_ACE */ {
-                found = true;
+                // Only a LOW (or lower) label opens a folder to the wall: an inherited Medium or High label (a parent the wall
+                // keeps read only, or Windows' own) is not a grant. The label SID follows the 8-byte ACE header and mask.
+                let sid = (ace as *const u8).add(8) as *mut core::ffi::c_void;
+                let n = *GetSidSubAuthorityCount(sid) as u32;
+                if n > 0 && *GetSidSubAuthority(sid, n - 1) <= 0x1000 {
+                    found = true;
+                }
             }
         }
         LocalFree(sd as _);

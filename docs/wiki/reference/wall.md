@@ -3,13 +3,33 @@
 An agent's shell commands cannot be parsed safely, so a hook alone is never a wall. The wall is enforced by Windows
 itself: a session's whole process tree runs under a token that may write only the folders the guard allows.
 
+## Off by default, on for one chat (WALL-OFF-1, 0.9.4)
+
+The wall is OFF for every chat. The owner turns it on for ONE chosen chat and off again:
+
+- In the app: the chat's tool menu, **Wall**. The dialog shows the switch and the wall log for that chat.
+- By CLI: `infantry wall on|off|show <session-id>`; or `infantry settings set paths.wall.enabled true --scope session --session <id>`.
+- The switch is the setting `paths.wall.enabled` at session scope. It is owner-only (`OWNER_ONLY_SETTING_KEYS`): an agent,
+  script or hook is refused. A change applies when the chat next starts (restart it).
+
+A chat with the wall off starts exactly as on 0.9.2: no wrapper, no label on any folder, nothing in the wall log. When a chat's
+wall goes on, the daemon puts the Low label on the allowed folders itself, before the chat's program starts, and notes in
+`wall-book.json` (state dir) which folders had no label: those are the chat's additions. When the wall goes off (the chat is
+restarted without it, or ends) exactly those labels are removed again, except a folder another walled chat still uses.
+
+The wall log is `<OS files folder>\Logs\wall\wall.log` (the state dir when no OS folder is known). Each line is
+`<unix ms> session=<first 8> <facts>`: what was walled and how long labelling took, folders that could not be opened and why,
+what the walled chat tried outside (tool and folders, answered by the owner), turn and exit facts with the kind, size and time
+of the chat's last output. It holds no chat text and no secrets. If a walled chat draws nothing within
+`limits.wall.silentSeconds` (60), the chat raises a card with the reason and the log path and offers to restart it with the wall off.
+
 ## What it is
 
 `rust/crates/infantry-wall` holds the wall and `infantry-wall-exec.exe`, the wrapper a session's process is started
-through. When `paths.guard.enabled` is on (the default), `HarnessDriver` copies the guard's allowed folders into
+through. When the wall is on for the session (`paths.wall.enabled`, off by default), `HarnessDriver` copies the guard's allowed folders into
 `ProcessSpec.wall`; the local runner (`infantry-runner-local`, `command()`) then starts the program as
 `infantry-wall-exec --allow <folder>... -- <program> <args>`. If the wrapper is missing the session is **not started**.
-It never runs unwalled. `paths.guard.enabled = false` (which needs the confirmation sentence) leaves `wall` empty.
+It never runs unwalled. A session without the wall has `wall` empty and is started as always.
 
 The wrapper does three things, all without administrator rights:
 

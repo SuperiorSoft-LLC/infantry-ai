@@ -7,8 +7,10 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn exe() -> &'static str {
-    env!("CARGO_BIN_EXE_infantry-wall-exec")
+fn exe() -> String {
+    // INFANTRY_WALL_TEST_EXE: a copy of the wrapper that runs at Medium (a program started from a Low-labelled folder is
+    // itself Low: it cannot raise a label, and a build tree inside a labelled OS folder is exactly that).
+    std::env::var("INFANTRY_WALL_TEST_EXE").unwrap_or_else(|_| env!("CARGO_BIN_EXE_infantry-wall-exec").to_string())
 }
 
 /// A fresh `<root>/allowed` and `<root>/forbidden` under cargo's test folder (the build root, never D:; never a folder a session was granted).

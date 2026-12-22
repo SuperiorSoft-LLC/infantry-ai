@@ -40,6 +40,7 @@ pub static COMMANDS: &[&Command] = &[
     &super::health::HEALTH,
     &super::cmd_worktrees::WORKTREES,
     &super::cmd_space::SPACE,
+    &super::cmd_wall::WALL,
     &super::cmd_plugin::PLUGIN,
     &super::cmd_project::PROJECT,
     &super::local_cmds::INSTALL_CLI,
