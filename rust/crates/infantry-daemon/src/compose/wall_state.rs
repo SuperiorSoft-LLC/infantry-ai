@@ -241,6 +241,10 @@ impl WallBook {
     /// a folder another walled chat still uses (that chat then owns the label). Returns each folder and what happened.
     pub fn release(&self, session: &str) -> Vec<(PathBuf, Result<String, String>)> {
         let mut b = self.inner.lock().unwrap();
+        // A chat that never had the wall leaves no trace: nothing is written, nothing is touched.
+        if !b.using.contains_key(session) && !b.added.contains_key(session) {
+            return Vec::new();
+        }
         b.using.remove(session);
         let added = b.added.remove(session).unwrap_or_default();
         let mut out = Vec::new();
@@ -420,8 +424,10 @@ mod tests {
         assert!(!labels.is_granted(&p("shared")));
         assert!(labels.is_granted(&p("preexisting")));
         assert!(!book.is_walled("chat-a") && !book.is_walled("chat-b"));
-        // a chat that never had the wall has nothing to remove
+        // a chat that never had the wall has nothing to remove, and writes nothing
+        let before = std::fs::read_to_string(root.join("book.json")).unwrap_or_default();
         assert!(book.release("never-walled").is_empty());
+        assert_eq!(std::fs::read_to_string(root.join("book.json")).unwrap_or_default(), before, "an off chat does not touch the book");
     }
 
     /// The book survives a daemon restart: what chat-a added is still removed by a new book reading the same file.

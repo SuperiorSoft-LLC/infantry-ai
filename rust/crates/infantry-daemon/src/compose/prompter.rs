@@ -302,6 +302,12 @@ impl Prompter for SessionPrompter {
         self.wall.log.line(session, line);
     }
 
+    fn wall_silent_after(&self) -> std::time::Duration {
+        let v = self.settings.resolve(super::wall_state::WALL_SILENT_KEY, &json!({}));
+        let secs = v.get("value").and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.trim().parse().ok()))).filter(|n| *n > 0).unwrap_or(super::wall_state::WALL_SILENT_DEFAULT_SECS);
+        std::time::Duration::from_secs(secs)
+    }
+
     fn wall_silent(&self, session: &str, reason: &str) {
         let (p, s, log, restart, settings) = (self.prompts.clone(), session.to_string(), self.wall.log.clone(), self.wall.restart.clone(), SettingsUnit { db: self.settings.db.clone() });
         log.line(session, &format!("event=silent reason={reason}"));

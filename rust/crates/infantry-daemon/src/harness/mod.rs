@@ -49,6 +49,10 @@ pub trait Prompter: Send + Sync {
     }
     /// WALL-OFF-1: one fact for the wall log of a walled chat (what it did: never chat text).
     fn wall_note(&self, _session: &str, _line: &str) {}
+    /// WALL-OFF-1: how long a walled chat may draw nothing before it says so.
+    fn wall_silent_after(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(60)
+    }
     /// WALL-OFF-1: a walled chat drew nothing within the silent window; [reason] says what is known. The chat tells the owner
     /// where the log is and offers to restart it with the wall off.
     fn wall_silent(&self, _session: &str, _reason: &str) {}

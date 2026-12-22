@@ -174,20 +174,27 @@ struct Worker {
 /// WALL-OFF-1: the silent-chat watch of a walled chat. Only the kind, size and time of output are kept, never its text.
 struct WallWatch {
     since: Instant,
+    /// How long it may draw nothing before it says so (the setting `limits.wall.silentSeconds`).
+    window: Duration,
     drew: bool,
     warned: bool,
     last: Option<(&'static str, usize, Duration)>,
 }
 
 impl WallWatch {
+    /// True once, when a walled chat has drawn nothing for the whole window.
+    fn should_warn(&self) -> bool {
+        !self.drew && !self.warned && self.since.elapsed() >= self.window
+    }
+
     fn note(&mut self, kind: &'static str, bytes: usize) {
         self.drew = true;
         self.last = Some((kind, bytes, self.since.elapsed()));
     }
 }
 
-/// How long a walled chat may draw nothing before it says so: the setting `limits.wall.silentSeconds`, read by the daemon at
-/// the start; this is the value when the harness is built without one.
+/// How long a walled chat may draw nothing before it says so, when the prompter does not name a window (the setting
+/// `limits.wall.silentSeconds` does; its default is 60 s).
 pub const WALL_SILENT_DEFAULT: Duration = Duration::from_secs(60);
 
 impl Worker {
@@ -201,7 +208,7 @@ impl Worker {
     /// chat gets a card with the log path and an offer to restart it with the wall off.
     fn check_silent(&mut self, d: &HarnessDriver) {
         let Some(w) = self.watch.as_mut() else { return };
-        if w.drew || w.warned || w.since.elapsed() < WALL_SILENT_DEFAULT {
+        if !w.should_warn() {
             return;
         }
         w.warned = true;
@@ -253,7 +260,8 @@ impl Worker {
                         let started = self.start(d, &turn.prompt).await;
                         if started.is_ok() && self.walled.get() {
                             self.wall_note(&format!("event=turn-started pid={}", d.pid().map(|p| p.to_string()).unwrap_or_else(|| "?".into())));
-                            self.watch = Some(WallWatch { since: Instant::now(), drew: false, warned: false, last: None });
+                            let window = self.req.prompter.as_ref().map(|p| p.wall_silent_after()).unwrap_or(WALL_SILENT_DEFAULT);
+                            self.watch = Some(WallWatch { since: Instant::now(), window, drew: false, warned: false, last: None });
                         }
                         let _ = reply.send(started);
                     }
@@ -503,5 +511,27 @@ mod approval_fail_closed_tests {
         assert_eq!(effective_approval(false, ApprovalMode::Plan), ApprovalMode::Plan);
         assert_eq!(effective_approval(true, ApprovalMode::Ask), ApprovalMode::Ask);
         assert_eq!(effective_approval(true, ApprovalMode::AllowAll), ApprovalMode::AllowAll);
+    }
+}
+
+#[cfg(test)]
+mod wall_watch_tests {
+    use super::*;
+
+    fn watch(window_ms: u64, age_ms: u64) -> WallWatch {
+        WallWatch { since: Instant::now() - Duration::from_millis(age_ms), window: Duration::from_millis(window_ms), drew: false, warned: false, last: None }
+    }
+
+    #[test]
+    fn a_walled_chat_that_drew_nothing_for_the_window_warns_once_and_a_chat_that_drew_never_does() {
+        assert!(!watch(60_000, 1_000).should_warn(), "inside the window: quiet");
+        assert!(watch(60_000, 61_000).should_warn(), "nothing drawn for 60 s: warn");
+        let mut w = watch(60_000, 61_000);
+        w.warned = true;
+        assert!(!w.should_warn(), "only once");
+        let mut w = watch(60_000, 61_000);
+        w.note("text", 12);
+        assert!(!w.should_warn(), "it drew: never");
+        assert_eq!(w.last.map(|l| (l.0, l.1)), Some(("text", 12)), "the log keeps kind and size, never the text");
     }
 }
