@@ -399,3 +399,23 @@ fn a_walled_git_bash_started_by_its_fixed_path_beside_an_open_one_works() {
     assert!(std::fs::read_dir(&f).unwrap().next().is_none(), "the wall must still hold");
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// WALL-OFF-1: an npm shim (`codex.cmd`) started by bare name inside the wall is found and run through cmd.
+#[test]
+fn a_bare_program_name_is_resolved_like_a_shell_would() {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("resolve-{}", std::process::id()));
+    std::fs::create_dir_all(&d).ok();
+    let base = std::env::var_os("INFANTRY_WALL_TEST_TMP").map(PathBuf::from).unwrap_or(d);
+    let dir = base.join(format!("resolve-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("shim.cmd"), "@echo shim").unwrap();
+    std::fs::write(dir.join("tool.exe"), "x").unwrap();
+    let path = std::env::join_paths([&dir]).unwrap();
+    let r = |l: &str| infantry_wall::resolve_leading_program(l, &path);
+    assert_eq!(r("shim --version"), format!("cmd /d /c \"\"{}\" --version\"", dir.join("shim.cmd").display()));
+    assert_eq!(r("tool a b"), format!("\"{}\" a b", dir.join("tool.exe").display()));
+    assert_eq!(r("nothing here"), "nothing here");
+    assert_eq!(r("cmd.exe /c x"), "cmd.exe /c x");
+    assert_eq!(r("\"C:\\x y\\p.exe\" a"), "\"C:\\x y\\p.exe\" a");
+    let _ = std::fs::remove_dir_all(dir);
+}

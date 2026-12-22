@@ -93,6 +93,8 @@ fn real() -> i32 {
     }
     // The wrapped command goes on as written (see raw_tail_after_dashes); the quoted join is only the fallback.
     let mut line = raw_tail_after_dashes().unwrap_or_else(|| args.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" "));
+    // A bare program name is resolved here (an npm shim is a .cmd that CreateProcess does not find by name).
+    line = resolve_leading_program(&line, &std::env::var_os("PATH").unwrap_or_default());
     // Git's own shell started by its fixed path would use the runtime a Medium Git Bash may hold: use the private copy.
     if let Some((root, bin)) = &private {
         line = swap_git_shell(&line, root, bin);

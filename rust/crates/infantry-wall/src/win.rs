@@ -521,6 +521,31 @@ pub fn swap_git_shell(line: &str, git_root: &Path, private_bin: &Path) -> String
     line.to_string()
 }
 
+/// WALL-OFF-1: the command line with its leading program found the way a shell finds it. CreateProcess does not add `.cmd` or
+/// search PATHEXT, so a harness that is an npm shim (`codex`, `opencode`, `pi`) failed to start inside the wall. A bare program
+/// name is looked up in `path` with `.exe`, `.com`, `.cmd`, `.bat`; an exe is named in full, a script runs through `cmd /d /c`.
+/// A program given with a folder or an extension, or one not found, is left exactly as written.
+pub fn resolve_leading_program(line: &str, path: &std::ffi::OsStr) -> String {
+    let t = line.trim_start();
+    if t.starts_with('"') {
+        return line.to_string();
+    }
+    let end = t.find(' ').unwrap_or(t.len());
+    let (name, rest) = (&t[..end], &t[end..]);
+    if name.is_empty() || name.contains(['\\', '/', ':']) || Path::new(name).extension().is_some() {
+        return line.to_string();
+    }
+    for dir in std::env::split_paths(path) {
+        for ext in ["exe", "com", "cmd", "bat"] {
+            let p = dir.join(format!("{name}.{ext}"));
+            if p.is_file() {
+                return if ext == "cmd" || ext == "bat" { format!("cmd /d /c \"\"{}\"{rest}\"", p.display()) } else { format!("\"{}\"{rest}", p.display()) };
+            }
+        }
+    }
+    line.to_string()
+}
+
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
