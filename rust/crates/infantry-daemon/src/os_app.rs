@@ -115,6 +115,25 @@ mod files_root_tests {
     }
 }
 
+/// 0.9.3: the write wall's wrapper for an installed app. The app is a library hosted by the OS server, so "next to the running
+/// program" is the OS's folder, not the app's: the wrapper ships in the app's own `bin` folder and is named from the app folder
+/// the OS gives. `None` when it is not there (the runner then refuses to start walled sessions, never runs them unwalled).
+pub fn wall_wrapper_in(app_dir: &Path, is_file: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    Some(app_dir.join("bin").join("infantry-wall-exec.exe")).filter(|p| is_file(p))
+}
+
+#[cfg(test)]
+mod wall_wrapper_tests {
+    use super::*;
+    #[test]
+    fn the_wrapper_is_named_only_when_it_ships_in_the_app_bin_folder() {
+        let app = Path::new("/h/apps/infantry-ai/0.9.3");
+        let want = app.join("bin").join("infantry-wall-exec.exe");
+        assert_eq!(wall_wrapper_in(app, &|p| p == want), Some(want.clone()));
+        assert_eq!(wall_wrapper_in(app, &|_| false), None, "a missing wrapper is not invented");
+    }
+}
+
 /// The running side: the stop secret (kept as a digest) and the stop signal.
 pub struct OsRuntime {
     pub env: OsEnv,

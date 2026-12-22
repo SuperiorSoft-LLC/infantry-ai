@@ -98,6 +98,13 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
             }
         }
     }
+    // 0.9.3: the write wall's wrapper ships in the app's `bin` folder; name it for the runner (an operator's own value wins).
+    if std::env::var_os("INFANTRY_WALL_EXEC").is_none() {
+        if let Some(w) = os_env.as_ref().and_then(|o| o.app_dir.as_deref()).and_then(|a| os_app::wall_wrapper_in(a, &|p| p.is_file())) {
+            infantry_core::ilog!(info, "[infantry] WALL: wrapper found in the app folder: {}", w.display());
+            std::env::set_var("INFANTRY_WALL_EXEC", &w);
+        }
+    }
     if let Err(e) = std::fs::create_dir_all(&state_dir) {
         fail(format!("state dir {}: {e}", state_dir.display()));
     }
