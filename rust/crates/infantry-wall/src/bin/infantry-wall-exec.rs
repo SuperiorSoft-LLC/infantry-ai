@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry-wall-exec [--mode low|ac] [--cwd DIR] -- PROGRAM ARGS...` runs the program walled and exits with its code.
+//! `--msys-dir DIR` (or INFANTRY_WALL_MSYS_DIR): run Git Bash from a private msys copy in DIR (WALL-2).
 //! `infantry-wall-exec grant [--mode M] DIR...` lets the wall write under each DIR.
 //! `infantry-wall-exec probe-dir DIR` prints whether this process may add a file to DIR (creates nothing).
 fn main() {
@@ -20,6 +21,7 @@ fn real() -> i32 {
     let mut mode = Mode::Low;
     let mut cwd: Option<std::path::PathBuf> = None;
     let mut allow: Vec<std::path::PathBuf> = Vec::new();
+    let mut msys_dir: Option<std::path::PathBuf> = None;
     let cmd = args.first().cloned().unwrap_or_default();
     if cmd == "probe-dir" {
         return match can_add_file(std::path::Path::new(&args[1])) {
@@ -46,6 +48,7 @@ fn real() -> i32 {
         match a.as_str() {
             "--mode" => { mode = Mode::parse(&args[1]).expect("mode low|ac"); args.drain(0..2); }
             "--allow" => { allow.push(args[1].clone().into()); args.drain(0..2); }
+            "--msys-dir" => { msys_dir = Some(args[1].clone().into()); args.drain(0..2); }
             "--cwd" => { cwd = Some(args[1].clone().into()); args.drain(0..2); }
             "--" => { args.remove(0); break; }
             _ => break,
@@ -63,6 +66,16 @@ fn real() -> i32 {
             match grant(std::path::Path::new(d), mode) { Ok(()) => println!("granted {d}"), Err(e) => { eprintln!("grant {d}: {e}"); return 1; } }
         }
         return 0;
+    }
+    // WALL-2: run the walled tree's Git Bash from a private copy of the msys runtime (its own shared-object namespace), so
+    // it starts while an unwalled Git Bash is open. Off unless the caller names a folder (`--msys-dir` or INFANTRY_WALL_MSYS_DIR).
+    if let Some(dir) = msys_dir.or_else(|| std::env::var_os("INFANTRY_WALL_MSYS_DIR").map(Into::into)) {
+        if let Some(bash) = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH").map(std::path::PathBuf::from).and_then(|b| git_root_of_bash(&b).map(|r| (b, r))) {
+            match private_msys(&bash.1, &dir) {
+                Ok(p) => std::env::set_var("CLAUDE_CODE_GIT_BASH_PATH", p),
+                Err(e) => eprintln!("infantry-wall-exec: warning: no private msys runtime ({e}); a walled Git Bash may fail while another is open"),
+            }
+        }
     }
     // The wrapped command goes on as written (see raw_tail_after_dashes); the quoted join is only the fallback.
     let line = raw_tail_after_dashes().unwrap_or_else(|| args.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" "));

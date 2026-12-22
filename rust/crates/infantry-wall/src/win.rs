@@ -431,3 +431,65 @@ pub fn raw_tail_after_dashes() -> Option<String> {
         Some(line[i + 4..].to_string())
     }
 }
+
+/// WALL-2: msys keeps its shared objects in a kernel namespace named after the runtime's install path. An unwalled
+/// (Medium) bash owns `\BaseNamedObjects\msys-2.0S5-<hash of the path>`, so a Low bash from the SAME path is refused
+/// (0xC0000022). A copy of the runtime at another path has another hash, so the walled tree gets its own namespace and
+/// the wall is not weakened. Copies `usr\bin` and `etc` of the Git for Windows install `git_root` into `dest` (a
+/// folder under the OS folder) and mounts the rest (mingw64, usr\share, usr\lib, usr\libexec) back from the real
+/// install through `etc\fstab`. A stamp of the runtime DLL's size and time skips a copy that is already current.
+/// Returns the private `bash.exe`.
+pub fn private_msys(git_root: &Path, dest: &Path) -> io::Result<std::path::PathBuf> {
+    let src_bin = git_root.join("usr").join("bin");
+    let dll = src_bin.join("msys-2.0.dll");
+    let meta = std::fs::metadata(&dll)?;
+    let stamp = format!("{}|{:?}|{}", meta.len(), meta.modified().ok(), git_root.display());
+    let dst_bin = dest.join("usr").join("bin");
+    let stamp_file = dest.join("stamp.txt");
+    if std::fs::read_to_string(&stamp_file).map(|s| s == stamp).unwrap_or(false) && dst_bin.join("bash.exe").is_file() {
+        return Ok(dst_bin.join("bash.exe"));
+    }
+    std::fs::create_dir_all(&dst_bin)?;
+    for e in std::fs::read_dir(&src_bin)? {
+        let p = e?.path();
+        if p.is_file() {
+            std::fs::copy(&p, dst_bin.join(p.file_name().unwrap()))?;
+        }
+    }
+    copy_tree(&git_root.join("etc"), &dest.join("etc"))?;
+    let g = git_root.display().to_string().replace('\\', "/").replace(' ', "\\040");
+    let mut fstab = std::fs::read_to_string(dest.join("etc").join("fstab")).unwrap_or_default();
+    if !fstab.ends_with('\n') && !fstab.is_empty() {
+        fstab.push('\n');
+    }
+    for m in ["mingw64", "usr/share", "usr/lib", "usr/libexec"] {
+        if git_root.join(m).is_dir() {
+            fstab.push_str(&format!("{g}/{m} /{m} ntfs binary 0 0\n"));
+        }
+    }
+    std::fs::write(dest.join("etc").join("fstab"), fstab)?;
+    std::fs::write(&stamp_file, stamp)?;
+    Ok(dst_bin.join("bash.exe"))
+}
+
+fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let t = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_tree(&e.path(), &t)?;
+        } else {
+            std::fs::copy(e.path(), t)?;
+        }
+    }
+    Ok(())
+}
+
+/// The Git for Windows install a bash path belongs to (`<root>\bin\bash.exe` or `<root>\usr\bin\bash.exe`).
+pub fn git_root_of_bash(bash: &Path) -> Option<std::path::PathBuf> {
+    let bin = bash.parent()?;
+    let up = bin.parent()?;
+    let root = if up.file_name().is_some_and(|n| n.eq_ignore_ascii_case("usr")) { up.parent()? } else { up };
+    root.join("usr").join("bin").join("msys-2.0.dll").is_file().then(|| root.to_path_buf())
+}

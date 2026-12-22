@@ -172,3 +172,39 @@ fn a_drive_root_and_a_drive_without_acls_are_never_marked() {
     }
     assert!(infantry_wall::volume_has_acls(Path::new(env!("CARGO_TARGET_TMPDIR"))), "the build root is NTFS");
 }
+
+/// WALL-2: a walled Git Bash starts while an unwalled one is open. msys keeps its shared objects in a kernel namespace
+/// named after the runtime's install path; a Medium process owns it and a Low one is refused (0xC0000022). The wrapper
+/// therefore runs the walled tree from a private copy of the runtime (`--msys-dir`) and points the harness's bash at it.
+#[test]
+fn a_walled_git_bash_starts_while_an_unwalled_one_is_open() {
+    let git = Path::new(r"C:\Program Files\Git");
+    let real_bash = git.join(r"usr\bin\bash.exe");
+    if !real_bash.is_file() {
+        eprintln!("skipped: no Git for Windows at {}", git.display());
+        return;
+    }
+    let (root, a, f) = arena("msys");
+    // An unwalled (Medium) bash, kept open on a piped stdin.
+    let mut open = Command::new(&real_bash)
+        .args(["-c", "read x"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let o = Command::new(exe())
+        .arg("--allow").arg(&a)
+        .arg("--msys-dir").arg(root.join("msys"))
+        .arg("--")
+        .raw_arg("cmd /c \"\"%CLAUDE_CODE_GIT_BASH_PATH%\" -c \"echo walled-ok; echo x > /c/bos-wall-never/x\"\"")
+        .env("CLAUDE_CODE_GIT_BASH_PATH", &real_bash)
+        .output()
+        .unwrap();
+    drop(open.stdin.take());
+    let _ = open.wait();
+    let out = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(out.contains("walled-ok"), "walled bash did not start beside an open one: {out}");
+    assert!(!out.contains("NtCreateDirectoryObject"), "{out}");
+    assert!(std::fs::read_dir(&f).unwrap().next().is_none(), "the wall must still hold");
+    let _ = std::fs::remove_dir_all(root);
+}
