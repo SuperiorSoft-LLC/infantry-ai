@@ -55,6 +55,9 @@ start)
     XDG_CONFIG_HOME="$(win "$uh/.config")" XDG_DATA_HOME="$(win "$uh/.local/share")" XDG_CACHE_HOME="$(win "$uh/.cache")"
     XDG_STATE_HOME="$(win "$uh/.local/state")" PI_CODING_AGENT_DIR="$(win "$uh/.pi/agent")" GIT_CONFIG_GLOBAL="$(win "$uh/.gitconfig")"
     CARGO_HOME="${CARGO_HOME:-$rh/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$rh/.rustup}")
+  # WALL-5: TESTDAEMON_REAL_CLAUDE=1 keeps the OWNER's home and claude config (HOME, USERPROFILE, CLAUDE_CONFIG_DIR) so a test
+  # session can use the login claude already holds. Opt-in, for the one proof that needs a real claude; nothing is copied.
+  if [ "${TESTDAEMON_REAL_CLAUDE:-}" = 1 ]; then keep=(); for kv in "${iso[@]}"; do case "${kv%%=*}" in HOME|USERPROFILE|CLAUDE_CONFIG_DIR) ;; *) keep+=("$kv");; esac; done; iso=("${keep[@]}"); fi
   for kv in "${iso[@]}"; do case "${kv%%=*}" in CARGO_HOME|RUSTUP_HOME) continue;; esac
     case "${kv#*=}" in "$(win "$state")"/*) ;; *) echo "test-daemon: refused: ${kv%%=*} is outside the state dir" >&2; rm -rf "$state"; exit 2;; esac; done
   # PATH-SCOPE-5: the daemon's folder guard reads the OS files root from its launcher; the script is the launcher here.

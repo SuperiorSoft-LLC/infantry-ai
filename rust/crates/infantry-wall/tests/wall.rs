@@ -282,3 +282,73 @@ fn wrap_passes_the_msys_folder_the_daemon_set() {
     let (_, args) = infantry_wall::wrap_with("wrap.exe", None, "tool.exe", &[], &allow);
     assert!(!args.iter().any(|a| a == "--msys-dir"), "off when the daemon names no folder");
 }
+
+/// WALL-5: an interactive session runs in a Windows pseudo-console (ConPTY). A program run walled inside one must still
+/// draw on it: 0.9.3 started `claude` through the wall and it drew nothing for 540 s ("0 non-blank rows").
+mod conpty {
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    use std::io::Read;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Console::{ClosePseudoConsole, CreatePseudoConsole, COORD, HPCON};
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, UpdateProcThreadAttribute,
+        EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, STARTUPINFOEXW,
+        WaitForSingleObject, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+    };
+
+    /// Runs `line` in a fresh pseudo-console and returns everything it drew within `secs` seconds.
+    pub fn drawn_by(line: &str, secs: u32) -> String { drawn_by_keys(line, secs, &[]) }
+    /// Same, typing each `(after_ms, bytes)` into the pseudo-console.
+    pub fn drawn_by_keys(line: &str, secs: u32, keys: &[(u64, &[u8])]) -> String {
+        unsafe {
+            let (mut in_r, mut in_w, mut out_r, mut out_w): (HANDLE, HANDLE, HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            assert!(CreatePipe(&mut in_r, &mut in_w, std::ptr::null(), 0) != 0 && CreatePipe(&mut out_r, &mut out_w, std::ptr::null(), 0) != 0);
+            let mut hpc: HPCON = 0;
+            assert_eq!(CreatePseudoConsole(COORD { X: 120, Y: 30 }, in_r, out_w, 0, &mut hpc), 0);
+            CloseHandle(in_r);
+            CloseHandle(out_w);
+            let mut size = 0usize;
+            InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size);
+            let mut attrs = vec![0u8; size];
+            let list = attrs.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+            assert!(InitializeProcThreadAttributeList(list, 1, 0, &mut size) != 0);
+            assert!(UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize, hpc as *const _, std::mem::size_of::<HPCON>(), std::ptr::null_mut(), std::ptr::null()) != 0);
+            let mut si: STARTUPINFOEXW = std::mem::zeroed();
+            si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            si.lpAttributeList = list;
+            si.StartupInfo.dwFlags = 0x100; // STARTF_USESTDHANDLES, as the runner does
+            si.StartupInfo.hStdInput = -1isize as HANDLE;
+            si.StartupInfo.hStdOutput = -1isize as HANDLE;
+            si.StartupInfo.hStdError = -1isize as HANDLE;
+            let mut cmd: Vec<u16> = line.encode_utf16().chain([0]).collect();
+            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+            assert!(CreateProcessW(std::ptr::null(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, EXTENDED_STARTUPINFO_PRESENT, std::ptr::null(), std::ptr::null(), &si.StartupInfo, &mut pi) != 0);
+            DeleteProcThreadAttributeList(list);
+            let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+            let o2 = out.clone();
+            let mut r = std::fs::File::from_raw_handle(out_r as RawHandle);
+            let reader = std::thread::spawn(move || { let mut b = [0u8; 4096]; while let Ok(n) = r.read(&mut b) { if n == 0 { break; } o2.lock().unwrap().extend_from_slice(&b[..n]); } });
+            { use std::io::Write; let mut w = std::fs::File::from_raw_handle(in_w as RawHandle); for (ms, b) in keys { std::thread::sleep(std::time::Duration::from_millis(*ms)); let _ = w.write_all(b); } std::mem::forget(w); }
+            WaitForSingleObject(pi.hProcess, secs * 1000);
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            CloseHandle(in_w);
+            ClosePseudoConsole(hpc);
+            let _ = reader.join();
+            let text = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            text
+        }
+    }
+}
+
+#[test]
+fn a_walled_program_still_draws_in_a_pseudo_console() {
+    let (root, a, _f) = arena("pty");
+    let plain = conpty::drawn_by("powershell -NoProfile -Command \"Write-Host PTYPLAIN; Start-Sleep 3\"", 15);
+    assert!(plain.contains("PTYPLAIN"), "control: unwalled draws in the pty, got {plain:?}");
+    let walled = conpty::drawn_by(&format!("\"{}\" --allow \"{}\" -- powershell -NoProfile -Command \"Write-Host PTYWALLED; Start-Sleep 3\"", exe(), a.display()), 15);
+    assert!(walled.contains("PTYWALLED"), "a walled program drew nothing in the pseudo-console: {walled:?}");
+    let _ = std::fs::remove_dir_all(root);
+}

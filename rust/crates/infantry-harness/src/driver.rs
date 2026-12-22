@@ -284,7 +284,7 @@ impl HarnessDriver {
         }
         // WALL-1: the guard on means the OS wall on: the session's whole process tree may write only the allowed folders.
         if let Some(scope) = req.path_scope.as_ref().filter(|s| s.enabled) {
-            plan.spec.wall = scope.allowed.clone();
+            plan.spec.wall = wall_folders(&scope.allowed, req.hooks.as_ref().map(|h| h.events_file.as_str()));
         }
         let pty = plan.spec.pty.is_some();
         let program = plan.spec.program.clone();
@@ -573,5 +573,33 @@ impl HarnessDriver {
                 return Err(DriverError::Timeout);
             }
         }
+    }
+}
+
+/// WALL-5: the folders the wall lets a session write. The session's own hook command appends turn boundaries to the
+/// events file the daemon tails (`<runner scratch>/hooks/<token>.events`); that folder is outside every folder an owner
+/// allows, so under the wall the append was refused, no turn ever ended, the chat feed stayed dark and no prompt was taken
+/// (0.9.3). The hooks folder (only it, never the whole scratch) is allowed with the rest.
+pub fn wall_folders(allowed: &[String], events_file: Option<&str>) -> Vec<String> {
+    let mut v = allowed.to_vec();
+    if let Some(dir) = events_file.and_then(|f| std::path::Path::new(f).parent()).map(|d| d.to_string_lossy().into_owned()) {
+        let norm = |x: &str| x.replace('\\', "/").to_lowercase();
+        if !dir.is_empty() && !v.iter().any(|a| norm(a) == norm(&dir)) {
+            v.push(dir);
+        }
+    }
+    v
+}
+
+#[cfg(test)]
+mod wall5_tests {
+    use super::wall_folders;
+    #[test]
+    fn the_hooks_folder_is_allowed_with_the_wall() {
+        let w = wall_folders(&["C:/os/files".to_string()], Some("C:/state/runner/hooks/abc.events"));
+        assert_eq!(w, vec!["C:/os/files".to_string(), "C:/state/runner/hooks".to_string()]);
+        assert_eq!(wall_folders(&["C:/os/files".to_string()], None), vec!["C:/os/files".to_string()]);
+        let again = wall_folders(&w, Some("C:\\state\\runner\\hooks\\abc.events"));
+        assert_eq!(again, w, "no duplicate");
     }
 }

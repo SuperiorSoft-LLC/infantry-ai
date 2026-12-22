@@ -14,6 +14,8 @@ pub fn squeeze_rows(rows: &[String]) -> String {
 }
 
 pub const TRUST_OPTION: &str = "itrustthisfolder";
+/// claude 2.1.x asks "Trust this repository?" in a git repository; the option reads "Yes, I trust this repository".
+pub const TRUST_OPTION_REPO: &str = "itrustthisrepository";
 pub const TRUST_DECLINE: &str = "no,exit";
 /// What the CLI draws before the selected option: `❯`, or `>` once its UI has fallen back to ASCII glyphs (which it does
 /// when the environment it starts in names no capable terminal, e.g. a daemon the desktop app started has no `TERM`).
@@ -48,11 +50,12 @@ fn pointed(sq: &str, label: &str) -> bool {
 /// The folder trust menu: the row that holds the pointer is the selected one.
 pub fn trust_menu(rows: &[String]) -> TrustMenu {
     let sq: Vec<String> = rows.iter().map(|r| squeeze(r)).collect();
-    if !sq.iter().any(|r| r.contains(TRUST_OPTION)) {
+    let yes = |r: &str| r.contains(TRUST_OPTION) || r.contains(TRUST_OPTION_REPO);
+    if !sq.iter().any(|r| yes(r)) {
         return TrustMenu::Absent;
     }
     for r in &sq {
-        if pointed(r, TRUST_OPTION) {
+        if pointed(r, TRUST_OPTION) || pointed(r, TRUST_OPTION_REPO) {
             return TrustMenu::OnYes;
         }
         if pointed(r, TRUST_DECLINE) {
@@ -80,4 +83,15 @@ pub fn tail_text(rows: &[String], max: usize) -> String {
     let text = rows.iter().map(|r| r.trim()).filter(|r| r.chars().any(char::is_alphanumeric)).collect::<Vec<_>>().join(" | ");
     let n = text.chars().count();
     text.chars().skip(n.saturating_sub(max)).collect()
+}
+
+#[cfg(test)]
+mod trust_repo_tests {
+    use super::*;
+    #[test]
+    fn the_repository_wording_of_the_trust_menu_is_read() {
+        let rows = |on_no: bool| vec!["Trust this repository?".to_string(), format!("{} No, exit", if on_no { "❯" } else { " " }), format!("{} Yes, I trust this repository", if on_no { " " } else { "❯" })];
+        assert_eq!(trust_menu(&rows(true)), TrustMenu::OnNo);
+        assert_eq!(trust_menu(&rows(false)), TrustMenu::OnYes);
+    }
 }
