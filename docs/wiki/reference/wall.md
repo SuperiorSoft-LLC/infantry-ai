@@ -49,6 +49,9 @@ A "yes" in the place-guard window (`path_approval`, allow once) opens that folde
   `INetCache\\Low`) stay writable to a Low process: they are the sandbox's own playground, never the owner's data.
 - **msys shell (Git Bash) and a Medium msys process.** The shared directory msys creates is owned by whoever started first. While an
   unwalled Git Bash is alive, a walled `bash.exe` fails with `NtCreateDirectoryObject ... 0xC0000022` until it exits.
+  Fixed by WALL-2: with `--msys-dir DIR` (or `INFANTRY_WALL_MSYS_DIR`) the wrapper runs the walled tree's bash from a private copy of
+  the msys runtime (its own shared-object namespace; mingw64 and the libraries are mounted back by `etc/fstab`) and points
+  `CLAUDE_CODE_GIT_BASH_PATH` at it. The wall itself is unchanged. The daemon must set `INFANTRY_WALL_MSYS_DIR` to a folder under the OS folder.
 - **A process the agent can ask a more privileged service to start** (the Docker engine as SYSTEM, a UAC elevation the
   owner clicks yes on). The escape test lists each; the Docker engine is only tested while it runs.
 - **Off Windows** there is no wall yet (`wrap` returns the command unchanged); the hook guard is that platform's guard.
