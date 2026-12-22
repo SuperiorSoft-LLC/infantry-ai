@@ -91,6 +91,10 @@ pub struct ProcessSpec {
     pub pty: Option<Size>,
     #[serde(default)]
     pub priority: Priority,
+    /// WALL-1: the folders this process tree may write; empty = no OS wall. A runner that honours it runs the process (and
+    /// everything it starts) so the operating system refuses a write or a delete anywhere else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wall: Vec<String>,
     /// RR-6: credentials lent to this process (never printed by `Debug`, never in argv). A remote runner carries them on the
     /// link's start; the runner puts them in the process env and masks them in its output.
     #[serde(default, skip_serializing_if = "Option::is_none")]

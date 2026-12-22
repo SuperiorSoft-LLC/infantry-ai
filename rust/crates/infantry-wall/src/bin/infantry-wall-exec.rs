@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) SuperiorSoft LLC
+//! `infantry-wall-exec [--mode low|ac] [--cwd DIR] -- PROGRAM ARGS...` runs the program walled and exits with its code.
+//! `infantry-wall-exec grant [--mode M] DIR...` lets the wall write under each DIR.
+//! `infantry-wall-exec probe-dir DIR` prints whether this process may add a file to DIR (creates nothing).
+fn main() {
+    #[cfg(windows)]
+    std::process::exit(real());
+    #[cfg(not(windows))]
+    {
+        eprintln!("infantry-wall-exec: Windows only");
+        std::process::exit(2);
+    }
+}
+
+#[cfg(windows)]
+fn real() -> i32 {
+    use infantry_wall::*;
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut mode = Mode::Low;
+    let mut cwd: Option<std::path::PathBuf> = None;
+    let mut allow: Vec<std::path::PathBuf> = Vec::new();
+    let cmd = args.first().cloned().unwrap_or_default();
+    if cmd == "probe-dir" {
+        return match can_add_file(std::path::Path::new(&args[1])) {
+            Ok(()) => { println!("ALLOWED {}", args[1]); 0 }
+            Err(c) => { println!("DENIED({c}) {}", args[1]); 1 }
+        };
+    }
+    if cmd == "probe-tcp" {
+        let r = std::net::TcpStream::connect_timeout(&args[1].parse().expect("addr"), std::time::Duration::from_secs(3));
+        println!("{} {}", if r.is_ok() { "CONNECTED" } else { "REFUSED" }, args[1]);
+        return r.is_err() as i32;
+    }
+    let grant_mode = cmd == "grant";
+    if cmd == "status" {
+        println!("not covered (no ACLs on these drives): {:?}", uncovered_volumes());
+        return 0;
+    }
+    if cmd == "revoke" {
+        for d in &args[1..] { match revoke(std::path::Path::new(d)) { Ok(()) => println!("revoked {d}"), Err(e) => { eprintln!("revoke {d}: {e}"); return 1; } } }
+        return 0;
+    }
+    if grant_mode { args.remove(0); }
+    while let Some(a) = args.first().cloned() {
+        match a.as_str() {
+            "--mode" => { mode = Mode::parse(&args[1]).expect("mode low|ac"); args.drain(0..2); }
+            "--allow" => { allow.push(args[1].clone().into()); args.drain(0..2); }
+            "--cwd" => { cwd = Some(args[1].clone().into()); args.drain(0..2); }
+            "--" => { args.remove(0); break; }
+            _ => break,
+        }
+    }
+    if mode == Mode::Low {
+        for d in &allow {
+            // A folder the wall cannot open (a drive with no ACLs, a folder the account does not own) stays closed to the
+            // session; the start goes on and says so.
+            if let Err(e) = ensure_grant(d) { eprintln!("infantry-wall-exec: warning: {} stays read-only for this session: {e}", d.display()); }
+        }
+    }
+    if grant_mode {
+        for d in &args {
+            match grant(std::path::Path::new(d), mode) { Ok(()) => println!("granted {d}"), Err(e) => { eprintln!("grant {d}: {e}"); return 1; } }
+        }
+        return 0;
+    }
+    // The wrapped command goes on as written (see raw_tail_after_dashes); the quoted join is only the fallback.
+    let line = raw_tail_after_dashes().unwrap_or_else(|| args.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" "));
+    match run_walled(mode, &line, cwd.as_deref()) {
+        Ok(c) => c as i32,
+        Err(e) => { eprintln!("infantry-wall-exec: {e}"); 125 }
+    }
+}

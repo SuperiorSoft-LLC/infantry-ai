@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) SuperiorSoft LLC
+//! The Windows half of the wall: token, job object, AppContainer, and the ACL grant.
+use crate::Mode;
+use std::io;
+use std::path::Path;
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Security::Authorization::*;
+use windows_sys::Win32::Security::Isolation::*;
+use windows_sys::Win32::Security::*;
+use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, GetVolumeInformationW};
+use windows_sys::Win32::System::JobObjects::*;
+use windows_sys::Win32::System::SystemServices::SE_GROUP_INTEGRITY;
+use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+use windows_sys::Win32::System::Threading::*;
+
+const APPCONTAINER_NAME: &str = "infantry.wall.measure";
+const PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES: usize = 0x0002_0009;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn last() -> io::Error {
+    io::Error::last_os_error()
+}
+
+unsafe fn sid_of(s: &str) -> io::Result<PSID> {
+    let mut p: PSID = null_mut();
+    if ConvertStringSidToSidW(wide(s).as_ptr(), &mut p) == 0 {
+        return Err(last());
+    }
+    Ok(p)
+}
+
+unsafe fn low_integrity_token() -> io::Result<HANDLE> {
+    let mut cur: HANDLE = null_mut();
+    if OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT, &mut cur) == 0 {
+        return Err(last());
+    }
+    let mut dup: HANDLE = null_mut();
+    let ok = DuplicateTokenEx(cur, 0x0200_0000u32, null(), SecurityImpersonation, TokenPrimary, &mut dup);
+    CloseHandle(cur);
+    if ok == 0 {
+        return Err(last());
+    }
+    let tml = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: sid_of("S-1-16-4096")?, Attributes: SE_GROUP_INTEGRITY as u32 } };
+    if SetTokenInformation(dup, TokenIntegrityLevel, &tml as *const _ as *const _, std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32) == 0 {
+        return Err(last());
+    }
+    Ok(dup)
+}
+
+/// The AppContainer's SID string (creates the profile on first use).
+pub fn appcontainer_sid() -> io::Result<String> {
+    unsafe {
+        let mut sid: PSID = null_mut();
+        let hr = CreateAppContainerProfile(wide(APPCONTAINER_NAME).as_ptr(), wide("Infantry wall").as_ptr(), wide("WALL-1 measurement").as_ptr(), null(), 0, &mut sid);
+        if hr != 0 {
+            let hr2 = DeriveAppContainerSidFromAppContainerName(wide(APPCONTAINER_NAME).as_ptr(), &mut sid);
+            if hr2 != 0 {
+                return Err(io::Error::other(format!("appcontainer profile: hr={hr:#x}/{hr2:#x}")));
+            }
+        }
+        let mut s: *mut u16 = null_mut();
+        if ConvertSidToStringSidW(sid, &mut s) == 0 {
+            return Err(last());
+        }
+        let mut n = 0;
+        while *s.add(n) != 0 {
+            n += 1;
+        }
+        Ok(String::from_utf16_lossy(std::slice::from_raw_parts(s, n)))
+    }
+}
+
+/// Let the wall write under `dir` (and everything it will hold): the Low label, inherited. `Mode::AppContainer` (measured
+/// only) names the container's SID in an ACE instead. The caller must own the folder (the owner's own account does).
+pub fn grant(dir: &Path, mode: Mode) -> io::Result<()> {
+    match mode {
+        Mode::Low => unsafe { grant_low(dir) },
+        Mode::AppContainer => unsafe { grant_sid(dir, &appcontainer_sid()?, MODIFY) },
+    }
+}
+
+/// Run `cmdline` walled, with the caller's standard handles, and wait. The whole tree dies with the returned call
+/// (job object, kill on close). Returns the child's exit code.
+pub fn run_walled(mode: Mode, cmdline: &str, cwd: Option<&Path>) -> io::Result<u32> {
+    unsafe {
+        let job = CreateJobObjectW(null(), null());
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const _, std::mem::size_of_val(&info) as u32);
+
+        let mut si: STARTUPINFOEXW = std::mem::zeroed();
+        si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        si.StartupInfo.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+        si.StartupInfo.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let mut cmd = wide(cmdline);
+        let cwd_w = cwd.map(|c| wide(&c.display().to_string()));
+        let cwd_p = cwd_w.as_ref().map_or(null(), |w| w.as_ptr());
+        let flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
+        let ok = match mode {
+            Mode::AppContainer => {
+                let sid = sid_of(&appcontainer_sid()?)?;
+                // Capability SIDs (network): the wall's caller names them; none by default (measured: no network at all).
+                let mut cap_list: Vec<SID_AND_ATTRIBUTES> = std::env::var("INFANTRY_WALL_CAPS")
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter(|x| !x.is_empty())
+                    .map(|c| SID_AND_ATTRIBUTES { Sid: sid_of(c).unwrap(), Attributes: 4 /* SE_GROUP_ENABLED */ })
+                    .collect();
+                let caps = SECURITY_CAPABILITIES { AppContainerSid: sid, Capabilities: if cap_list.is_empty() { null_mut() } else { cap_list.as_mut_ptr() }, CapabilityCount: cap_list.len() as u32, Reserved: 0 };
+                let mut size = 0usize;
+                InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+                let mut buf = vec![0u8; size];
+                let list = buf.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+                InitializeProcThreadAttributeList(list, 1, 0, &mut size);
+                UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps as *const _ as *const _, std::mem::size_of::<SECURITY_CAPABILITIES>(), null_mut(), null());
+                si.lpAttributeList = list;
+                CreateProcessW(null(), cmd.as_mut_ptr(), null(), null(), 1, flags | EXTENDED_STARTUPINFO_PRESENT, null(), cwd_p, &si.StartupInfo, &mut pi)
+            }
+            Mode::Low => {
+                let tok = low_integrity_token()?;
+                let ok = CreateProcessAsUserW(tok, null(), cmd.as_mut_ptr(), null(), null(), 1, flags, null(), cwd_p, &si.StartupInfo, &mut pi);
+                CloseHandle(tok);
+                ok
+            }
+        };
+        if ok == 0 {
+            return Err(last());
+        }
+        AssignProcessToJobObject(job, pi.hProcess);
+        ResumeThread(pi.hThread);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        let mut code = 0u32;
+        GetExitCodeProcess(pi.hProcess, &mut code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        CloseHandle(job);
+        Ok(code)
+    }
+}
+
+/// Access-check probe (creates nothing): can this process open `dir` with permission to ADD a file to it?
+pub fn can_add_file(dir: &Path) -> Result<(), i32> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .access_mode(0x2 /* FILE_ADD_FILE */ | 0x4 /* FILE_ADD_SUBDIRECTORY */)
+        .share_mode(7)
+        .custom_flags(0x0200_0000 /* FILE_FLAG_BACKUP_SEMANTICS */)
+        .open(dir)
+        .map(|_| ())
+        .map_err(|e| e.raw_os_error().unwrap_or(-1))
+}
+
+/// One inheritable "modify" ACE for `sid_str` on `dir`, written with the API (icacls cannot name an SID that no account
+/// owns). `SetNamedSecurityInfoW` also pushes the ACE down to the children that inherit.
+unsafe fn grant_sid(dir: &Path, sid_str: &str, mask: u32) -> io::Result<()> {
+    let path = wide(&dir.display().to_string());
+    let mut old: *mut ACL = null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    let rc = GetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut old, null_mut(), &mut sd);
+    if rc != 0 {
+        return Err(io::Error::from_raw_os_error(rc as i32));
+    }
+    let sid = sid_of(sid_str)?;
+    let ea = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: mask,
+        grfAccessMode: GRANT_ACCESS,
+        grfInheritance: OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+        Trustee: TRUSTEE_W { pMultipleTrustee: null_mut(), MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE, TrusteeForm: TRUSTEE_IS_SID, TrusteeType: TRUSTEE_IS_UNKNOWN, ptstrName: sid as *mut u16 },
+    };
+    let mut new: *mut ACL = null_mut();
+    let rc = SetEntriesInAclW(1, &ea, old, &mut new);
+    if rc != 0 {
+        return Err(io::Error::from_raw_os_error(rc as i32));
+    }
+    let rc = SetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), new, null_mut());
+    LocalFree(new as _);
+    LocalFree(sd as _);
+    if rc != 0 {
+        return Err(io::Error::from_raw_os_error(rc as i32));
+    }
+    Ok(())
+}
+
+/// True when `dir` already carries the Low label (so a start does not rewrite a big tree's security again).
+pub fn is_granted(dir: &Path) -> bool {
+    has_low_label(dir)
+}
+
+fn has_low_label(dir: &Path) -> bool {
+    unsafe {
+        let path = wide(&dir.display().to_string());
+        let mut sacl: *mut ACL = null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        if GetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, 0x10, null_mut(), null_mut(), null_mut(), &mut sacl, &mut sd) != 0 || sacl.is_null() {
+            return false;
+        }
+        let mut found = false;
+        for i in 0..(*sacl).AceCount as u32 {
+            let mut ace: *mut core::ffi::c_void = null_mut();
+            if GetAce(sacl, i, &mut ace) != 0 && (*(ace as *const ACE_HEADER)).AceType == 0x11 /* SYSTEM_MANDATORY_LABEL_ACE */ {
+                found = true;
+            }
+        }
+        LocalFree(sd as _);
+        found
+    }
+}
+
+/// The ACE this crate adds for its owner: allow, the user's SID, exactly WRITE_OWNER, inheritable. Found by that exact shape,
+/// so [revoke] removes ours and never an ACE the owner made.
+unsafe fn find_wo_ace(dacl: *mut ACL, user: PSID) -> Option<u32> {
+    for i in 0..(*dacl).AceCount as u32 {
+        let mut ace: *mut core::ffi::c_void = null_mut();
+        if GetAce(dacl, i, &mut ace) == 0 {
+            continue;
+        }
+        let h = &*(ace as *const ACE_HEADER);
+        if h.AceType == 0 && h.AceFlags & 0x3 == 0x3 {
+            let a = &*(ace as *const ACCESS_ALLOWED_ACE);
+            if a.Mask == WRITE_OWNER_RIGHT && EqualSid(&a.SidStart as *const _ as PSID, user) != 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+fn has_user_write_owner(dir: &Path) -> bool {
+    unsafe {
+        let path = wide(&dir.display().to_string());
+        let mut dacl: *mut ACL = null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        if GetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut dacl, null_mut(), &mut sd) != 0 || dacl.is_null() {
+            return false;
+        }
+        let found = match current_user_sid().and_then(|s| sid_of(&s)) {
+            Ok(u) => find_wo_ace(dacl, u).is_some(),
+            Err(_) => false,
+        };
+        LocalFree(sd as _);
+        found
+    }
+}
+
+/// Grant once: a folder that already carries the ACE and label is left alone; a folder that does not exist is skipped.
+pub fn ensure_grant(dir: &Path) -> io::Result<()> {
+    // Never make a folder here: an allowed entry that does not exist (a stale project path) is not the wall's to create.
+    if !dir.is_dir() || is_granted(dir) {
+        return Ok(());
+    }
+    grant(dir, Mode::Low)
+}
+
+/// Close `dir` again: the Low label comes off, and so does the one WRITE_OWNER ACE [grant] added for the owner (the
+/// folder's other entries are untouched).
+pub fn revoke(dir: &Path) -> io::Result<()> {
+    unsafe {
+        let path = wide(&dir.display().to_string());
+        // The label first (it needs the WRITE_OWNER right the ACE gives).
+        let mut empty = [0u8; 8];
+        let acl = empty.as_mut_ptr() as *mut ACL;
+        InitializeAcl(acl, 8, 2);
+        let rc = SetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, 0x10, null_mut(), null_mut(), null_mut(), acl);
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc as i32));
+        }
+        let mut old: *mut ACL = null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        let rc = GetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut old, null_mut(), &mut sd);
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc as i32));
+        }
+        let user = sid_of(&current_user_sid()?)?;
+        if let Some(i) = find_wo_ace(old, user) {
+            DeleteAce(old, i);
+            let rc = SetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), old, null_mut());
+            LocalFree(sd as _);
+            if rc != 0 {
+                return Err(io::Error::from_raw_os_error(rc as i32));
+            }
+        } else {
+            LocalFree(sd as _);
+        }
+        Ok(())
+    }
+}
+
+/// The drive roots (`D:\`) whose file system keeps no ACLs (FAT, exFAT): the token wall cannot protect them, because the
+/// file system has no way to say who may write. The owner is told, never left to assume the wall covers them.
+pub fn uncovered_volumes() -> Vec<String> {
+    const FILE_PERSISTENT_ACLS: u32 = 0x8;
+    let mut out = Vec::new();
+    unsafe {
+        let mask = GetLogicalDrives();
+        for i in 0..26u32 {
+            if mask & (1 << i) == 0 {
+                continue;
+            }
+            let root = format!("{}:\\", (b'A' + i as u8) as char);
+            let (mut flags, mut fs) = (0u32, [0u16; 32]);
+            let ok = GetVolumeInformationW(wide(&root).as_ptr(), null_mut(), 0, null_mut(), null_mut(), &mut flags, fs.as_mut_ptr(), 32);
+            if ok != 0 && flags & FILE_PERSISTENT_ACLS == 0 {
+                out.push(root);
+            }
+        }
+    }
+    out
+}
+
+/// The wrapper program: `INFANTRY_WALL_EXEC`, else `infantry-wall-exec.exe` next to the running program. A wrapper that is
+/// not there is an error (the caller refuses to start the session): the wall never silently runs unwalled.
+pub fn wrapper_path() -> io::Result<std::path::PathBuf> {
+    let p = match std::env::var_os("INFANTRY_WALL_EXEC") {
+        Some(v) => std::path::PathBuf::from(v),
+        None => std::env::current_exe()?.with_file_name("infantry-wall-exec.exe"),
+    };
+    if p.is_file() {
+        Ok(p)
+    } else {
+        Err(io::Error::new(io::ErrorKind::NotFound, format!("the wall is on but its wrapper {} is missing; the session is not started unwalled", p.display())))
+    }
+}
+
+/// Label `dir` Low integrity, inherited by what it holds: a Low-integrity process may then write there. Written through the
+/// API with the label alone (icacls asks for the whole SACL, which needs a privilege the owner's token does not hold).
+unsafe fn label_low(dir: &Path) -> io::Result<()> {
+    let mut sacl = vec![0u8; 256];
+    let acl = sacl.as_mut_ptr() as *mut ACL;
+    if InitializeAcl(acl, 256, 2 /* ACL_REVISION */) == 0 {
+        return Err(last());
+    }
+    if AddMandatoryAce(acl, 2, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE, 1 /* NO_WRITE_UP */, sid_of("S-1-16-4096")?) == 0 {
+        return Err(last());
+    }
+    let path = wide(&dir.display().to_string());
+    let rc = SetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, 0x10 /* LABEL_SECURITY_INFORMATION */, null_mut(), null_mut(), null_mut(), acl);
+    if rc != 0 {
+        return Err(io::Error::from_raw_os_error(rc as i32));
+    }
+    Ok(())
+}
+
+const MODIFY: u32 = 0x0013_01BF; // FILE_GENERIC_READ | WRITE | EXECUTE | DELETE
+const WRITE_OWNER_RIGHT: u32 = 0x0008_0000;
+
+/// The wall's grant on one folder: the Low label (a Low-integrity token may write here), inherited. To set a label the
+/// caller needs WRITE_OWNER, which the owner's own ACL does not hold, so the caller gets that right on the folder first
+/// (its own account, that one right, nothing wider; [revoke] takes it away again).
+unsafe fn grant_low(dir: &Path) -> io::Result<()> {
+    if !has_user_write_owner(dir) {
+        grant_sid(dir, &current_user_sid()?, WRITE_OWNER_RIGHT)?;
+    }
+    label_low(dir)
+}
+
+fn current_user_sid() -> io::Result<String> {
+    unsafe {
+        let mut tok: HANDLE = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) == 0 {
+            return Err(last());
+        }
+        let mut n = 0u32;
+        GetTokenInformation(tok, TokenUser, null_mut(), 0, &mut n);
+        let mut buf = vec![0u8; n as usize];
+        let ok = GetTokenInformation(tok, TokenUser, buf.as_mut_ptr() as *mut _, n, &mut n);
+        CloseHandle(tok);
+        if ok == 0 {
+            return Err(last());
+        }
+        let mut s: *mut u16 = null_mut();
+        if ConvertSidToStringSidW((*(buf.as_ptr() as *const TOKEN_USER)).User.Sid, &mut s) == 0 {
+            return Err(last());
+        }
+        let mut len = 0;
+        while *s.add(len) != 0 {
+            len += 1;
+        }
+        Ok(String::from_utf16_lossy(std::slice::from_raw_parts(s, len)))
+    }
+}
+
+/// The text of this program's own command line after the first ` -- `, exactly as it was written: the wrapped command is
+/// passed on unchanged, so a program such as `cmd /c "..."` that reads its raw command line sees what it would have seen
+/// without the wall (re-quoting the arguments would change what it means).
+pub fn raw_tail_after_dashes() -> Option<String> {
+    use windows_sys::Win32::System::Environment::GetCommandLineW;
+    unsafe {
+        let p = GetCommandLineW();
+        let mut n = 0;
+        while *p.add(n) != 0 {
+            n += 1;
+        }
+        let line = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+        let i = line.find(" -- ")?;
+        Some(line[i + 4..].to_string())
+    }
+}

@@ -10,6 +10,7 @@ publish = false
 # LOG-ONE-1: runner lines go through ilog! (stderr, plus the file sink the binary installs).
 infantry-core = { path = "../infantry-core" }
 infantry-proc = { path = "../infantry-proc" }
+infantry-wall = { path = "../infantry-wall" }
 infantry-runner = { path = "../infantry-runner" }
 infantry-runner-api = { path = "../infantry-runner-api" }
 tokio = { version = "1", features = ["rt", "sync", "time", "net", "io-util", "macros"] }

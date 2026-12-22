@@ -258,3 +258,21 @@ async fn persistent_harness_spawns_once_and_sends_turns_as_outbound() {
     assert_eq!(d.start_turn("x").await, Ok(()));
     assert_eq!(d.start_turn("y").await, Err(DriverError::Busy));
 }
+
+#[tokio::test]
+async fn the_guard_on_hands_the_allowed_folders_to_the_runner_as_the_wall_and_off_hands_none() {
+    // WALL-1: paths.guard.enabled on = the process tree runs inside the OS wall for the allowed folders; off = no wall.
+    let runner = Arc::new(ScriptRunner::default());
+    runner.scripts.lock().unwrap().extend([(vec!["{\"t\":\"done\"}\n"], Some(0)), (vec!["{\"t\":\"done\"}\n"], Some(0))]);
+    let mut on = base();
+    on.path_scope = Some(PathScopeSpec { enabled: true, allowed: vec!["C:/os/files".into(), "C:/os/tmp".into()] });
+    let mut d = HarnessDriver::new(Arc::new(ToyHarness { delivery: TurnDelivery::SpawnPerTurn }), runner.clone(), on);
+    d.run_turn("hi", Duration::from_secs(5), Duration::from_millis(20), |_| {}).await.unwrap();
+    let mut off = base();
+    off.path_scope = Some(PathScopeSpec { enabled: false, allowed: vec!["C:/os/files".into()] });
+    let mut d = HarnessDriver::new(Arc::new(ToyHarness { delivery: TurnDelivery::SpawnPerTurn }), runner.clone(), off);
+    d.run_turn("hi", Duration::from_secs(5), Duration::from_millis(20), |_| {}).await.unwrap();
+    let specs = runner.spawned.lock().unwrap();
+    assert_eq!(specs[0].wall, vec!["C:/os/files".to_string(), "C:/os/tmp".to_string()]);
+    assert!(specs[1].wall.is_empty(), "guard off: no wall");
+}

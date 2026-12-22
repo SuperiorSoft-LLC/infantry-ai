@@ -1,0 +1,21 @@
+[package]
+name = "infantry-wall"
+version.workspace = true
+edition = "2021"
+license = "MPL-2.0"
+description = "WALL-1: an OS-enforced write wall for an agent's whole process tree (write-restricted token + job object)"
+publish = false
+
+[lib]
+name = "infantry_wall"
+
+[[bin]]
+name = "infantry-wall-exec"
+path = "src/bin/infantry-wall-exec.rs"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation",
+  "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Console", "Win32_System_SystemServices",
+  "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Environment",
+] }

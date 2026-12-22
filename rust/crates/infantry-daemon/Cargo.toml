@@ -13,6 +13,7 @@ name = "infantry_daemon"
 path = "src/lib.rs"
 
 [dependencies]
+infantry-wall = { path = "../infantry-wall" }
 infantry-proc = { path = "../infantry-proc" }
 infantry-protocol = { path = "../infantry-protocol" }
 infantry-harness = { path = "../infantry-harness" }

@@ -73,6 +73,8 @@ pub const LAYERS: &[(&str, Layer, u8)] = &[
     // roles, traits, skills, prompts, avatars, briefs: the agent registry (KNOW-1); agents never depend on orchestration.
     ("infantry-knowledge", Layer::Core, 1),
     ("infantry-runner-api", Layer::Runner, 0),
+    // WALL-1: the OS write wall (token, job object, ACL grant); a leaf the local runner wraps a session's process with.
+    ("infantry-wall", Layer::Runner, 0),
     ("infantry-runner", Layer::Runner, 1),
     ("infantry-runner-local", Layer::Runner, 2),
     ("infantry-runner-link", Layer::Runner, 2),

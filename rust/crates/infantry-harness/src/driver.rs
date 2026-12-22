@@ -282,6 +282,10 @@ impl HarnessDriver {
         if let Some(p) = req.program.as_ref() {
             plan.spec.program = p.clone();
         }
+        // WALL-1: the guard on means the OS wall on: the session's whole process tree may write only the allowed folders.
+        if let Some(scope) = req.path_scope.as_ref().filter(|s| s.enabled) {
+            plan.spec.wall = scope.allowed.clone();
+        }
         let pty = plan.spec.pty.is_some();
         let program = plan.spec.program.clone();
         let handle = self.runner.spawn(plan.spec).await.map_err(|e| DriverError::Runner(format!("{program}: {e}")))?;

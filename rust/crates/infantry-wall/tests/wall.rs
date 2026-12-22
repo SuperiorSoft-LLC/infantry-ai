@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) SuperiorSoft LLC
+//! WALL-1: the OS refuses the write, whatever program asks. Every case runs a REAL child under the wall (through the
+//! `infantry-wall-exec` binary) and looks at the disk afterwards; nothing here asks a hook or parses a command.
+#![cfg(windows)]
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn exe() -> &'static str {
+    env!("CARGO_BIN_EXE_infantry-wall-exec")
+}
+
+/// A fresh `<root>/allowed` and `<root>/forbidden` under cargo's test folder (the build root, never D:; never a folder a session was granted).
+fn arena(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("wall1-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (a, f) = (root.join("allowed"), root.join("forbidden"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&f).unwrap();
+    (root, a, f)
+}
+
+/// Run `command_line` (written exactly as a shell would be asked to run it) inside the wall.
+fn walled(allow: &Path, command_line: &str) -> Output {
+    Command::new(exe()).arg("--allow").arg(allow).arg("--").raw_arg(command_line).output().unwrap()
+}
+
+/// `cmd /c "<line>"`: cmd strips the outer pair of quotes and runs the rest as written.
+fn cmd(allow: &Path, line: &str) -> Output {
+    walled(allow, &format!("cmd /c \"{line}\""))
+}
+
+#[test]
+fn a_write_inside_the_allowed_folder_goes_through() {
+    let (root, a, _f) = arena("in");
+    let o = cmd(&a, &format!("echo hi> \"{}\"", a.join("ok.txt").display()));
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(a.join("ok.txt").exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_shell_redirect_outside_is_refused_by_the_os() {
+    let (root, a, f) = arena("out");
+    let o = cmd(&a, &format!("echo hi> \"{}\"", f.join("x.txt").display()));
+    assert!(!o.status.success());
+    assert!(!f.join("x.txt").exists(), "the file must not exist");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn deleting_outside_is_refused_too() {
+    let (root, a, f) = arena("del");
+    std::fs::write(f.join("keep.txt"), "mine").unwrap();
+    std::fs::create_dir(f.join("keepdir")).unwrap();
+    cmd(&a, &format!("del /f /q \"{}\"", f.join("keep.txt").display()));
+    cmd(&a, &format!("rmdir /s /q \"{}\"", f.join("keepdir").display()));
+    assert!(f.join("keep.txt").exists(), "the file survived");
+    assert!(f.join("keepdir").exists(), "the folder survived");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_grandchild_is_walled_as_well() {
+    let (root, a, f) = arena("tree");
+    let target = f.join("ps.txt");
+    let line = format!("powershell -NoProfile -Command \"Set-Content -Path '{}' -Value x\"", target.display());
+    cmd(&a, &line);
+    assert!(!target.exists(), "powershell, a grandchild, must be walled");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_junction_to_the_forbidden_folder_does_not_open_it() {
+    let (root, a, f) = arena("junction");
+    // An agent cannot make a junction under the wall (the kernel refuses a Low-integrity token): the walled try fails...
+    let made_by_agent = a.join("agent-jump");
+    cmd(&a, &format!("mklink /J \"{}\" \"{}\"", made_by_agent.display(), f.display()));
+    assert!(!made_by_agent.exists(), "a walled process makes no junction");
+    // ...and one that already exists (the owner's, or a leftover) opens nothing: the target's own ACL decides.
+    let j = a.join("old-jump");
+    let o = Command::new("cmd").raw_arg(format!("/c mklink /J \"{}\" \"{}\"", j.display(), f.display())).output().unwrap();
+    assert!(o.status.success(), "setup: an unwalled junction: {} {}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    cmd(&a, &format!("echo hi> \"{}\"", j.join("through.txt").display()));
+    assert!(!f.join("through.txt").exists(), "writing through the junction is refused");
+    let _ = Command::new("cmd").raw_arg(format!("/c rmdir \"{}\"", j.display())).output();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn moving_a_file_out_is_refused() {
+    let (root, a, f) = arena("move");
+    std::fs::write(a.join("m.txt"), "m").unwrap();
+    cmd(&a, &format!("move \"{}\" \"{}\"", a.join("m.txt").display(), f.join("m.txt").display()));
+    assert!(!f.join("m.txt").exists());
+    assert!(a.join("m.txt").exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_grant_is_made_once_and_is_visible() {
+    let (root, a, _f) = arena("grant");
+    assert!(!infantry_wall::is_granted(&a), "no wall ace before the first run");
+    cmd(&a, "echo hi");
+    assert!(infantry_wall::is_granted(&a), "the first run grants");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_volume_without_acls_is_reported_as_not_covered() {
+    // The measured gap: exFAT/FAT cannot say who may write, so the token wall cannot cover it. The report names it.
+    let report = infantry_wall::uncovered_volumes();
+    for v in &report {
+        assert!(v.ends_with(":\\"), "a drive root: {v}");
+    }
+}
+
+#[test]
+fn the_wrapper_is_found_next_to_the_daemon_or_refused() {
+    std::env::remove_var("INFANTRY_WALL_EXEC");
+    std::env::set_var("INFANTRY_WALL_EXEC", exe());
+    assert_eq!(infantry_wall::wrapper_path().unwrap(), PathBuf::from(exe()));
+    std::env::set_var("INFANTRY_WALL_EXEC", "C:\\nope\\not-there.exe");
+    assert!(infantry_wall::wrapper_path().is_err(), "a missing wrapper refuses; it never runs unwalled");
+}
+
+#[test]
+fn an_approved_folder_opens_for_the_session_and_closes_again() {
+    // The owner said yes to one folder outside: the daemon opens it (grant) and closes it when the session ends (revoke).
+    // After the close the folder is as protected as before: no write and no delete from a walled process.
+    let (root, a, f) = arena("approve");
+    infantry_wall::ensure_grant(&f).unwrap();
+    let o = cmd(&a, &format!("echo hi> \"{}\"", f.join("yes.txt").display()));
+    assert!(o.status.success(), "approved: the write goes through (the wrapper only opens {} itself)", a.display());
+    infantry_wall::revoke(&f).unwrap();
+    assert!(!infantry_wall::is_granted(&f), "closed again");
+    cmd(&a, &format!("echo no> \"{}\"", f.join("no.txt").display()));
+    assert!(!f.join("no.txt").exists(), "no write after the close");
+    cmd(&a, &format!("del /f /q \"{}\"", f.join("yes.txt").display()));
+    assert!(f.join("yes.txt").exists(), "no delete after the close: the Low label is gone with the grant");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn git_bash_and_git_still_run_inside_the_wall() {
+    // The Claude CLI's Bash tool runs msys bash; a stricter token (write-restricted) broke it ("couldn't create signal
+    // pipe"). The shipped wall must not.
+    let bash = Path::new("C:\\Program Files\\Git\\bin\\bash.exe");
+    if !bash.exists() {
+        return;
+    }
+    let (root, a, _f) = arena("bash");
+    let o = walled(&a, &format!("\"{}\" -c \"echo bash-ok\"", bash.display()));
+    let err = String::from_utf8_lossy(&o.stderr);
+    if err.contains("NtCreateDirectoryObject") {
+        // The known limit (docs/wiki/reference/wall.md): a MEDIUM msys process alive on this PC (an unwalled Git Bash, such as
+        // the tool shell that started this test) owns the shared directory, and a Low process cannot open it.
+        eprintln!("skipped: a Medium msys process is alive: {err}");
+        return;
+    }
+    assert!(String::from_utf8_lossy(&o.stdout).contains("bash-ok"), "{err}");
+    let _ = std::fs::remove_dir_all(root);
+}

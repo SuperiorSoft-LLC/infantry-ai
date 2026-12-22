@@ -51,6 +51,39 @@ pub fn default_allowed(cwd: &std::path::Path, temp: &std::path::Path, config: Op
     v
 }
 
+/// WALL-1: folders the owner opened for a session (answered yes), closed again when the session ends.
+fn opened() -> &'static std::sync::Mutex<std::collections::HashMap<String, Vec<std::path::PathBuf>>> {
+    static OPENED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Vec<std::path::PathBuf>>>> = std::sync::OnceLock::new();
+    OPENED.get_or_init(Default::default)
+}
+
+fn open_for_session(session: &str, paths: &[String], log_dir: &std::path::Path) {
+    for p in paths {
+        let path = std::path::Path::new(p);
+        // The folder the write lands in (the nearest one that exists).
+        let Some(dir) = path.ancestors().find(|a| a.is_dir()) else { continue };
+        match infantry_wall::ensure_grant(dir) {
+            Ok(()) => {
+                let mut m = opened().lock().unwrap();
+                let list = m.entry(session.to_string()).or_default();
+                if !list.iter().any(|d| d == dir) {
+                    list.push(dir.to_path_buf());
+                }
+            }
+            Err(e) => log_guard(log_dir, &format!("session={session} wall could not open {}: {e}", dir.display())),
+        }
+    }
+}
+
+fn close_for_session(session: &str, log_dir: &std::path::Path) {
+    let dirs = opened().lock().unwrap().remove(session).unwrap_or_default();
+    for d in dirs {
+        if let Err(e) = infantry_wall::revoke(&d) {
+            log_guard(log_dir, &format!("session={session} wall could not close {}: {e}", d.display()));
+        }
+    }
+}
+
 /// A mode's wire name (`deny`, `ask`, `allowEdits`, `allowAll`; case and `_`/`-` ignored).
 pub fn parse_mode(text: &str) -> Option<ApprovalMode> {
     match text.trim().to_ascii_lowercase().replace(['_', '-', ' '], "").as_str() {
@@ -193,6 +226,10 @@ impl Prompter for SessionPrompter {
                 (false, _) => (PathChoice::Deny, "deny-unanswered"),
             };
             log_guard(&dir, &format!("session={s} tool={t} paths={} decision={word}", ps.join(";")));
+            // WALL-1: the OS wall refuses what the owner has not opened. A yes opens the folder for the rest of the session.
+            if matches!(choice, PathChoice::AllowOnce) {
+                open_for_session(&s, &ps, &dir);
+            }
             done(choice);
         });
     }
@@ -220,6 +257,7 @@ impl Prompter for SessionPrompter {
     }
 
     fn end(&self, session: &str) {
+        close_for_session(session, &self.state_dir);
         self.prompts.end_session(session);
     }
 }

@@ -68,7 +68,7 @@ fn find_program(program: &str, env: &[(String, String)]) -> String {
     program.to_string()
 }
 
-fn command(spec: &ProcessSpec) -> Command {
+fn command(spec: &ProcessSpec) -> std::io::Result<Command> {
     // The user's real PATH (registry), refreshed before every spawn: an updater-relaunched daemon inherits the installer's PATH.
     infantry_proc::user_path::refresh();
     let mut spec = spec.clone();
@@ -77,13 +77,19 @@ fn command(spec: &ProcessSpec) -> Command {
         *v = infantry_proc::user_path::extend(v);
     }
     let spec = &spec;
-    Command {
-        program: resolve_program(&spec.program, &spec.env),
-        args: spec.args.clone(),
+    let (mut program, mut args) = (resolve_program(&spec.program, &spec.env), spec.args.clone());
+    // WALL-1: a session with an allowed-folders list runs inside the OS wall. The wrapper missing is an error, never a
+    // silent unwalled start.
+    if !spec.wall.is_empty() {
+        (program, args) = infantry_wall::wrap(&program, &args, &spec.wall)?;
+    }
+    Ok(Command {
+        program,
+        args,
         cwd: spec.cwd.clone().map(Into::into).unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into())),
         env: spec.env.clone(),
         env_remove: spec.env_remove.clone(),
-    }
+    })
 }
 
 fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
@@ -143,7 +149,7 @@ pub fn start(spec: &ProcessSpec, hub: Arc<Hub>, grace: Duration) -> std::io::Res
 
 fn start_piped(spec: &ProcessSpec, hub: Arc<Hub>, grace: Duration) -> std::io::Result<Proc> {
     use std::process::Stdio;
-    let cmd = command(spec);
+    let cmd = command(spec)?;
     let mut c = infantry_proc::command(&cmd.program);
     c.args(&cmd.args).current_dir(&cmd.cwd).env_clear().envs(environment(&cmd));
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -274,7 +280,7 @@ impl PtyCtl for WinPty {
 
 #[cfg(windows)]
 fn start_pty(spec: &ProcessSpec, size: Size, hub: Arc<Hub>, grace: Duration) -> std::io::Result<Proc> {
-    let cmd = command(spec);
+    let cmd = command(spec)?;
     let job = Arc::new(Job::new()?);
     let j = job.clone();
     let s = crate::conpty::spawn(&cmd, size.rows, size.cols, priority_flag(spec.priority), move |pid| j.assign(pid))?;
@@ -330,7 +336,7 @@ impl PtyCtl for UnixPty {
 fn start_pty(spec: &ProcessSpec, size: Size, hub: Arc<Hub>, grace: Duration) -> std::io::Result<Proc> {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
     let e = |x: &dyn std::fmt::Display| std::io::Error::other(x.to_string());
-    let cmd = command(spec);
+    let cmd = command(spec)?;
     let pair = native_pty_system()
         .openpty(PtySize { rows: size.rows, cols: size.cols, pixel_width: 0, pixel_height: 0 })
         .map_err(|x| e(&x))?;
@@ -390,6 +396,26 @@ fn start_pty(spec: &ProcessSpec, size: Size, hub: Arc<Hub>, grace: Duration) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_spec_with_a_wall_starts_through_the_wrapper_and_never_unwalled() {
+        // WALL-1: the wrapper leads, then one --allow per folder, then `--` and the original command; a missing wrapper is
+        // an error (the session is not started), never a silent unwalled run.
+        let wrapper = std::env::temp_dir().join(format!("wall-wrapper-{}.exe", std::process::id()));
+        std::fs::write(&wrapper, b"x").unwrap();
+        std::env::set_var("INFANTRY_WALL_EXEC", &wrapper);
+        let mut spec = ProcessSpec::new("tool.exe", ["--flag"]);
+        spec.wall = vec!["C:/os/files".into(), "C:/os/tmp".into()];
+        let c = command(&spec).unwrap();
+        assert_eq!(c.program, wrapper.to_string_lossy());
+        assert_eq!(&c.args[..5], ["--allow", "C:\\os\\files", "--allow", "C:\\os\\tmp", "--"]);
+        assert_eq!(c.args.last().map(String::as_str), Some("--flag"));
+        let _ = std::fs::remove_file(&wrapper);
+        assert!(command(&spec).is_err(), "the wrapper is gone: refuse");
+        spec.wall.clear();
+        assert_eq!(command(&spec).unwrap().args, vec!["--flag".to_string()], "no wall: the command as it is");
+    }
 
     #[test]
     fn an_npm_cmd_shim_is_followed_to_the_exe_it_runs() {
