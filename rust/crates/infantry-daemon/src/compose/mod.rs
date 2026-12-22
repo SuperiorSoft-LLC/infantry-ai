@@ -385,6 +385,13 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             b.publish(e);
         });
     }
+    // WALL-3: walled sessions run Git Bash from a private msys copy under the OS root (the wrapper makes it, once, and again
+    // when Git changes), so a walled bash starts while an unwalled one is open. An operator's own env value wins.
+    if std::env::var_os(infantry_wall::MSYS_DIR_ENV).is_none() {
+        if let Some(d) = crate::build_root::wall_msys_dir(crate::build_root::os_files_root().as_deref()) {
+            std::env::set_var(infantry_wall::MSYS_DIR_ENV, d);
+        }
+    }
     match crate::build_root::os_files_root() {
         Some(r) => infantry_core::ilog!(info, "[infantry] PATH-SCOPE-5: OS files root = {r}"),
         None => infantry_core::ilog!(warn, "[infantry] PATH-SCOPE-5: OS files root is NOT set ({} / {}): the folder guard allows only the owner's paths.allowed; nothing is guessed", crate::build_root::OS_ROOT_ENV, crate::build_root::OS_ROOT_ENV_FROM_OS),

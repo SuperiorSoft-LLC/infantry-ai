@@ -25,6 +25,16 @@ pub fn os_files_root() -> Option<String> {
     crate::auth::env(OS_ROOT_ENV).or_else(|| std::env::var(OS_ROOT_ENV_FROM_OS).ok().filter(|v| !v.trim().is_empty()))
 }
 
+/// WALL-3: where the walled sessions' private copy of Git's msys runtime sits under the OS files root (inside the OS folder,
+/// never AppData or %TEMP%). The wall marks it read and execute only.
+pub const WALL_MSYS_UNDER_OS_ROOT: [&str; 3] = ["Dev", "work", "wall-msys"];
+
+/// WALL-3: the private msys folder for `os_root` (None while the OS root is unset or not absolute: the fix stays off).
+pub fn wall_msys_dir(os_root: Option<&str>) -> Option<PathBuf> {
+    let o = os_root.map(str::trim).filter(|o| !o.is_empty() && std::path::Path::new(o).is_absolute())?;
+    Some(WALL_MSYS_UNDER_OS_ROOT.iter().fold(PathBuf::from(o), |p, s| p.join(s)))
+}
+
 /// Where the default root sits under the OS files root.
 pub const DEFAULT_UNDER_OS_ROOT: [&str; 3] = ["Dev", "work", "build-root"];
 
@@ -150,6 +160,13 @@ mod tests {
         None
     }
     const ROOT: &str = "C:/OS/Dev/work/build-root";
+
+    #[test]
+    fn the_wall_msys_folder_is_under_the_os_root_or_off() {
+        let d = wall_msys_dir(Some("C:/os files")).unwrap();
+        assert!(d.starts_with("C:/os files") && d.ends_with("wall-msys"), "{d:?}");
+        assert!(wall_msys_dir(None).is_none() && wall_msys_dir(Some(" ")).is_none() && wall_msys_dir(Some("rel/dir")).is_none());
+    }
 
     #[test]
     fn a_spawned_sessions_env_has_every_build_variable_inside_the_root() {

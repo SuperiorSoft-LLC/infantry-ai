@@ -46,28 +46,41 @@ impl Mode {
     }
 }
 
+/// The env the daemon sets to the private msys folder (WALL-3); [wrap] hands it to the wrapper as `--msys-dir`.
+pub const MSYS_DIR_ENV: &str = "INFANTRY_WALL_MSYS_DIR";
+
 /// The program and arguments that run `program args` inside the wall, allowed to write under `allow`: the wrapper first,
 /// then `--allow DIR` for each folder, then `--` and the original command. Windows only: elsewhere the command is returned
 /// as it is (the hook guard is that platform's only guard until a wall is built for it).
 pub fn wrap(program: &str, args: &[String], allow: &[String]) -> std::io::Result<(String, Vec<String>)> {
     #[cfg(windows)]
     {
-        let wrapper = wrapper_path()?;
-        let mut a: Vec<String> = Vec::new();
-        for d in allow {
-            a.push("--allow".into());
-            a.push(d.replace('/', "\\"));
-        }
-        a.push("--".into());
-        a.push(program.to_string());
-        a.extend(args.iter().cloned());
-        Ok((wrapper.to_string_lossy().into_owned(), a))
+        let msys = std::env::var_os(MSYS_DIR_ENV).filter(|m| !m.is_empty()).map(|m| m.to_string_lossy().into_owned());
+        Ok(wrap_with(&wrapper_path()?.to_string_lossy(), msys.as_deref(), program, args, allow))
     }
     #[cfg(not(windows))]
     {
         let _ = allow;
         Ok((program.to_string(), args.to_vec()))
     }
+}
+
+/// [wrap] with the wrapper and the private msys folder given (WALL-3: the daemon names the folder; the wrapper then runs
+/// Git Bash from a copy of the runtime).
+pub fn wrap_with(wrapper: &str, msys_dir: Option<&str>, program: &str, args: &[String], allow: &[String]) -> (String, Vec<String>) {
+    let mut a: Vec<String> = Vec::new();
+    for d in allow {
+        a.push("--allow".into());
+        a.push(d.replace('/', "\\"));
+    }
+    if let Some(m) = msys_dir {
+        a.push("--msys-dir".into());
+        a.push(m.replace('/', "\\"));
+    }
+    a.push("--".into());
+    a.push(program.to_string());
+    a.extend(args.iter().cloned());
+    (wrapper.to_string(), a)
 }
 
 /// One argument as `CreateProcess` wants it on a command line (the rules of the MSVC runtime's `CommandLineToArgvW`).

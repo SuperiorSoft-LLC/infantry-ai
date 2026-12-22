@@ -360,12 +360,22 @@ pub fn wrapper_path() -> io::Result<std::path::PathBuf> {
 /// Label `dir` Low integrity, inherited by what it holds: a Low-integrity process may then write there. Written through the
 /// API with the label alone (icacls asks for the whole SACL, which needs a privilege the owner's token does not hold).
 unsafe fn label_low(dir: &Path) -> io::Result<()> {
+    label_dir(dir, "S-1-16-4096")
+}
+
+/// WALL-3: the Medium label (inherited) on `dir`: a Low process cannot write, replace or delete what it holds, even when
+/// the folder around it is open (new files would otherwise inherit that folder's Low label).
+unsafe fn label_medium(dir: &Path) -> io::Result<()> {
+    label_dir(dir, "S-1-16-8192")
+}
+
+unsafe fn label_dir(dir: &Path, level_sid: &str) -> io::Result<()> {
     let mut sacl = vec![0u8; 256];
     let acl = sacl.as_mut_ptr() as *mut ACL;
     if InitializeAcl(acl, 256, 2 /* ACL_REVISION */) == 0 {
         return Err(last());
     }
-    if AddMandatoryAce(acl, 2, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE, 1 /* NO_WRITE_UP */, sid_of("S-1-16-4096")?) == 0 {
+    if AddMandatoryAce(acl, 2, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE, 1 /* NO_WRITE_UP */, sid_of(level_sid)?) == 0 {
         return Err(last());
     }
     let path = wide(&dir.display().to_string());
@@ -450,6 +460,9 @@ pub fn private_msys(git_root: &Path, dest: &Path) -> io::Result<std::path::PathB
         return Ok(dst_bin.join("bash.exe"));
     }
     std::fs::create_dir_all(&dst_bin)?;
+    // WALL-3: the copy sits inside the OS folder, which the wall may write; mark it Medium BEFORE the copy so nothing in it
+    // is writable by the walled tree (read and execute only). Never marked Low-writable.
+    unsafe { label_medium(dest)? };
     for e in std::fs::read_dir(&src_bin)? {
         let p = e?.path();
         if p.is_file() {

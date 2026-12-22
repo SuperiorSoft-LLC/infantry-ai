@@ -208,3 +208,47 @@ fn a_walled_git_bash_starts_while_an_unwalled_one_is_open() {
     assert!(std::fs::read_dir(&f).unwrap().next().is_none(), "the wall must still hold");
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// WALL-3: the private msys copy lives INSIDE an opened folder (the OS root), where new files would inherit the Low label.
+/// The wall must still be unable to write, replace or delete the copied binaries (read and execute only).
+#[test]
+fn the_private_msys_copy_inside_an_open_folder_is_read_only_for_the_wall() {
+    let (root, a, _f) = arena("msysro");
+    let git = root.join("fakegit");
+    std::fs::create_dir_all(git.join("usr").join("bin")).unwrap();
+    std::fs::create_dir_all(git.join("etc")).unwrap();
+    std::fs::write(git.join("usr").join("bin").join("msys-2.0.dll"), b"dll").unwrap();
+    std::fs::write(git.join("usr").join("bin").join("bash.exe"), b"bash").unwrap();
+    std::fs::write(git.join("etc").join("profile"), b"p").unwrap();
+    infantry_wall::ensure_grant(&a).unwrap();
+    let dest = a.join("msys");
+    let bash = infantry_wall::private_msys(&git, &dest).unwrap();
+    let dll = dest.join("usr").join("bin").join("msys-2.0.dll");
+    cmd(&a, &format!("echo evil>> \"{}\"", bash.display()));
+    cmd(&a, &format!("echo evil> \"{}\"", dll.display()));
+    cmd(&a, &format!("del /f /q \"{}\"", bash.display()));
+    cmd(&a, &format!("echo evil> \"{}\"", dest.join("usr").join("bin").join("new.exe").display()));
+    cmd(&a, &format!("echo evil> \"{}\"", dest.join("etc").join("profile").display()));
+    assert_eq!(std::fs::read(&bash).unwrap(), b"bash", "bash.exe untouched");
+    assert_eq!(std::fs::read(&dll).unwrap(), b"dll", "the runtime untouched");
+    assert!(!dest.join("usr").join("bin").join("new.exe").exists(), "no new binary planted");
+    assert_eq!(std::fs::read(dest.join("etc").join("profile")).unwrap(), b"p");
+    // A second call (same Git) is a no-op and still read-only; the folder around it stays writable for the session.
+    assert_eq!(infantry_wall::private_msys(&git, &dest).unwrap(), bash);
+    cmd(&a, &format!("echo ok> \"{}\"", a.join("fine.txt").display()));
+    assert!(a.join("fine.txt").exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn wrap_passes_the_msys_folder_the_daemon_set() {
+    let allow = ["C:/os/files".to_string()];
+    let (w, args) = infantry_wall::wrap_with("wrap.exe", Some("C:/os/wall-msys"), "tool.exe", &["--x".to_string()], &allow);
+    assert_eq!(w, "wrap.exe");
+    let i = args.iter().position(|a| a == "--msys-dir").expect("--msys-dir passed");
+    assert_eq!(args[i + 1], r"C:\os\wall-msys");
+    assert!(i < args.iter().position(|a| a == "--").unwrap(), "before the dashes");
+    assert_eq!(&args[args.len() - 2..], ["tool.exe", "--x"]);
+    let (_, args) = infantry_wall::wrap_with("wrap.exe", None, "tool.exe", &[], &allow);
+    assert!(!args.iter().any(|a| a == "--msys-dir"), "off when the daemon names no folder");
+}
