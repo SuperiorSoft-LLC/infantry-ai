@@ -506,3 +506,27 @@ pub fn git_root_of_bash(bash: &Path) -> Option<std::path::PathBuf> {
     let root = if up.file_name().is_some_and(|n| n.eq_ignore_ascii_case("usr")) { up.parent()? } else { up };
     root.join("usr").join("bin").join("msys-2.0.dll").is_file().then(|| root.to_path_buf())
 }
+
+/// WALL-4: Git's bash when the caller did not name one (CLAUDE_CODE_GIT_BASH_PATH unset, as on most PCs). Claude Code
+/// finds it the same way: a `git.exe` on PATH (`<root>\cmd\git.exe`, `<root>\bin\git.exe`), then the usual installs.
+/// Returns the `bash.exe` of the first Git for Windows install that has an msys runtime.
+pub fn find_git_bash() -> Option<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        for d in std::env::split_paths(&path) {
+            if d.join("git.exe").is_file() {
+                // <root>\cmd, <root>\bin or <root>\mingw64\bin
+                let mut up = d.parent().map(Path::to_path_buf);
+                if d.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin")) && d.parent().and_then(|p| p.file_name()).is_some_and(|n| n.eq_ignore_ascii_case("mingw64")) {
+                    up = d.parent().and_then(Path::parent).map(Path::to_path_buf);
+                }
+                roots.extend(up);
+            }
+        }
+    }
+    for var in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(p) = std::env::var_os(var) { roots.push(Path::new(&p).join("Git")); }
+    }
+    if let Some(p) = std::env::var_os("LOCALAPPDATA") { roots.push(Path::new(&p).join("Programs").join("Git")); }
+    roots.into_iter().find(|r| r.join("usr").join("bin").join("msys-2.0.dll").is_file()).map(|r| r.join("usr").join("bin").join("bash.exe"))
+}

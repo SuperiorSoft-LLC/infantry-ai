@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) SuperiorSoft LLC
 //! `infantry-wall-exec [--mode low|ac] [--cwd DIR] -- PROGRAM ARGS...` runs the program walled and exits with its code.
-//! `--msys-dir DIR` (or INFANTRY_WALL_MSYS_DIR): run Git Bash from a private msys copy in DIR (WALL-2).
+//! `--msys-dir DIR` (or INFANTRY_WALL_MSYS_DIR): run Git Bash from a private msys copy in DIR (WALL-2). Git is found by
+//! itself when CLAUDE_CODE_GIT_BASH_PATH is unset (WALL-4).
 //! `infantry-wall-exec grant [--mode M] DIR...` lets the wall write under each DIR.
 //! `infantry-wall-exec probe-dir DIR` prints whether this process may add a file to DIR (creates nothing).
 fn main() {
@@ -70,7 +71,7 @@ fn real() -> i32 {
     // WALL-2: run the walled tree's Git Bash from a private copy of the msys runtime (its own shared-object namespace), so
     // it starts while an unwalled Git Bash is open. Off unless the caller names a folder (`--msys-dir` or INFANTRY_WALL_MSYS_DIR).
     if let Some(dir) = msys_dir.or_else(|| std::env::var_os("INFANTRY_WALL_MSYS_DIR").map(Into::into)) {
-        if let Some(bash) = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH").map(std::path::PathBuf::from).and_then(|b| git_root_of_bash(&b).map(|r| (b, r))) {
+        if let Some(bash) = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH").filter(|v| !v.is_empty()).map(std::path::PathBuf::from).or_else(find_git_bash).and_then(|b| git_root_of_bash(&b).map(|r| (b, r))) {
             match private_msys(&bash.1, &dir) {
                 Ok(p) => std::env::set_var("CLAUDE_CODE_GIT_BASH_PATH", p),
                 Err(e) => eprintln!("infantry-wall-exec: warning: no private msys runtime ({e}); a walled Git Bash may fail while another is open"),

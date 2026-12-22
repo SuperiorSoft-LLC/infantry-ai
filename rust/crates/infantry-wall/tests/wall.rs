@@ -209,6 +209,36 @@ fn a_walled_git_bash_starts_while_an_unwalled_one_is_open() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// WALL-4: the same, with CLAUDE_CODE_GIT_BASH_PATH UNSET (the owner's PC). The wrapper finds Git's bash itself and sets
+/// the variable to the private copy for the walled tree.
+#[test]
+fn a_walled_git_bash_starts_beside_an_open_one_with_the_variable_unset() {
+    let real_bash = Path::new(r"C:\Program Files\Git\usr\bin\bash.exe");
+    if !real_bash.is_file() {
+        eprintln!("skipped: no Git for Windows");
+        return;
+    }
+    let (root, a, f) = arena("msysunset");
+    let mut open = Command::new(real_bash).args(["-c", "read x"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let o = Command::new(exe())
+        .arg("--allow").arg(&a)
+        .arg("--msys-dir").arg(root.join("msys"))
+        .arg("--")
+        .raw_arg("cmd /c \"\"%CLAUDE_CODE_GIT_BASH_PATH%\" -c \"echo walled-ok; echo x > /c/bos-wall-never/x\"\"")
+        .env_remove("CLAUDE_CODE_GIT_BASH_PATH")
+        .output()
+        .unwrap();
+    drop(open.stdin.take());
+    let _ = open.wait();
+    let out = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(out.contains("walled-ok"), "walled bash did not start with the variable unset: {out}");
+    assert!(out.contains("msys") || !out.contains("NtCreateDirectoryObject"), "{out}");
+    assert!(!out.contains("NtCreateDirectoryObject"), "{out}");
+    assert!(std::fs::read_dir(&f).unwrap().next().is_none(), "the wall must still hold");
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// WALL-3: the private msys copy lives INSIDE an opened folder (the OS root), where new files would inherit the Low label.
 /// The wall must still be unable to write, replace or delete the copied binaries (read and execute only).
 #[test]
