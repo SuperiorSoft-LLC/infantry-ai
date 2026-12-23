@@ -144,3 +144,29 @@ Slices after: `text`, `secret`, standing approvals, `pick_path`/shell folder pro
 - The BattalionOS folder-permission prompt is not in this repository; its current owner/shape must be confirmed before
   slice 4.
 - Whether `infantry_prompt_answer` for pm sessions stays (this design keeps it for `approve`/`choose` only).
+
+## 13. Owner rulings of 2026-12-23 and what the first slice built (OS-ASK-QUEUE-2)
+
+Rulings (verbatim): "it should be a wide array of inputs, the inputs are abstract and agents can title and name them for
+whatever input or privilege they need"; "this is not bound to a secret box, it can be a password, a key, a secret or
+anything"; "needs to be in a window popup". They change sections 3 and 5:
+
+- **A request is a titled form the asker composes**, not a request of one fixed kind. Any number of fields, each named and
+  labelled by the asker, each an abstract input kind from an open registry (`requests::kinds`): `text`, `choose`,
+  `approve`, `hidden`. The `kind` is a string; a new kind is one registry entry and one renderer. The fixed kinds
+  `secret`, `pick_path`, `run` of section 3 are no longer request kinds: a `hidden` field replaces `secret`, and the
+  others will be input kinds (`path`, `command`) when built.
+- **`hidden` is generic** (password, key, token, anything). The typed value goes to the keystore as the `value` field of
+  `ask.<asker>.<field>` (the asker's own namespace, in the asker's project scope); the asker gets `secret:<entry>` only.
+  Nothing in the names or code says what it is for.
+- The window is a floating BattalionOS window (not a modal, so it never takes keyboard focus), opened by a new request.
+
+Built: `rust/crates/infantry-mail/src/notify/requests.rs` (store `os_requests`, service `OsRequests`), frames
+`request_post` / `request_list` / `request_answer` / `request_cancel` and the `request` push (`RequestsUnit` in
+`notify/units.rs`), wiring in `infantry-daemon/src/compose/mod.rs`, the client store `app/packages/client/src/stores/requests.ts`
+and the window `app/shell/src/components/requests/request-window.tsx`. `request_list` joins open owner questions (`q:<id>`)
+and pending prompts (`p:<id>`) into the same queue and `request_answer` routes them to their existing answer paths; the
+old frames are unchanged. Answering needs the owner's connection (`ctx.owner`) and no session id; the daemon stamps the
+poster from the connection's session. Not in this slice: standing approvals, run, file/folder input, phone push, an MCP
+tool for posting (agents post the `request_post` frame), and session-end orphaning of requests (`orphan_session` exists,
+like the questions' one it is not yet called by the daemon).

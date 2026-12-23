@@ -38,7 +38,9 @@ use infantry_mail::notify::hub::{NotificationHub, NotificationSettings};
 use infantry_mail::notify::prompts::{ApprovalRulesHook, PendingPrompts, TimeoutPolicy};
 use infantry_mail::notify::push::{NotifyService, NotifySettings};
 use infantry_mail::notify::questions::{Asker, OwnerQuestions, QuestionLimits};
+use infantry_mail::notify::requests::{OsRequests, RequestLimits, SecretSink};
 use infantry_mail::units::{AttentionUnit, MailUnit, NotificationsUnit, NotifyUnit, PromptsUnit, QuestionsUnit};
+use infantry_mail::notify::units::{RequestsUnit, REQUEST};
 use infantry_projects::git::SystemGit;
 use infantry_projects::service::GitViewConfig;
 use infantry_projects::Projects;
@@ -422,6 +424,16 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     tools.set_plugins(plugin_host.clone());
 
     // ---- the registry --------------------------------------------------------------------------------------
+    // The OS request queue: composed forms; a hidden field is written to the keystore and nowhere else.
+    let os_requests = Arc::new(
+        OsRequests::new(db.clone(), Arc::new(adapters::Questions { daemon: daemon.clone(), handle: handle.clone() }), Arc::new(KeystoreSink(vault.keystore().clone())), RequestLimits::default(), clock())
+            .map_err(|e| format!("requests: {e}"))?,
+    );
+    {
+        let b = bus.clone();
+        os_requests.set_sink(move |r| {b.publish(Envelope::new(REQUEST, serde_json::to_string(r).unwrap_or_default()));});
+    }
+    let requests_unit = RequestsUnit::new(os_requests, questions.clone(), prompts.clone(), asker_of.clone());
     let mut registry = Registry::new();
     // The board family (tickets, pipeline, pods, mail, knowledge records) lives on the orchestrator.
     let board_side = |u: Arc<dyn FrameUnit>| -> Arc<dyn FrameUnit> { if mode.has_board() { u } else { Arc::new(crate::mode::ModeGated { inner: u }) } };
@@ -437,6 +449,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         Arc::new(NotifyUnit::new(notify)),
         Arc::new(PromptsUnit::new(prompts.clone(), Some(rules))),
         Arc::new(QuestionsUnit::new(questions.clone(), asker_of)),
+        Arc::new(requests_unit),
         Arc::new(tools::ToolsUnit { tools: tools.clone() }),
         Arc::new(crate::run::RunUnit { runs: runs.clone() }),
         Arc::new(settings::SettingsUnit { db: db.clone() }),
@@ -653,5 +666,13 @@ impl FrameUnits for Composed {
 
     fn http(&self) -> Option<axum::Router> {
         Some(infantry_mail::mail::http::routes(self.mail.clone()).merge(infantry_knowledge::avatars::router(self.knowledge.avatars.clone())))
+    }
+}
+
+/// Writes a hidden request field into the keystore (`value` field of the named entry). Never logs the value.
+struct KeystoreSink(Arc<infantry_vault::keystore::Keystore>);
+impl SecretSink for KeystoreSink {
+    fn store(&self, name: &str, project: Option<&str>, value: &str) -> Result<(), String> {
+        self.0.set_field(name, infantry_vault::keystore::VALUE_FIELD, value, project).map_err(|e| e.to_string())
     }
 }

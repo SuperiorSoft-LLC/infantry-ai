@@ -14,6 +14,7 @@ import { StatusBar } from "./status-bar";
 import { usePluginsLoaded } from "@/plugins/use-plugins";
 import { useShortcuts } from "./use-shortcuts";
 import { ToastHost } from "./toast-host";
+import { RequestWindow } from "@/components/requests/request-window";
 
 function Drawer({ side, onClose, children }: { side: "left" | "right"; onClose: () => void; children: ReactNode }) {
   return (
@@ -70,6 +71,7 @@ export function AppShell() {
       <StatusBar />
       <ToastHost />
       <DialogHost />
+      <RequestWindow />
     </div>
   );
 }
