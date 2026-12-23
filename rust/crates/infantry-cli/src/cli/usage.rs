@@ -151,6 +151,13 @@ Agents and sessions:
                                  Ask the owner WITHOUT waiting (preferred): prints {"questionId":..}
                                  at once; the pick arrives as mail in thread question:<id>.
                                  Exit 0 asked, 2 usage error / refused / rate limited
+  request post --body <form json|-> | get <requestId> | list | cancel <requestId>
+                                 Ask the owner for anything you need (a choice, an approval, text, a hidden value such
+                                 as a password or key) as a form you compose: {"title","body","fields":[{"name","label",
+                                 "kind":"text|choose|approve|hidden","options":[{"label"}]}]}. Non-blocking: post prints
+                                 {"requestId":..} at once; the answer arrives as mail in thread request:<id>, get reads
+                                 it. A hidden value goes to the keystore; you get only a secret:<entry> reference.
+                                 You cannot answer a request.
   role traits <roleId> [--set a,b | --clear]   Show, replace (in order) or empty a role's traits
   trait save <id> [--name <n>] --body <text|-> [--report-to <role> --report-fields a,b]
                                  Save a trait (a re-save bumps its version); prints metadata

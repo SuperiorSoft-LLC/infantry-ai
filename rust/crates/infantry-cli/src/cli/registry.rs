@@ -24,6 +24,7 @@ pub static COMMANDS: &[&Command] = &[
     &super::cmd_mail::THREADS,
     &super::cmd_mail::THREAD,
     &super::cmd_mail::WAITING,
+    &super::cmd_request::REQUEST,
     &super::cmd_sessions::AGENTS,
     &super::cmd_sessions::SESSION,
     &super::cmd_sessions::KILL,

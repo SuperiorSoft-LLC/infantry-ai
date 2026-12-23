@@ -19,6 +19,7 @@ import { ToastHost } from "./toast-host";
 import { PopoutHost } from "@/components/session/popout-host";
 import { LostConnectionBanner } from "@/components/connect/lost-connection-banner";
 import { useAutoSetup } from "@/components/setup/setup-wizard";
+import { RequestWindow } from "@/components/requests/request-window";
 
 function Drawer({ side, onClose, children }: { side: "left" | "right"; onClose: () => void; children: ReactNode }) {
   return (
@@ -79,6 +80,7 @@ export function AppShell({ headerActions, statusLeading }: Pick<ShellProps, "hea
       <ToastHost />
       <DialogHost />
       <GlobalWorkersHost />
+      <RequestWindow />
     </div>
   );
 }

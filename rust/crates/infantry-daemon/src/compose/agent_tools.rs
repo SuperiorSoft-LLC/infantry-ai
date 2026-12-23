@@ -37,6 +37,8 @@ pub struct AgentTools {
     pub pods: Arc<crate::pods::Pods>,
     /// Written by `infantry_attention_raise`.
     pub attention: Arc<infantry_mail::notify::attention::AttentionStore>,
+    pub requests: Arc<infantry_mail::notify::requests::OsRequests>,
+    pub asker_of: infantry_mail::notify::units::AskerOf,
     pub project_dir: Arc<dyn Fn(&str) -> Option<std::path::PathBuf> + Send + Sync>,
     /// WAKE-2: the shared wake gate and settings `infantry_message` with a `kind` is decided by.
     pub wake_gate: Arc<infantry_mail::notify::wake::WakeGate>,
@@ -276,6 +278,32 @@ impl AgentTools {
                 let id = self.daemon.launch(opts)?;
                 let r = self.daemon.record(&id);
                 Ok(format!("spawned {}", r.as_ref().map(Self::row).unwrap_or(id)))
+            })(),
+            "infantry_request" => (|| {
+                use infantry_mail::notify::requests::RequestPost;
+                // Only an agent session posts; the daemon stamps who asked from the session, never from the arguments.
+                let sid = inv.session_id.clone().or_else(|| inv.active_session.clone()).ok_or("infantry_request must be called from an agent session")?;
+                let id_arg = || s(a, "requestId").ok_or_else(|| "requestId is required".to_string());
+                let mine = |id: &str| self.requests.get(id).filter(|r| r.session_id == sid).ok_or_else(|| format!("no request '{id}' of yours"));
+                match s(a, "op").as_deref().unwrap_or("post") {
+                    "post" => {
+                        let post: RequestPost = serde_json::from_value(Value::Object(a.clone())).map_err(|e| format!("bad request form: {e}"))?;
+                        let r = self.requests.post(&(self.asker_of)(&sid), &post)?;
+                        Ok(json!({ "requestId": r.id, "state": r.state, "note": "non-blocking: carry on with other work; the owner's answer arrives as mail in thread request:<id> (read it with op=get)" }).to_string())
+                    }
+                    "get" => Ok(serde_json::to_string(&mine(&id_arg()?)?).unwrap_or_default()),
+                    "list" => {
+                        let mut rows: Vec<_> = self.requests.list().into_iter().filter(|r| r.session_id == sid).collect();
+                        rows.sort_by_key(|r| r.created_at);
+                        Ok(serde_json::to_string(&rows).unwrap_or_default())
+                    }
+                    "cancel" => {
+                        let id = id_arg()?;
+                        mine(&id)?;
+                        Ok(serde_json::to_string(&self.requests.cancel(&id, Some(&sid))?).unwrap_or_default())
+                    }
+                    other => Err(format!("unknown op '{other}' (post, get, list, cancel); there is no op that answers: only the owner answers")),
+                }
             })(),
             "infantry_prompt" => (|| {
                 let r = self.find(&s(a, "sessionId").unwrap_or_default())?;

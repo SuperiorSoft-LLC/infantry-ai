@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 import { describe, expect, it } from "vitest";
-import { attentionCount, createAttentionStore, createMailStore, threadsOf, unreadCount, type Envelope } from "../src";
+import { attentionCount, createAttentionStore, createMailStore, createRequestsStore, missingFields, openRequests, threadsOf, unreadCount, type Envelope } from "../src";
 
 function link() {
   const sent: Envelope[] = [];
@@ -43,5 +43,24 @@ describe("attention store", () => {
     s.getState().ack("a1");
     expect(attentionCount(s.getState())).toBe(1);
     expect(l.sent[0]).toMatchObject({ type: "attention_ack", data: "a1" });
+  });
+});
+
+describe("requests store", () => {
+  it("stacks open requests oldest first, drops answered ones, flags missing fields", () => {
+    const l = link();
+    const s = createRequestsStore(l);
+    const mk = (id: string, createdAt: number, state = "open") => ({ id, source: "request", sessionId: "s", title: id, body: "", fields: [{ name: "k", label: "K", kind: "hidden" }], state, createdAt });
+    l.push({ type: "requests", data: JSON.stringify([mk("b", 2), mk("a", 1)]) });
+    expect(openRequests(s.getState().requests).map((r) => r.id)).toEqual(["a", "b"]);
+    l.push({ type: "request", data: JSON.stringify(mk("a", 1, "answered")) });
+    expect(openRequests(s.getState().requests).map((r) => r.id)).toEqual(["b"]);
+    expect(missingFields(mk("b", 2) as never, {}).length).toBe(1);
+    expect(missingFields(mk("b", 2) as never, { k: "x" }).length).toBe(0);
+    expect(s.getState().answer("b", { k: "x" })).toBe(true);
+    expect(l.sent.at(-1)).toMatchObject({ type: "request_answer" });
+    expect(JSON.parse(l.sent.at(-1)!.data)).toEqual({ requestId: "b", values: { k: "x" } });
+    // The store never keeps the typed value.
+    expect(JSON.stringify(s.getState())).not.toContain('"x"');
   });
 });
