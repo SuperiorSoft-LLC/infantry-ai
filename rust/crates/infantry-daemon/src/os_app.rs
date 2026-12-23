@@ -260,8 +260,136 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The app id and the capability endpoint the OS gives its apps' processes (the names are part of the app contract).
+pub const APP_ID_ENV: &str = "BATTALION_APP_ID";
+pub const OS_URL_ENV: &str = "BATTALION_OS_URL";
+/// How long a call to the OS's capability server may take before the daemon treats the queue as not offered (ms).
+const OS_CALL_TIMEOUT_MS: u64 = 5_000;
+
+/// OS-ASK-QUEUE-6: the OS's request queue as seen from the daemon. Calls `POST <osUrl>/v1/call {cmd, args}` as this app
+/// (`X-Battalion-App`, the per-start token of `BATTALION_TOKEN_FILE`, no `Origin`). Built only inside the OS (contract set).
+pub struct OsAskClient {
+    url: String,
+    app_id: String,
+    token_file: PathBuf,
+}
+
+impl OsAskClient {
+    /// `None` outside the OS, or when the OS gave no capability endpoint / app id: the daemon keeps its own queue.
+    pub fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Option<OsAskClient> {
+        let get = |k: &str| env(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        get(CONTRACT_ENV)?;
+        let url = get(OS_URL_ENV)?.trim_end_matches('/').to_string();
+        let host = url.strip_prefix("http://")?.rsplit_once(':').map(|(h, _)| h.to_string())?;
+        if !crate::auth::is_loopback_host(host.trim_start_matches('[').trim_end_matches(']')) {
+            return None;
+        }
+        Some(OsAskClient { url, app_id: get(APP_ID_ENV)?, token_file: get(TOKEN_FILE_ENV)?.into() })
+    }
+}
+
+impl infantry_mail::notify::requests::HostQueue for OsAskClient {
+    fn call(&self, cmd: &str, args: &serde_json::Value) -> Result<serde_json::Value, infantry_mail::notify::requests::HostError> {
+        use infantry_mail::notify::requests::HostError;
+        let err = |code: &str, message: String| HostError { code: code.into(), message };
+        let token = std::fs::read_to_string(&self.token_file).map_err(|_| err("transport", "the OS token file cannot be read".into()))?;
+        let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_millis(OS_CALL_TIMEOUT_MS)).build();
+        let sent = agent
+            .post(&format!("{}/v1/call", self.url))
+            .set("X-Battalion-App", &self.app_id)
+            .set("Authorization", &format!("Bearer {}", token.trim_start_matches('\u{feff}').trim()))
+            .set("Content-Type", "application/json")
+            .send_string(&serde_json::json!({ "cmd": cmd, "args": args }).to_string());
+        let body: serde_json::Value = match sent {
+            Ok(r) => serde_json::from_str(&r.into_string().map_err(|e| err("transport", e.to_string()))?).map_err(|e| err("transport", e.to_string()))?,
+            Err(ureq::Error::Status(_, r)) => r.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
+            Err(e) => return Err(err("transport", e.to_string())),
+        };
+        if body.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+            return Ok(body.get("value").cloned().unwrap_or_default());
+        }
+        let code = body.get("code").and_then(|v| v.as_str()).unwrap_or("unknown");
+        let message = body.get("error").and_then(|v| v.as_str()).unwrap_or("the OS refused the call");
+        Err(err(code, message.to_string()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// A one-shot fake of the OS capability server: answers the first request with `status` and `body`, returns what it read.
+    fn fake_os(status: &str, body: &str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let (status, body) = (status.to_string(), body.to_string());
+        let h = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = c.read(&mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got).to_string();
+                if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                    let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                    if rest.len() >= len {
+                        break;
+                    }
+                }
+            }
+            let _ = write!(c, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            String::from_utf8_lossy(&got).to_string()
+        });
+        (url, h)
+    }
+
+    fn client_for(url: &str, dir: &Path) -> OsAskClient {
+        let tf = dir.join("token");
+        std::fs::write(&tf, "throwaway-token\n").unwrap();
+        OsAskClient::from_env(&env_of(&[(CONTRACT_ENV, "1"), (OS_URL_ENV, url), (APP_ID_ENV, "infantry"), (TOKEN_FILE_ENV, tf.to_str().unwrap())])).unwrap()
+    }
+
+    #[test]
+    fn the_os_queue_client_calls_as_this_app_and_reads_the_answer_or_the_refusal() {
+        use infantry_mail::notify::requests::HostQueue;
+        let d = tempfile::tempdir().unwrap();
+        let (url, h) = fake_os("200 OK", r#"{"ok":true,"value":{"id":"r1"}}"#);
+        let v = client_for(&url, d.path()).call("ask.post", &serde_json::json!({"title": "T"})).unwrap();
+        assert_eq!(v["id"], "r1");
+        let sent = h.join().unwrap();
+        assert!(sent.starts_with("POST /v1/call"), "{sent}");
+        let lower = sent.to_ascii_lowercase();
+        assert!(lower.contains("x-battalion-app: infantry") && lower.contains("authorization: bearer throwaway-token"));
+        assert!(!lower.contains("\r\norigin:"), "the OS refuses a call with an Origin");
+        assert!(sent.contains(r#""cmd":"ask.post""#));
+        // An OS without ask.* answers `unknown`: the queue is not offered, the daemon's own is used.
+        let (url, h) = fake_os("200 OK", r#"{"ok":false,"code":"unknown","error":"no such capability"}"#);
+        let e = client_for(&url, d.path()).call("ask.post", &serde_json::json!({})).unwrap_err();
+        assert!(e.not_offered(), "{e:?}");
+        h.join().unwrap();
+        // A real refusal keeps its code (not a fallback).
+        let (url, h) = fake_os("400 Bad Request", r#"{"ok":false,"code":"too_many","error":"5 open"}"#);
+        let e = client_for(&url, d.path()).call("ask.post", &serde_json::json!({})).unwrap_err();
+        assert_eq!((e.code.as_str(), e.message.as_str(), e.not_offered()), ("too_many", "5 open", false));
+        h.join().unwrap();
+        // Nobody listening: a transport error, which is "not offered".
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", dead.local_addr().unwrap());
+        drop(dead);
+        assert!(client_for(&url, d.path()).call("ask.list", &serde_json::json!({})).unwrap_err().not_offered());
+    }
+
+    #[test]
+    fn the_os_queue_client_exists_only_inside_the_os_on_loopback() {
+        let tf = "t";
+        let full = [(CONTRACT_ENV, "1"), (OS_URL_ENV, "http://127.0.0.1:9"), (APP_ID_ENV, "infantry"), (TOKEN_FILE_ENV, tf)];
+        assert!(OsAskClient::from_env(&env_of(&full)).is_some());
+        assert!(OsAskClient::from_env(&env_of(&[])).is_none(), "outside the OS");
+        assert!(OsAskClient::from_env(&env_of(&full[1..])).is_none(), "no contract");
+        assert!(OsAskClient::from_env(&env_of(&[(CONTRACT_ENV, "1"), (OS_URL_ENV, "http://example.com:80"), (APP_ID_ENV, "infantry"), (TOKEN_FILE_ENV, tf)])).is_none(), "only loopback");
+        assert!(OsAskClient::from_env(&env_of(&[(CONTRACT_ENV, "1"), (OS_URL_ENV, "http://127.0.0.1:9"), (TOKEN_FILE_ENV, tf)])).is_none(), "no app id");
+    }
+
     use super::*;
 
     fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {

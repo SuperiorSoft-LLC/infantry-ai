@@ -423,7 +423,17 @@ impl FrameUnit for RequestsUnit {
                 let r = self.requests.post(&(self.asker_of)(&s), &post).map_err(|e| Refusal::new(t, e))?;
                 Ok(vec![reply(env, REQUEST_POSTED, json!({ "requestId": r.id, "note": "non-blocking: carry on with other work; the owner's answer arrives as mail in thread request:<id>" }).to_string())])
             }
-            REQUEST_LIST => Ok(vec![reply(env, REQUESTS, to_json(&self.queue()))]),
+            // The owner's window lists the daemon's own queue only: a request handed to the host's queue is drawn in the host's window,
+            // never twice. An agent session lists its own, wherever they are held.
+            REQUEST_LIST => match session.as_deref() {
+                Some(sid) => {
+                    let mut mine: Vec<Request> = self.queue().into_iter().filter(|r| r.session_id == sid && r.source != "request").collect();
+                    mine.extend(self.requests.list_of(sid));
+                    mine.sort_by_key(|r| r.created_at);
+                    Ok(vec![reply(env, REQUESTS, to_json(&mine))])
+                }
+                None => Ok(vec![reply(env, REQUESTS, to_json(&self.queue()))]),
+            },
             REQUEST_GET => {
                 let b: RequestCancelBody = parse(env)?;
                 let r = self.requests.get(&b.request_id).ok_or_else(|| Refusal::new(t, format!("no request '{}'", b.request_id)))?;

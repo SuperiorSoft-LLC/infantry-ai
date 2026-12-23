@@ -46,11 +46,13 @@ pub struct RequestLimits {
     pub max_body: usize,
     pub max_label: usize,
     pub max_value: usize,
+    /// How often a request handed to the host's queue is looked at for an answer (ms).
+    pub forward_poll_ms: u64,
 }
 
 impl Default for RequestLimits {
     fn default() -> Self {
-        RequestLimits { max_open: 5, max_fields: 12, max_options: 20, max_title: 200, max_body: 4_000, max_label: 200, max_value: 8_000 }
+        RequestLimits { max_open: 5, max_fields: 12, max_options: 20, max_title: 200, max_body: 4_000, max_label: 200, max_value: 8_000, forward_poll_ms: 2_000 }
     }
 }
 
@@ -126,6 +128,32 @@ pub trait SecretSink: Send + Sync {
     fn store(&self, name: &str, project: Option<&str>, value: &str) -> Result<(), String>;
 }
 
+/// OS-ASK-QUEUE-6: a queue the host (the OS this daemon runs inside) offers. A call is a host capability (`ask.post`, `ask.get`,
+/// `ask.list`, `ask.cancel`) and its JSON arguments. The daemon never names the host here: the composition root hands one in.
+pub trait HostQueue: Send + Sync {
+    fn call(&self, cmd: &str, args: &Value) -> Result<Value, HostError>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostError {
+    pub code: String,
+    pub message: String,
+}
+
+impl HostError {
+    /// The host does not offer the queue (an older host, no connection, not an app of it): the daemon's own queue is used.
+    pub fn not_offered(&self) -> bool {
+        matches!(self.code.as_str(), "unknown" | "transport" | "auth" | "origin")
+    }
+}
+
+const SCHEMA_FWD: &str = "CREATE TABLE IF NOT EXISTS os_forwarded (id TEXT NOT NULL PRIMARY KEY, session_id TEXT NOT NULL, agent_key TEXT NOT NULL, req TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0)";
+
+/// The id the host knows an agent by: letters, digits and `_` only, derived from the daemon's own address of the asker.
+pub fn agent_key(asker: &Asker) -> String {
+    asker.address().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(64).collect()
+}
+
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS os_requests (id TEXT NOT NULL PRIMARY KEY, session_id TEXT NOT NULL, agent_id TEXT, role TEXT, project_id TEXT, \
 title TEXT NOT NULL, body TEXT NOT NULL, fields TEXT NOT NULL, state TEXT NOT NULL, vals TEXT NOT NULL, refs TEXT NOT NULL, resolved_by TEXT, created_at INTEGER NOT NULL, resolved_at INTEGER)";
 const COLS: &str = "id, session_id, agent_id, role, project_id, title, body, fields, state, vals, refs, resolved_by, created_at, resolved_at";
@@ -180,12 +208,15 @@ pub struct OsRequests {
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     sink: RwLock<Option<Sink>>,
     lock: Mutex<()>,
+    host_queue: RwLock<Option<Arc<dyn HostQueue>>>,
+    fwd_lock: Mutex<()>,
 }
 
 impl OsRequests {
     pub fn new(db: Arc<Db>, host: Arc<dyn QuestionHost>, secrets: Arc<dyn SecretSink>, limits: RequestLimits, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Result<Self, DbError> {
         db.write(|c| c.execute_batch(SCHEMA))?;
-        Ok(OsRequests { db, host, secrets, limits, clock, sink: RwLock::new(None), lock: Mutex::new(()) })
+        db.write(|c| c.execute_batch(SCHEMA_FWD))?;
+        Ok(OsRequests { db, host, secrets, limits, clock, sink: RwLock::new(None), lock: Mutex::new(()), host_queue: RwLock::new(None), fwd_lock: Mutex::new(()) })
     }
 
     pub fn set_sink(&self, f: impl Fn(&Request) + Send + Sync + 'static) {
@@ -204,6 +235,9 @@ impl OsRequests {
     }
 
     pub fn get(&self, id: &str) -> Option<Request> {
+        if let Some(r) = self.forwarded_get(id.trim()) {
+            return Some(r);
+        }
         self.db.read(|c| c.query_row(&format!("SELECT {COLS} FROM os_requests WHERE id = ?1"), [id], row).optional()).ok().flatten()
     }
 
@@ -270,6 +304,9 @@ impl OsRequests {
     /// Posts a request. Never blocks; the answer comes as mail.
     pub fn post(&self, asker: &Asker, p: &RequestPost) -> Result<Request, String> {
         let fields = self.validate_post(p)?;
+        if let Some(r) = self.forward_post(asker, p, &fields)? {
+            return Ok(r);
+        }
         let created = {
             let _g = self.lock.lock().unwrap();
             let open = self.list().iter().filter(|r| r.state == OPEN && r.agent_id.as_deref().unwrap_or(&r.session_id) == asker.address()).count();
@@ -375,6 +412,9 @@ impl OsRequests {
 
     /// Withdraws an open request: the owner (`by_session` None; the asker is told) or the asking session.
     pub fn cancel(&self, id: &str, by_session: Option<&str>) -> Result<Request, String> {
+        if let Some(r) = self.forwarded_cancel(id.trim(), by_session)? {
+            return Ok(r);
+        }
         let updated = {
             let _g = self.lock.lock().unwrap();
             let cur = self.get(id.trim()).ok_or_else(|| format!("unknown request '{}'", clip(id)))?;
@@ -397,6 +437,7 @@ impl OsRequests {
 
     /// A session ended: its open requests are superseded (no mail, nobody is there).
     pub fn orphan_session(&self, session: &str) -> Vec<Request> {
+        self.forwarded_orphan(session);
         let closed: Vec<Request> = {
             let _g = self.lock.lock().unwrap();
             self.list()
@@ -411,6 +452,190 @@ impl OsRequests {
         };
         closed.iter().for_each(|r| self.publish(r));
         closed
+    }
+
+    // ---- OS-ASK-QUEUE-6: requests handed to the host's queue ----
+
+    /// The host's queue is offered to this daemon (set once at composition; None outside a host: the daemon's own queue).
+    pub fn set_host_queue(&self, q: Arc<dyn HostQueue>) {
+        *self.host_queue.write().unwrap() = Some(q);
+    }
+
+    fn host_queue(&self) -> Option<Arc<dyn HostQueue>> {
+        self.host_queue.read().unwrap().clone()
+    }
+
+    fn fwd_save(&self, r: &Request, agent: &str, delivered: bool, insert: bool) -> Result<(), String> {
+        let blob = serde_json::to_string(r).map_err(|e| e.to_string())?;
+        self.db
+            .write(|c| {
+                if insert {
+                    c.execute("INSERT INTO os_forwarded(id, session_id, agent_key, req, delivered) VALUES (?1, ?2, ?3, ?4, ?5)", params![r.id, r.session_id, agent, blob, delivered as i64])
+                } else {
+                    c.execute("UPDATE os_forwarded SET req = ?1, delivered = ?2 WHERE id = ?3", params![blob, delivered as i64, r.id])
+                }
+            })
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    fn fwd_row(&self, id: &str) -> Option<(Request, String, bool)> {
+        self.db
+            .read(|c| c.query_row("SELECT req, agent_key, delivered FROM os_forwarded WHERE id = ?1", [id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0))).optional())
+            .ok()
+            .flatten()
+            .and_then(|(b, a, d)| serde_json::from_str(&b).ok().map(|r| (r, a, d)))
+    }
+
+    fn fwd_rows(&self) -> Vec<(Request, String, bool)> {
+        self.db
+            .read(|c| c.prepare("SELECT req, agent_key, delivered FROM os_forwarded")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0)))?.collect::<Result<Vec<_>, _>>())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(b, a, d)| serde_json::from_str(&b).ok().map(|r| (r, a, d)))
+            .collect()
+    }
+
+    /// The form as the host's `ask.post` takes it: the same fields, a hidden one kept in the host's keystore under a name in the
+    /// asker's own namespace, and `onBehalf` stamped here from the session (the poster's own words are never read for it).
+    fn host_post_args(&self, asker: &Asker, p: &RequestPost, fields: &[Field]) -> Value {
+        let fields: Vec<Value> = fields
+            .iter()
+            .map(|f| {
+                let mut v = serde_json::to_value(f).unwrap_or(Value::Null);
+                if f.kind == kinds::HIDDEN {
+                    v["keep"] = Value::String("save".into());
+                    v["store"] = Value::String(secret_name(asker, &f.name));
+                }
+                v
+            })
+            .collect();
+        let name = asker.role.clone().unwrap_or_else(|| "agent".into());
+        serde_json::json!({ "title": p.title.trim(), "body": p.body.trim(), "fields": fields, "onBehalf": { "id": agent_key(asker), "name": clip(&name) } })
+    }
+
+    /// `Ok(Some)`: the host took it, nothing is stored in the daemon's own queue (one pop-up, in the host's window). `Ok(None)`:
+    /// the host does not offer a queue, post to the daemon's own. `Err`: the host refused (a limit, a bad form): no fallback.
+    fn forward_post(&self, asker: &Asker, p: &RequestPost, fields: &[Field]) -> Result<Option<Request>, String> {
+        let Some(q) = self.host_queue() else { return Ok(None) };
+        let out = match q.call("ask.post", &self.host_post_args(asker, p, fields)) {
+            Ok(v) => v,
+            Err(e) if e.not_offered() => return Ok(None),
+            Err(e) => return Err(e.message),
+        };
+        let id = out.get("id").and_then(Value::as_str).ok_or("the host's queue gave no request id")?.to_string();
+        let r = Request {
+            id,
+            source: "request".into(),
+            session_id: asker.session_id.clone(),
+            agent_id: asker.agent_id.clone(),
+            role: asker.role.clone(),
+            project_id: asker.project_id.clone(),
+            title: p.title.trim().into(),
+            body: p.body.trim().into(),
+            fields: fields.to_vec(),
+            state: OPEN.into(),
+            values: BTreeMap::new(),
+            refs: BTreeMap::new(),
+            resolved_by: None,
+            created_at: (self.clock)(),
+            resolved_at: None,
+        };
+        self.fwd_save(&r, &agent_key(asker), false, true)?;
+        Ok(Some(r))
+    }
+
+    /// Reads the host's outcome of one forwarded request. On a first sight of an end state the asker is mailed, once.
+    fn forwarded_sync(&self, id: &str) -> Option<Request> {
+        let _g = self.fwd_lock.lock().unwrap();
+        let (cur, agent, delivered) = self.fwd_row(id)?;
+        if delivered || cur.state != OPEN {
+            return Some(cur);
+        }
+        let q = self.host_queue()?;
+        let state = match q.call("ask.get", &serde_json::json!({ "id": id, "agent": agent })) {
+            Ok(o) => o,
+            Err(e) if e.code == "gone" => serde_json::json!({ "state": SUPERSEDED }),
+            Err(_) => return Some(cur),
+        };
+        let st = state.get("state").and_then(Value::as_str).unwrap_or(OPEN).to_string();
+        if st == OPEN {
+            return Some(cur);
+        }
+        let map = |k: &str| state.get(k).and_then(Value::as_object).cloned().unwrap_or_default();
+        let upd = Request {
+            state: st.clone(),
+            values: map("values").into_iter().collect(),
+            refs: map("refs").into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect(),
+            resolved_by: Some(OWNER.into()),
+            resolved_at: Some((self.clock)()),
+            ..cur
+        };
+        let _ = self.fwd_save(&upd, &agent, true, false);
+        let mail = match st.as_str() {
+            ANSWERED => answer_mail(&upd),
+            SUPERSEDED => (format!("Request {} lost", upd.id), format!("Request {} ({}): it is no longer in the owner's queue (the host restarted); no answer is coming. Ask again if you still need it.", upd.id, upd.title)),
+            _ => (format!("Request {} {st}", upd.id), format!("Request {} ({}): the owner {st} it; no answer is coming. Carry on with your own judgment.", upd.id, upd.title)),
+        };
+        self.mail(&upd, mail);
+        Some(upd)
+    }
+
+    fn forwarded_get(&self, id: &str) -> Option<Request> {
+        self.fwd_row(id)?;
+        self.forwarded_sync(id)
+    }
+
+    /// The asking session withdraws its forwarded request at the host. The owner answers or declines it in the host's window.
+    fn forwarded_cancel(&self, id: &str, by_session: Option<&str>) -> Result<Option<Request>, String> {
+        let Some((cur, agent, _)) = self.fwd_row(id) else { return Ok(None) };
+        let Some(s) = by_session else { return Err(format!("request '{}' is in the host's window: answer or decline it there", cur.id)) };
+        if s != cur.session_id {
+            return Err(format!("only the owner or the asking session can cancel request '{}'", cur.id));
+        }
+        let cur = self.forwarded_sync(id).unwrap_or(cur);
+        if cur.state != OPEN {
+            return Err(format!("request '{}' is already {}", cur.id, cur.state));
+        }
+        if let Some(q) = self.host_queue() {
+            let _ = q.call("ask.cancel", &serde_json::json!({ "id": id, "agent": agent }));
+        }
+        let _g = self.fwd_lock.lock().unwrap();
+        let upd = Request { state: CANCELLED.into(), resolved_by: Some("asker".into()), resolved_at: Some((self.clock)()), ..cur };
+        self.fwd_save(&upd, &agent, true, false)?;
+        Ok(Some(upd))
+    }
+
+    /// A session ended: its forwarded open requests are withdrawn at the host (no mail, nobody is there).
+    fn forwarded_orphan(&self, session: &str) {
+        for (r, agent, delivered) in self.fwd_rows() {
+            if r.session_id != session || delivered || r.state != OPEN {
+                continue;
+            }
+            if let Some(q) = self.host_queue() {
+                let _ = q.call("ask.cancel", &serde_json::json!({ "id": r.id, "agent": agent }));
+            }
+            let _g = self.fwd_lock.lock().unwrap();
+            let upd = Request { state: SUPERSEDED.into(), resolved_at: Some((self.clock)()), ..r };
+            let _ = self.fwd_save(&upd, &agent, true, false);
+        }
+    }
+
+    /// Looks at every forwarded request still open and mails the answer of any that has ended. The daemon calls it on a timer.
+    pub fn poll_forwarded(&self) {
+        for (r, _, delivered) in self.fwd_rows() {
+            if !delivered && r.state == OPEN {
+                self.forwarded_sync(&r.id);
+            }
+        }
+    }
+
+    /// One session's own requests, newest last: its rows in the daemon's queue and those handed to the host's.
+    pub fn list_of(&self, session: &str) -> Vec<Request> {
+        let mut rows: Vec<Request> = self.list().into_iter().filter(|r| r.session_id == session).collect();
+        rows.extend(self.fwd_rows().into_iter().map(|(r, _, _)| r).filter(|r| r.session_id == session));
+        rows.sort_by_key(|r| r.created_at);
+        rows
     }
 
     fn mail(&self, r: &Request, (subject, body): (String, String)) {
@@ -580,5 +805,121 @@ mod tests {
         assert!(rs.post(&asker, &form()).unwrap_err().contains("rate limit"));
         assert_eq!(rs.orphan_session("s1").len(), 5);
         assert!(rs.list().iter().all(|r| r.state != OPEN));
+    }
+
+    // ---- OS-ASK-QUEUE-6: forwarding to the host's queue ----
+
+    /// A fake host queue: records every call, answers `ask.post` with an id, `ask.get` with what the test set.
+    #[derive(Default)]
+    struct FakeHost {
+        calls: Mutex<Vec<(String, Value)>>,
+        fail: Mutex<Option<HostError>>,
+        outcome: Mutex<Value>,
+    }
+    impl HostQueue for FakeHost {
+        fn call(&self, cmd: &str, args: &Value) -> Result<Value, HostError> {
+            self.calls.lock().unwrap().push((cmd.into(), args.clone()));
+            if let Some(e) = self.fail.lock().unwrap().clone() {
+                return Err(e);
+            }
+            Ok(match cmd {
+                "ask.post" => serde_json::json!({ "id": format!("os-{}", self.calls.lock().unwrap().iter().filter(|c| c.0 == "ask.post").count()) }),
+                "ask.get" => self.outcome.lock().unwrap().clone(),
+                _ => serde_json::json!({}),
+            })
+        }
+    }
+
+    fn forwarding() -> (OsRequests, Arc<Host>, Arc<FakeHost>) {
+        let (rs, host, _k, _f) = rig();
+        let fake = Arc::new(FakeHost::default());
+        *fake.outcome.lock().unwrap() = serde_json::json!({ "state": "open" });
+        rs.set_host_queue(fake.clone());
+        (rs, host, fake)
+    }
+
+    fn asker() -> Asker {
+        Asker { session_id: "s-1".into(), agent_id: Some("agent-7".into()), role: Some("dev".into()), project_id: Some("p1".into()) }
+    }
+
+    #[test]
+    fn a_forwarded_request_is_stamped_from_the_session_stored_nowhere_else_and_its_answer_is_mailed_once() {
+        let (rs, host, fake) = forwarding();
+        let r = rs.post(&asker(), &form()).unwrap();
+        assert_eq!(r.id, "os-1");
+        // One pop-up: nothing in the daemon's own queue (the owner window lists it).
+        assert!(rs.list().is_empty());
+        let calls = fake.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "ask.post");
+        // `onBehalf` comes from the session; the agent's form has no way to set it.
+        assert_eq!(calls[0].1["onBehalf"]["id"], "agent_7");
+        assert_eq!(calls[0].1["onBehalf"]["name"], "dev");
+        let token = calls[0].1["fields"].as_array().unwrap().iter().find(|f| f["name"] == "token").unwrap().clone();
+        assert_eq!(token["keep"], "save");
+        assert_eq!(token["store"], secret_name(&asker(), "token"));
+        // Still open: no mail.
+        assert_eq!(rs.get("os-1").unwrap().state, OPEN);
+        assert!(host.0.lock().unwrap().is_empty());
+        // The owner answers in the OS window.
+        *fake.outcome.lock().unwrap() = serde_json::json!({ "state": "answered", "values": { "who": "me", "go": "allow" }, "refs": { "token": "saved:ask.x.token" } });
+        let got = rs.get("os-1").unwrap();
+        assert_eq!((got.state.as_str(), got.values["who"].as_str().unwrap()), (ANSWERED, "me"));
+        assert_eq!(got.refs["token"], "saved:ask.x.token");
+        rs.poll_forwarded();
+        rs.get("os-1");
+        let mails = host.0.lock().unwrap().clone();
+        assert_eq!(mails.len(), 1, "the answer reaches the asking session exactly once");
+        assert_eq!(mails[0].0, "s-1");
+        assert!(mails[0].2.contains("saved:ask.x.token") && mails[0].2.contains("The who: me"));
+        assert_eq!(fake.calls.lock().unwrap().iter().filter(|c| c.0 == "ask.get").count(), 2, "an ended request is not asked about again");
+    }
+
+    #[test]
+    fn a_host_without_the_queue_falls_back_to_the_daemons_own_but_a_refusal_does_not() {
+        for code in ["unknown", "transport", "auth"] {
+            let (rs, _h, fake) = forwarding();
+            *fake.fail.lock().unwrap() = Some(HostError { code: code.into(), message: "no".into() });
+            let r = rs.post(&asker(), &form()).unwrap();
+            assert_ne!(r.id, "os-1");
+            assert_eq!(rs.list().len(), 1, "{code}: posted to the daemon's own queue");
+        }
+        let (rs, _h, fake) = forwarding();
+        *fake.fail.lock().unwrap() = Some(HostError { code: "too_many".into(), message: "you have 5 open".into() });
+        assert_eq!(rs.post(&asker(), &form()).unwrap_err(), "you have 5 open");
+        assert!(rs.list().is_empty(), "a refusal is told to the agent, not posted twice");
+        // No host at all: today's queue, nothing changes.
+        let (rs, _h, _k, _f) = rig();
+        assert!(rs.post(&asker(), &form()).is_ok());
+        assert_eq!(rs.list().len(), 1);
+    }
+
+    #[test]
+    fn the_asker_cancels_its_forwarded_request_only_and_an_ended_session_withdraws_it() {
+        let (rs, host, fake) = forwarding();
+        rs.post(&asker(), &form()).unwrap();
+        assert!(rs.cancel("os-1", Some("other-session")).is_err());
+        assert!(rs.cancel("os-1", None).unwrap_err().contains("window"), "the owner answers or declines in the OS window");
+        assert_eq!(rs.cancel("os-1", Some("s-1")).unwrap().state, CANCELLED);
+        let cancel = fake.calls.lock().unwrap().iter().find(|c| c.0 == "ask.cancel").cloned().unwrap();
+        assert_eq!(cancel.1["agent"], "agent_7");
+        assert!(rs.cancel("os-1", Some("s-1")).is_err(), "already cancelled");
+        assert!(host.0.lock().unwrap().is_empty());
+        // A second request, then the session ends.
+        let r2 = rs.post(&asker(), &form()).unwrap();
+        rs.orphan_session("s-1");
+        assert_eq!(rs.get(&r2.id).unwrap().state, SUPERSEDED);
+        assert_eq!(fake.calls.lock().unwrap().iter().filter(|c| c.0 == "ask.cancel").count(), 2, "the ended session's request was withdrawn at the host");
+        assert_eq!(rs.list_of("s-1").len(), 2);
+        assert!(rs.list_of("s-2").is_empty());
+    }
+
+    #[test]
+    fn a_request_the_os_no_longer_has_is_told_to_the_asker() {
+        let (rs, host, fake) = forwarding();
+        rs.post(&asker(), &form()).unwrap();
+        *fake.fail.lock().unwrap() = Some(HostError { code: "gone".into(), message: "no such request".into() });
+        assert_eq!(rs.get("os-1").unwrap().state, SUPERSEDED);
+        assert_eq!(host.0.lock().unwrap().len(), 1);
     }
 }

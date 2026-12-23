@@ -293,8 +293,7 @@ impl AgentTools {
                     }
                     "get" => Ok(serde_json::to_string(&mine(&id_arg()?)?).unwrap_or_default()),
                     "list" => {
-                        let mut rows: Vec<_> = self.requests.list().into_iter().filter(|r| r.session_id == sid).collect();
-                        rows.sort_by_key(|r| r.created_at);
+                        let rows = self.requests.list_of(&sid);
                         Ok(serde_json::to_string(&rows).unwrap_or_default())
                     }
                     "cancel" => {

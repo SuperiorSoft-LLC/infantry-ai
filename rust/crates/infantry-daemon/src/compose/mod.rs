@@ -826,6 +826,20 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     daemon.observe(Arc::new(adapters::WorkObserver { dispatcher, usage: usage.clone(), mail: mail.clone(), handle: handle.clone() }));
     daemon.observe(Arc::new(adapters::RunEvents { bus: bus.clone() }));
     daemon.observe(Arc::new(adapters::RequestOrphans { requests: os_requests.clone() }));
+    // OS-ASK-QUEUE-6: inside BattalionOS the OS owns the owner's queue; the request is forwarded there (one pop-up) and the answer
+    // is polled back to the asking session. Outside it, or against an OS without `ask.*`, the daemon's own queue is used.
+    if let Some(client) = crate::os_app::OsAskClient::from_env(&crate::auth::env) {
+        os_requests.set_host_queue(Arc::new(client));
+        let rq = Arc::downgrade(&os_requests);
+        let every = std::time::Duration::from_millis(RequestLimits::default().forward_poll_ms);
+        std::thread::spawn(move || {
+            while let Some(r) = rq.upgrade() {
+                r.poll_forwarded();
+                drop(r);
+                std::thread::sleep(every);
+            }
+        });
+    }
 
     // ---- RUST-SESS-2: the watchdog (never fails a session) and the done-worker reaper -----------------------
     daemon.start_watchdog(Arc::new(watch::Ports { daemon: daemon.clone(), mail: mail.clone(), attention: attention.clone(), settings: settings::SettingsUnit { db: db.clone() }, prompts: prompts.clone(), bus: bus.clone(), ticket_status: Some({ let b = board.clone(); Arc::new(move |t: &str| b.get(t).ok().map(|t| t.status)) }) }), crate::sessions::WatchConfig::default());

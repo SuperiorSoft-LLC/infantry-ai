@@ -187,3 +187,27 @@ like the questions' one it is not yet called by the daemon).
   footer outside the scrolling fields), and a `<label>` around the option buttons named each button after the whole field and
   made a click on the label press the first option (now a `div`).
 - **Not done**: a live-session mail round trip was not run (it needs a real harness turn); the unit tests cover the mail body.
+
+## 15. OS-ASK-QUEUE-6: Infantry forwards agent requests to the OS queue
+
+Inside BattalionOS the OS owns the owner's queue (BattalionOS `docs/plans/OS-ASK-QUEUE.md`, `ask.*`). `infantry_request` and
+`infantry request` are unchanged for the agent; the daemon decides where the request goes.
+
+- **Inside the OS** (`BATTALION_CONTRACT`, `BATTALION_OS_URL`, `BATTALION_APP_ID` and the token file are set, loopback only):
+  `OsRequests::post` calls `ask.post` through `OsAskClient` (`infantry-daemon/src/os_app.rs`, `POST <osUrl>/v1/call` as this app).
+  `onBehalf {id, name}` is stamped by the daemon from the session (id from the agent or session address, name from the role); a
+  forged `onBehalf` in the agent's form is never read. `get`, `list` and `cancel` call `ask.get` / `ask.cancel` with `agent` set
+  to that id, so an agent sees only its own. A hidden field is posted with `keep: save` and a `store` name in the asker's own
+  namespace (`ask.<asker>.<field>`): the OS keystore holds the value and the asker gets the OS's mark (`saved:<name>`), never the value.
+- **One pop-up**: a forwarded request is not stored in the daemon's own queue (`os_requests`); it is kept in `os_forwarded` (the
+  asker's own record, for `get`/`list` and the mail). `request_list` for the owner shows the daemon's own queue only.
+- **The answer reaches the session**: a daemon timer (`poll_forwarded`, `RequestLimits::forward_poll_ms`) reads `ask.get` for every
+  open forwarded request and mails the asking session once, in thread `request:<id>` (answered, declined, cancelled, or lost if the
+  OS restarted and dropped it). `get` also syncs. There is no answer path for an agent: the daemon's `request_answer` stays
+  owner-only and the OS has no answering call in `ask.*`.
+- **Fallback**: when the OS does not offer `ask.*` (older OS: error `unknown`), cannot be reached (`transport`), or does not accept
+  the app (`auth`), the post goes to the daemon's own queue and window exactly as before, so installing in either order works. A
+  refusal such as the per-asker cap is returned to the agent, not retried in the other queue.
+- **Ending a session** withdraws its open forwarded requests at the OS (`ask.cancel`).
+- **Not covered**: a hidden value saved to the OS keystore is not in Infantry's own keystore, so `{{secret:NAME}}` does not resolve
+  it yet; `once` (use once, `ask.take`) is not used by agents; a live harness mail round trip and the window on a screen were not run.
