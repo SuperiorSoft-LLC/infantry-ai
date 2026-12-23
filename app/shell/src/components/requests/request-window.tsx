@@ -64,7 +64,8 @@ function Detail({ r, onDone }: { r: OsRequest; onDone: () => void }) {
     }
   };
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3" data-testid="request-detail">
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="request-detail">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3" data-testid="request-fields">
       <div className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="request-asker">
         <Badge variant="secondary">asked by</Badge>
         <span className="font-medium text-foreground">{asker(r)}</span>
@@ -73,17 +74,21 @@ function Detail({ r, onDone }: { r: OsRequest; onDone: () => void }) {
       <div className="text-sm font-semibold">{r.title}</div>
       {r.body && <div className="whitespace-pre-wrap text-sm text-muted-foreground">{r.body}</div>}
       {r.fields.map((f) => (
-        <label key={f.name} className="flex flex-col gap-1 text-sm">
+        // A div, not a label: a label around the option buttons would name each button after the whole field and make a click on
+        // the label text press the first option. Each input carries its own aria-label.
+        <div key={f.name} className="flex flex-col gap-1 text-sm">
           <span>
             {f.label}
             {f.required === false && <span className="text-muted-foreground"> (optional)</span>}
           </span>
           {f.help && <span className="text-xs text-muted-foreground">{f.help}</span>}
           <FieldInput f={f} value={values[f.name]} onChange={(v) => setValues((cur) => ({ ...cur, [f.name]: v }))} />
-        </label>
+        </div>
       ))}
       {refusal && <div className="text-xs text-destructive">{refusal}</div>}
-      <div className="mt-auto flex items-center justify-end gap-2 pt-2">
+      </div>
+      {/* The buttons stay in view however long the form is: only the fields above scroll. */}
+      <div className="flex shrink-0 items-center justify-end gap-2 border-t p-3">
         {missing.length > 0 && <span className="mr-auto text-xs text-muted-foreground">needs: {missing.map((m) => m.label).join(", ")}</span>}
         {r.source === "request" && (
           <Button variant="ghost" onClick={() => requestsStore().getState().cancel(r.id)}>

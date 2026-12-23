@@ -180,7 +180,7 @@ pub struct RawCommand {
 pub const COMMANDS: &[&str] = &[
     "submit", "watch", "pods", "runs", "logs", "cancel", "tickets", "board", "ticket", "agents", "send", "inbox", "read", "threads",
     "thread", "waiting", "epics", "stories", "epic", "project", "mcp", "knowledge", "memory", "decision", "pipeline", "notify", "issue",
-    "trait", "skill", "role", "ask", "harnesses", "harness-status", "harness", "archive", "harness-install", "image", "session", "remote",
+    "trait", "skill", "role", "ask", "request", "harnesses", "harness-status", "harness", "archive", "harness-install", "image", "session", "remote",
     "bg", "kill", "usage", "processes", "health", "settings", "agent", "agent-def", "run-cmd", "secret", "event", "tests", "card", "docs",
     "account", "tool", "script", "runner", "install-cli", "uninstall-cli", "login", "logout", "whoami",
 ];

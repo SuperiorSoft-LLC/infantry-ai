@@ -170,3 +170,20 @@ old frames are unchanged. Answering needs the owner's connection (`ctx.owner`) a
 poster from the connection's session. Not in this slice: standing approvals, run, file/folder input, phone push, an MCP
 tool for posting (agents post the `request_post` frame), and session-end orphaning of requests (`orphan_session` exists,
 like the questions' one it is not yet called by the daemon).
+
+## 14. OS-ASK-QUEUE-3: the agent command, orphan cleanup, window tried
+
+- **Post command**: the agent tool `infantry_request` (ops `post|get|list|cancel`, in `compose/agent_tools.json`) and the CLI
+  `infantry request post --body <form json|-> | get <id> | list | cancel <id>` (`cli/cmd_request.rs`). Both are
+  non-blocking and return a `requestId`; the answer reaches the asking session as a delivered mail (thread
+  `request:<id>`) and `get` reads state and values. A new frame `request_get` serves `get`: an agent session reads only its own
+  request. There is no answer op and no `request_answer` path for an agent session (owner connection only); a hidden field
+  returns only `secret:<entry>`.
+- **Orphans**: `RequestOrphans` (a session observer, `compose/adapters.rs`) calls `OsRequests::orphan_session` when a session's
+  process exits; its open requests become `superseded`. The owner questions' `orphan_session` is still not called (not in scope).
+- **Window tried** headless (Chromium headless shell, throwaway daemon on 18951, nothing on the owner's screen): it opens by itself,
+  three requests stack, text/choose/multi-choose/approve/hidden are answered, the hidden value is in no page text, DOM, reply,
+  database or log. Two window bugs found and fixed: the Send/Decline buttons were pushed out of view by a long form (they are now a
+  footer outside the scrolling fields), and a `<label>` around the option buttons named each button after the whole field and
+  made a click on the label press the first option (now a `div`).
+- **Not done**: a live-session mail round trip was not run (it needs a real harness turn); the unit tests cover the mail body.
