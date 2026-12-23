@@ -1,0 +1,146 @@
+# OS-ASK-QUEUE-1: one OS queue for what agents and apps need from the owner
+
+Status: design record, 2026-12-23. Design only; no code. Where this page and the code disagree, the code wins.
+
+## 1. Problem
+
+Today an agent that needs the owner reaches them through four separate doors: `infantry_ask` (option questions, mail
+answer), tool-approval cards (`PendingPrompts`, answered by `prompt_response` / `infantry_prompt_answer`), the attention
+list (`infantry_attention_raise`), and a separate permission prompt for folder access. Secrets live in the keystore and
+are filled with `infantry secret render`, but nothing lets an agent *ask* for one. Each door has its own UI and rules,
+and the owner has to go and look. Owner ruling: one queue, a BattalionOS window that pops up by itself.
+
+## 2. What exists and is joined, not replaced
+
+| Today | Becomes |
+|---|---|
+| `infantry_ask` / `question_ask` / `OwnerQuestion` (Infantry_Attention) | a request of kind `choose`; same ids, same mail-back thread `question:<id>` |
+| Tool approval cards (`PendingPrompts`, `approvals.answer`) | a request of kind `approve`, posted by the harness host; same decisions `allow_once / allow_session / allow_always / deny` |
+| Attention list (`attention_*`) | the queue's **history and inbox view**; an item with no input needed is kind `notice` |
+| Keystore, `pluginSecrets`, `{{secret:NAME}}` | the **only** place a `secret` answer is written |
+| Folder-permission prompt (BattalionOS shell; not in this repo, to be confirmed by the shell owner) | a request of kind `pick_path` or `approve` posted by the shell as a trusted poster |
+
+The queue is a generalisation of `OwnerQuestion` (one table, a `kind` and a typed `spec`/`answer` pair), living in the
+existing attention plugin's store; old frames (`question_ask`, `question_answer`, `prompt_response`, `attention_*`) stay
+as thin aliases that read and write the same rows. Nothing is removed or rewritten (NO REDO).
+
+## 3. The request
+
+```
+Request {
+  id, createdAt, expiresAt?,
+  poster   { kind: agent|app|host|owner-script, id, sessionId?, projectId? },   // stamped by the daemon, never by the poster
+  kind     approve | choose | text | secret | pick_path | run | notice,
+  title, body,                       // plain text, length-capped
+  spec     { ...kind-specific },     // options, validation, default, mask, path filters, command template
+  standing? { key, scope },          // makes "Always allow" offerable (section 6)
+  delivery { mail | event | poll },  // how the poster hears back
+  state    open | answered | cancelled | expired | superseded,
+  answer?  { by, at, value }         // value redacted for kind=secret (see section 5)
+}
+```
+
+Standard kinds (apps may use them as-is or override the renderer by id, via the existing UI slot mechanism):
+
+| Kind | Window shows | Answer value |
+|---|---|---|
+| `approve` | text, Allow once / this session / Always / Deny | decision |
+| `choose` | options (one or many), optional "other" box, a recommended mark | label(s) / text |
+| `text` | free text box, optional regex/length | string |
+| `secret` | masked box (passkey, password, token) | **never returned**; see section 5 |
+| `pick_path` | file or folder picker, filters | a path the owner chose |
+| `run` | shows the exact command, Run / Deny | exit code + capped output, returned to the asker |
+
+`run` executes through `ProcessRunner` in the asker's own sandbox/worktree, only after the owner approves the exact
+command line shown; the poster cannot change it after posting (the request is immutable once stored).
+
+## 4. The window
+
+- The OS owns one queue and one BattalionOS window (an in-app, themed window using `AhqAlertDialog`/`ModalBackdrop`
+  conventions; never a native dialog). A new request when the window is closed opens it by itself, without stealing
+  keyboard focus mid-typing (it appears and flashes; focus moves on first click). More requests stack as a list, oldest
+  first, one detail pane; a count badge also shows in the tray and the attention tab.
+- The window is a pure client of the queue: it subscribes to `request_*` events and sends `request_answer`. Every
+  client (desktop, web, Android) renders the same request kinds; on a phone the push notification deep-links to it.
+- A single "Quiet" setting (default off) defers the pop-up and only badges; defaults are settings, not code.
+
+## 5. Secrets: box to keystore, the asker never sees it
+
+1. `secret` request spec names a target keystore entry and field (`target: {entry, field}`), never a value.
+2. The window posts the typed value over the owner-authenticated socket to the **daemon**, which writes it straight to
+   the keystore (`SecretValue`, printed as `***`) and marks the request answered with `value: null`.
+3. The asker receives only `{state: answered, stored: true, ref: "secret:NAME"}`. It uses it through the existing
+   `{{secret:NAME}}` render path or a `daemon.secrets` grant; the value is never in mail, logs, events or history.
+4. The target entry must be one the poster may write: an agent may only name entries under its own project/session
+   namespace; the daemon rejects the request at post time otherwise.
+
+## 6. Standing approvals ("Always allow")
+
+A standing approval is a row `{key, scope, grantedAt, grantedBy, lastUsedAt, useCount}` where `key` is a canonical
+string the daemon builds from the request (poster id, kind, action, normalised target such as tool + path prefix),
+not text from the poster. A matching new request is answered by the daemon at once (state `answered`, `by: standing:<id>`)
+and still lands in history. Rules: never offered for `secret` or `run` with free arguments; scope is project, role or
+session; each has an optional expiry (setting, default none). The window has a "Standing" tab listing every grant with
+Revoke; revoking affects only future requests. This replaces `allow_always` bookkeeping in `PendingPrompts` with one list.
+
+## 7. Non-blocking delivery
+
+Posting returns `{requestId}` at once. The agent carries on. The answer is delivered by the poster's chosen channel:
+mail to the session in thread `request:<id>` (the proven `infantry_ask` path), an event for apps/scripts (`request_answered`
+hook), and polling (`infantry_request get`). Expiry and a `defaultAfterMin` with a recommended answer (already in
+`OwnerQuestion`) are kept; a default never applies to `approve`, `secret`, `run` or `pick_path`. A request of a session that
+ends is marked `superseded` (as ATTN-STALE-1 does today).
+
+## 8. Headless and phone
+
+The queue is daemon state, the window is only one client. Headless: `infantry requests` (list), `infantry request answer
+<id> ...`; secrets by `--stdin` so nothing lands in shell history. Phone: the same frames over the paired socket, plus push.
+No client is required for a request to be stored, so the daemon never blocks on a missing window.
+
+## 9. Trust: who may post, and why it cannot be faked or self-answered
+
+- **Who may post**: any authenticated session (agents), plugins through `DaemonApi` (an action `requests.post` on a gate,
+  default allow for `choose/text/notice`, ask-first for the rest), host components (harness approvals, shell). Rate and
+  count caps per poster are named limit settings (`LimitRegistry`).
+- **Provenance is stamped by the daemon** from the authenticated connection (session token, plugin id). A poster cannot
+  set `poster`, cannot claim `host` kind, and cannot reuse another poster's `standing` key.
+- **Rendering cannot be spoofed**: the window draws a fixed, non-poster-controlled header (poster name, kind, project)
+  outside the poster's text area; poster text is plain text (no markdown/links/HTML), length capped; the secret and
+  approve chrome is drawn by the window, never by the poster.
+- **Answering is owner-only**: `request_answer` is accepted only on the owner's authenticated client channel (the
+  desktop/web/phone socket bound by the owner token, or the owner CLI token). Agent sessions' tokens cannot call it and
+  there is no MCP tool for it. This tightens today's `infantry_prompt_answer`, which lets a pm session answer other
+  sessions' cards: first slice keeps that tool but routes it through the same check and never for `secret`/`run`/`pick_path`.
+  A poster can never answer its own request (kept from the current no-self-approval rule).
+- **Window input is not injectable**: agents have no desktop synthetic input (existing hard rule), and the window takes
+  answers only from the owner's click/keystroke events inside the OS shell.
+- **Audit**: every post, answer, standing grant and revoke is a history row (without secret values).
+
+## 10. Options considered (trade-offs)
+
+| Choice | Option A | Option B | Pick and why |
+|---|---|---|---|
+| Where it lives | new core "queue" module | generalise the Attention plugin store | **B**: smallest, reuses ids/mail/UI; core only gains a generic gate action. Cost to reverse: low until a second plugin depends on the `request_*` frames, then high (the wire shape). |
+| Kinds | closed list | closed standard list + app-registered kinds with a UI renderer id | **Start closed, leave the `kind` string open**; a custom kind is a slot later. |
+| Secret path | return the value to a trusted agent | write-only to keystore | **Write-only**: the owner's firm rule; hard to retrofit, so decided now. |
+| Standing key | free text from poster | daemon-built canonical key | **Daemon-built**: a poster-chosen key could widen a grant. Expensive to reverse (granted rows). |
+| Pop-up | native dialog | in-app BattalionOS window | **In-app window**, per owner. |
+
+Expensive to reverse: the `request`/`answer` wire shape, the standing-key canonicalisation, and the rule that a secret
+value never leaves the keystore path. Everything else (window layout, defaults, kinds) is cheap.
+
+## 11. Smallest first slice
+
+1. Add `kind` (`choose` | `approve`) and `spec` to the existing `owner_questions` row and one `request_*` event stream;
+   keep `question_*` frames as aliases. (Joins `infantry_ask` and tool approvals into one list.)
+2. The pop-up window: opens itself on a new open request, stacked list + detail, answers `choose` and `approve` only.
+3. Owner-only answer check on the socket (also for the existing prompt answer path).
+4. Test later: `secret` (keystore write, no echo anywhere), `standing` list/revoke, `pick_path`, `run`, phone push, headless CLI.
+
+Slices after: `text`, `secret`, standing approvals, `pick_path`/shell folder prompt as a trusted poster, `run`.
+
+## 12. Open points for the lead
+
+- The BattalionOS folder-permission prompt is not in this repository; its current owner/shape must be confirmed before
+  slice 4.
+- Whether `infantry_prompt_answer` for pm sessions stays (this design keeps it for `approve`/`choose` only).
