@@ -11,6 +11,7 @@
 #![allow(dead_code)]
 pub mod args;
 pub mod cmd_mail;
+pub mod cmd_request;
 pub mod cmd_sessions;
 pub mod cmd_runner;
 pub mod cmd_board;

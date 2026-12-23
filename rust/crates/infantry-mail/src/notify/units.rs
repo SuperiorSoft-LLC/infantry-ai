@@ -307,6 +307,8 @@ pub const REQUEST_LIST: &str = "request_list";
 pub const REQUESTS: &str = "requests";
 pub const REQUEST_ANSWER: &str = "request_answer";
 pub const REQUEST_CANCEL: &str = "request_cancel";
+/// `request_get` (`{requestId}`) -> `request`: one composed request's state and answer. An agent session reads only its own.
+pub const REQUEST_GET: &str = "request_get";
 pub const REQUEST: &str = "request";
 
 #[derive(Deserialize)]
@@ -408,7 +410,7 @@ impl FrameUnit for RequestsUnit {
         "requests"
     }
     fn frames(&self) -> &'static [&'static str] {
-        &[REQUEST_POST, REQUEST_LIST, REQUEST_ANSWER, REQUEST_CANCEL]
+        &[REQUEST_POST, REQUEST_LIST, REQUEST_GET, REQUEST_ANSWER, REQUEST_CANCEL]
     }
     fn handle(&self, env: &Envelope, ctx: &FrameCtx) -> Result<Vec<Envelope>, Refusal> {
         let t = env.r#type.as_str();
@@ -421,6 +423,18 @@ impl FrameUnit for RequestsUnit {
                 Ok(vec![reply(env, REQUEST_POSTED, json!({ "requestId": r.id, "note": "non-blocking: carry on with other work; the owner's answer arrives as mail in thread request:<id>" }).to_string())])
             }
             REQUEST_LIST => Ok(vec![reply(env, REQUESTS, to_json(&self.queue()))]),
+            REQUEST_GET => {
+                let b: RequestCancelBody = parse(env)?;
+                let r = self.requests.get(&b.request_id).ok_or_else(|| Refusal::new(t, format!("no request '{}'", b.request_id)))?;
+                let mine = match session.as_deref() {
+                    Some(s) => s == r.session_id,
+                    None => ctx.owner,
+                };
+                if !mine {
+                    return Err(Refusal::new(t, "that request is not yours"));
+                }
+                Ok(vec![reply(env, REQUEST, to_json(&r))])
+            }
             REQUEST_ANSWER => {
                 // Owner-only: the owner's authenticated client, never an agent session's connection.
                 if !ctx.owner || session.is_some() {
@@ -497,5 +511,16 @@ mod request_tests {
         // The owner's client can.
         assert!(unit.handle(&Envelope::new(REQUEST_ANSWER, answer), &ctx(true)).is_ok());
         assert_eq!(requests.get(&id).unwrap().state, "answered");
+        // `request_get`: the asker reads its own request (with the answer), another session cannot.
+        let get = |sess: Option<&str>, owner| {
+            let mut e = Envelope::new(REQUEST_GET, format!(r#"{{"requestId":"{id}"}}"#));
+            e.session_id = sess.map(Into::into);
+            unit.handle(&e, &ctx(owner))
+        };
+        assert!(get(Some("agent-1"), false).is_ok());
+        assert!(get(Some("agent-2"), true).is_err());
+        assert!(get(None, false).is_err());
+        // Superseded when the session ends.
+        requests.orphan_session("agent-1");
     }
 }

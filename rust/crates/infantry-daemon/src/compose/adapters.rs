@@ -406,6 +406,16 @@ impl crate::pods::PodSessions for PodSessions {
     }
 }
 
+/// A session's process is gone: its open requests to the owner are superseded (nobody is left to read an answer).
+pub struct RequestOrphans {
+    pub requests: Arc<infantry_mail::notify::requests::OsRequests>,
+}
+impl SessionObserver for RequestOrphans {
+    fn on_exit(&self, rec: &SessionRecord) {
+        self.requests.orphan_session(&rec.id);
+    }
+}
+
 pub const SESSION_RUN_ENDED: &str = "session.run_ended";
 pub const SESSION_EXITED: &str = "session.exited";
 

@@ -313,6 +313,15 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     };
     runs.set_extras(crate::run::prep::Extras { vault: vault.clone(), projects: projects.clone() });
     tools.set_runs(runs.clone());
+    // The OS request queue: composed forms; a hidden field is written to the keystore and nowhere else.
+    let os_requests = Arc::new(
+        OsRequests::new(db.clone(), Arc::new(adapters::Questions { daemon: daemon.clone(), handle: handle.clone() }), Arc::new(KeystoreSink(vault.keystore().clone())), RequestLimits::default(), clock())
+            .map_err(|e| format!("requests: {e}"))?,
+    );
+    {
+        let b = bus.clone();
+        os_requests.set_sink(move |r| {b.publish(Envelope::new(REQUEST, serde_json::to_string(r).unwrap_or_default()));});
+    }
     {
         let p = projects.clone();
         tools.set_agents(Arc::new(agent_tools::AgentTools {
@@ -321,6 +330,8 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             bus: bus.clone(),
             usage: usage.clone(),
             mail: mail.clone(),
+            requests: os_requests.clone(),
+            asker_of: asker_of.clone(),
             project_dir: Arc::new(move |id: &str| project_dir(&p, id)),
         }));
     }
@@ -424,16 +435,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     tools.set_plugins(plugin_host.clone());
 
     // ---- the registry --------------------------------------------------------------------------------------
-    // The OS request queue: composed forms; a hidden field is written to the keystore and nowhere else.
-    let os_requests = Arc::new(
-        OsRequests::new(db.clone(), Arc::new(adapters::Questions { daemon: daemon.clone(), handle: handle.clone() }), Arc::new(KeystoreSink(vault.keystore().clone())), RequestLimits::default(), clock())
-            .map_err(|e| format!("requests: {e}"))?,
-    );
-    {
-        let b = bus.clone();
-        os_requests.set_sink(move |r| {b.publish(Envelope::new(REQUEST, serde_json::to_string(r).unwrap_or_default()));});
-    }
-    let requests_unit = RequestsUnit::new(os_requests, questions.clone(), prompts.clone(), asker_of.clone());
+    let requests_unit = RequestsUnit::new(os_requests.clone(), questions.clone(), prompts.clone(), asker_of.clone());
     let mut registry = Registry::new();
     // The board family (tickets, pipeline, pods, mail, knowledge records) lives on the orchestrator.
     let board_side = |u: Arc<dyn FrameUnit>| -> Arc<dyn FrameUnit> { if mode.has_board() { u } else { Arc::new(crate::mode::ModeGated { inner: u }) } };
@@ -506,6 +508,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     // ---- session life -> usage, mail wakes, the done protocol ----------------------------------------------
     daemon.observe(Arc::new(adapters::WorkObserver { dispatcher, usage: usage.clone(), mail: mail.clone(), handle: handle.clone() }));
     daemon.observe(Arc::new(adapters::RunEvents { bus: bus.clone() }));
+    daemon.observe(Arc::new(adapters::RequestOrphans { requests: os_requests.clone() }));
 
     // ---- RUST-SESS-2: the watchdog (never fails a session) and the done-worker reaper -----------------------
     daemon.start_watchdog(Arc::new(watch::Ports { daemon: daemon.clone(), mail: mail.clone(), attention: attention.clone() }), crate::sessions::WatchConfig::default());

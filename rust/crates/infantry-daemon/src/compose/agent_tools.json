@@ -182,7 +182,10 @@
      "description": "How long the override lasts, in hours (default: until the meter resets)"
     }
    },
-   "required": ["meter", "value"],
+   "required": [
+    "meter",
+    "value"
+   ],
    "additionalProperties": false
   }
  },
@@ -302,6 +305,98 @@
    "required": [
     "sessionId"
    ]
+  }
+ },
+ {
+  "name": "infantry_request",
+  "readOnly": false,
+  "description": "Ask the OWNER for something you need and cannot decide or obtain yourself: a choice, an approval, free text, or a hidden value (a password, key, token or any secret). You compose a titled form of your own fields; the owner sees it as a pop-up window in the app and answers it. NON-BLOCKING: op=post returns a requestId at once, carry on with other work; the answer arrives as mail in thread request:<requestId> and op=get returns its state and values. A hidden field's value goes straight to the keystore under the entry named in the answer's refs (secret:<entry>): you never see the value, only the reference. You cannot answer a request, not even your own. Fields (each {name, label, kind, help?, required?, options?, multi?, multiline?}) kinds: text (multiline for a big box), choose (options [{label, description}], multi for several), approve (options default to allow/deny), hidden (value shown nowhere). Name and label each field for what you need, and batch everything you need into one form (open requests per asker are limited). Ops: post (default; title, body, fields), get (requestId), list (your own), cancel (requestId). A request of an ended session is superseded automatically.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "op": {
+     "type": "string",
+     "enum": [
+      "post",
+      "get",
+      "list",
+      "cancel"
+     ],
+     "description": "Default post."
+    },
+    "title": {
+     "type": "string",
+     "description": "post: short title shown in the window header."
+    },
+    "body": {
+     "type": "string",
+     "description": "post: plain text explanation (no markdown or links)."
+    },
+    "fields": {
+     "type": "array",
+     "description": "post: the inputs you want filled.",
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string",
+        "description": "Letters, digits, _; the key of this field's answer."
+       },
+       "label": {
+        "type": "string"
+       },
+       "kind": {
+        "type": "string",
+        "enum": [
+         "text",
+         "choose",
+         "approve",
+         "hidden"
+        ]
+       },
+       "help": {
+        "type": "string"
+       },
+       "required": {
+        "type": "boolean"
+       },
+       "options": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "label": {
+           "type": "string"
+          },
+          "description": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "label"
+         ]
+        }
+       },
+       "multi": {
+        "type": "boolean"
+       },
+       "multiline": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "name",
+       "label",
+       "kind"
+      ]
+     }
+    },
+    "requestId": {
+     "type": "string",
+     "description": "get / cancel: the id post returned."
+    }
+   },
+   "additionalProperties": false
   }
  }
 ]
