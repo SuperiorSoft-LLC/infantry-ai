@@ -379,6 +379,10 @@ impl AgentTools {
                         .start(&tk.id, StartOrigin::Move, Some(inv.session_id.as_deref().unwrap_or("owner")))
                         .map_err(infantry_board::tools::err)?
                         .ticket;
+                    // SUBTASKS-REQUIRED-1: a refused start (no subtasks, held, no role...) is an error with its plain reason, never "started".
+                    if let Some(st) = started.start.as_ref().filter(|x| !x.ok && x.reason == infantry_board::dispatch::reason::REFUSED && started.session_id.is_none()) {
+                        return Err(format!("{} did not start: {}", started.id, st.detail.clone().unwrap_or_else(|| st.reason.clone())));
+                    }
                     return Ok(format!("started {}: worker session {}", started.id, started.session_id.as_deref().unwrap_or("(queued)")));
                 }
                 let project = s(a, "projectId").or_else(|| self.caller_project(inv));
@@ -948,6 +952,23 @@ mod wake_route_tests {
         let inv = ToolInvoker::automation(None, "script:test");
         let a = json!({"to": pm, "body": format!("{kind} {key}"), "subject": kind, "kind": kind, "key": key});
         c.tools.invoke("infantry_message", a.as_object().unwrap(), &inv).text
+    }
+
+    /// SUBTASKS-REQUIRED-1: `infantry_spawn` with a `ticketId` is a start path: a ticket with no subtasks is refused in plain words
+    /// (never "started"), stays todo, and starts once it has a subtask.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn spawn_with_a_ticket_needs_subtasks() {
+        let (dir, _daemon, c, _pm) = setup();
+        let proj = c.projects.store.save(&infantry_projects::wire::ProjectSave { name: Some("req".into()), directory: Some(dir.display().to_string()), ..Default::default() }).unwrap();
+        let inv = ToolInvoker::automation(None, "script:test");
+        let call = |name: &str, a: Value| c.tools.invoke(name, a.as_object().unwrap(), &inv);
+        let made = call("infantry_ticket_create", json!({"title": "Bare", "projectId": proj.id, "role": "backend", "weight": 1}));
+        assert!(!made.is_error, "{}", made.text);
+        let id = made.text.split_whitespace().find_map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-').strip_prefix("ticket-").map(|r| format!("ticket-{r}"))).expect("a ticket id in the answer");
+        let r = call("infantry_spawn", json!({"ticketId": id}));
+        assert!(r.is_error && r.text.contains("has no subtasks") && r.text.contains("did not start"), "{}", r.text);
+        let shown = call("infantry_ticket_get", json!({"ticketId": id})); assert!(shown.text.contains("todo"), "{}", shown.text);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// SCRIPT-TOOLS-MISSING-1: every tool a shipped alias or a global script names is served by the composed daemon, so

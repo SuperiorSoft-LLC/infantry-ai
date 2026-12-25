@@ -41,6 +41,15 @@ setting `scripting.aliases` is unset (a stored JSON object replaces it).
 | `chat_note` | `infantry_chat_note` | built in |
 | `chat_image` | `infantry_chat_image` | built in |
 | `session_act` | `infantry_session_act` | built in |
+| `subtask_list` | `infantry_subtask_list` | built in |
+| `subtask_add` | `infantry_subtask_add` | built in |
+| `subtask_add_many` | `infantry_subtask_add_many` | built in |
+| `subtask_done` | `infantry_subtask_done` | built in |
+| `subtask_block` | `infantry_subtask_block` | built in |
+| `subtask_waive` | `infantry_subtask_waive` | built in |
+| `subtask_reopen` | `infantry_subtask_reopen` | built in |
+| `subtask_update` | `infantry_subtask_update` | built in |
+| `subtask_remove` | `infantry_subtask_remove` | built in |
 | `notify` | `infantry_notify` | built in |
 | `notification_post` | `infantry_notification_post` | built in |
 | `notify_milestone` | `infantry_notify_milestone` | built in |

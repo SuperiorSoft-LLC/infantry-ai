@@ -34,6 +34,16 @@ pub const BUILTIN_ALIASES: &[(&str, &str)] = &[
     ("chat_note", "infantry_chat_note"),
     ("chat_image", "infantry_chat_image"),
     ("session_act", "infantry_session_act"),
+    // SUBTASKS-REQUIRED-1: scripts call the subtask tools by their short names too (`ih.subtask_list{...}`).
+    ("subtask_list", "infantry_subtask_list"),
+    ("subtask_add", "infantry_subtask_add"),
+    ("subtask_add_many", "infantry_subtask_add_many"),
+    ("subtask_done", "infantry_subtask_done"),
+    ("subtask_block", "infantry_subtask_block"),
+    ("subtask_waive", "infantry_subtask_waive"),
+    ("subtask_reopen", "infantry_subtask_reopen"),
+    ("subtask_update", "infantry_subtask_update"),
+    ("subtask_remove", "infantry_subtask_remove"),
     ("notify", "infantry_notify"),
     // PARITY-AUDIT-1 #15.
     ("notification_post", "infantry_notification_post"),
@@ -385,5 +395,29 @@ pub fn legacy_tool_name(n: &str) -> String {
     match n.strip_prefix("agenthq_") {
         Some(rest) => format!("infantry_{rest}"),
         None => n.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod subtask_alias_tests {
+    use super::BUILTIN_ALIASES;
+
+    /// SUBTASKS-REQUIRED-1: a script reaches `session_act` and every subtask tool by its short name (`ih.subtask_list{...}`).
+    #[test]
+    fn scripts_reach_session_act_and_the_subtask_tools_by_short_name() {
+        for (alias, tool) in [
+            ("session_act", "infantry_session_act"),
+            ("subtask_list", "infantry_subtask_list"),
+            ("subtask_add", "infantry_subtask_add"),
+            ("subtask_add_many", "infantry_subtask_add_many"),
+            ("subtask_done", "infantry_subtask_done"),
+            ("subtask_block", "infantry_subtask_block"),
+            ("subtask_waive", "infantry_subtask_waive"),
+            ("subtask_reopen", "infantry_subtask_reopen"),
+            ("subtask_update", "infantry_subtask_update"),
+            ("subtask_remove", "infantry_subtask_remove"),
+        ] {
+            assert_eq!(BUILTIN_ALIASES.iter().find(|(k, _)| *k == alias).map(|(_, v)| *v), Some(tool), "alias {alias}");
+        }
     }
 }

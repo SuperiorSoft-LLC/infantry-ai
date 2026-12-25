@@ -100,6 +100,34 @@ pub const LANES_MAX_IN_PROGRESS: &str = "lanes.maxInProgress";
 /// SUBTASKS-REQUIRED-1: `tickets.requireSubtasks` (app scope, owner-only, default on): a ticket with no subtasks cannot be started.
 pub const TICKETS_REQUIRE_SUBTASKS: &str = "tickets.requireSubtasks";
 
+/// SUBTASKS-REQUIRED-1: the rule is on unless the owner stored `false` (or "false", "off", "no", "0") in `tickets.requireSubtasks`.
+pub fn subtasks_required(stored: Option<&serde_json::Value>) -> bool {
+    !stored.is_some_and(|v| v.as_bool() == Some(false) || v.as_str().is_some_and(|x| matches!(x.trim().to_lowercase().as_str(), "false" | "off" | "no" | "0")))
+}
+
+#[cfg(test)]
+mod subtasks_required_tests {
+    use super::subtasks_required;
+    use serde_json::json;
+
+    #[test]
+    fn on_by_default_and_off_only_when_the_owner_says_so() {
+        assert!(subtasks_required(None), "unset = on");
+        assert!(subtasks_required(Some(&json!(true))));
+        assert!(subtasks_required(Some(&json!("true"))));
+        assert!(subtasks_required(Some(&json!("garbage"))), "an unreadable value keeps the rule on");
+        assert!(!subtasks_required(Some(&json!(false))));
+        assert!(!subtasks_required(Some(&json!(" OFF "))));
+        assert!(!subtasks_required(Some(&json!("false"))));
+    }
+
+    #[test]
+    fn only_the_owner_can_write_the_setting() {
+        assert!(super::super::settings::is_owner_only_setting("tickets.requireSubtasks"));
+        assert!(super::super::settings::is_owner_only_setting("Tickets.RequireSubtasks"));
+    }
+}
+
 /// PIPE-ROLE-1: `tickets.defaultRole` (scopes app, project): the role of a ticket that has none.
 pub const TICKETS_DEFAULT_ROLE: &str = "tickets.defaultRole";
 /// The generic default when the setting is unset: the catalog's role for work with no specialty.
@@ -344,10 +372,7 @@ impl BoardEnv for DaemonBoardEnv {
         super::watch::worker_down(attention, mail, &down) || told
     }
     fn require_subtasks(&self) -> bool {
-        // SUBTASKS-REQUIRED-1: on unless the owner set `tickets.requireSubtasks` to false.
-        !self.settings.app(TICKETS_REQUIRE_SUBTASKS).is_some_and(|v| {
-            v.as_bool() == Some(false) || v.as_str().is_some_and(|x| matches!(x.trim().to_lowercase().as_str(), "false" | "off" | "no" | "0"))
-        })
+        subtasks_required(self.settings.app(TICKETS_REQUIRE_SUBTASKS).as_ref())
     }
     fn restart_resume_window_ms(&self) -> u64 {
         let s = self.settings.app(BOARD_RESTART_RESUME_SECONDS);
