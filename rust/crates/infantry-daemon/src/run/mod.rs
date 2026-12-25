@@ -478,7 +478,9 @@ impl RunManager {
             self.undo_preview(&preview);
             return Err(format!("{} is not a folder", cwd.display()));
         }
-        let (env, files) = self.secrets_for(&cmd, &cwd).inspect_err(|_| self.undo_preview(&preview))?;
+        let (mut env, files) = self.secrets_for(&cmd, &cwd).inspect_err(|_| self.undo_preview(&preview))?;
+        // WORK-ENV-1: a run's temp and build output go inside the OS folder, like a session's.
+        crate::work_env::merge(&mut env, self.daemon.work_env());
         let mut child = match pty::spawn(&command_for(&argv, cwd, env), pty::DEFAULT_ROWS, pty::DEFAULT_COLS) {
             Ok(c) => c,
             Err(e) => {

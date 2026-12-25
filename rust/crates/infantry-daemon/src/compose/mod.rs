@@ -375,6 +375,14 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         }));
     }
     {
+        // WORK-ENV-1: temp and build folders of every local session and run, inside the OS files folder; one setting moves it.
+        let work_settings = settings::SettingsUnit { db: db.clone() };
+        daemon.set_work_env(Arc::new(move || {
+            let root = work_settings.app(crate::work_env::ROOT_KEY).and_then(|v| v.as_str().map(str::to_string));
+            crate::work_env::resolve_root(root.as_deref(), &|k| std::env::var(k).ok()).map(|r| crate::work_env::vars(&r)).unwrap_or_default()
+        }));
+    }
+    {
         // WORKSPACE-1: the OS home folder (`workspace.root`) where a no-project session gets its own folder.
         let app_settings = settings::SettingsUnit { db: db.clone() };
         daemon.set_workspace_spec(Arc::new(move || {

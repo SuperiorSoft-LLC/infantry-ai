@@ -314,6 +314,8 @@ pub struct Daemon {
     /// What every agent process is told about this daemon (set once the port is bound).
     launch: Mutex<crate::harness::launch::LaunchBase>,
     env_extra: std::sync::OnceLock<Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>>,
+    /// WORK-ENV-1: the temp and build folders every local session and run gets (read per start; see `work_env`).
+    work_env: std::sync::OnceLock<Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>>,
     /// The env one provider's sessions get on top (its stored key or subscription token, the API key variable blanked).
     provider_env: std::sync::OnceLock<Arc<dyn Fn(&str) -> Vec<(String, String)> + Send + Sync>>,
     /// The default context limit for a session the spawn did not pin: `(project, role)` to `(tokens, source)`; 0 tokens = off.
@@ -447,6 +449,7 @@ impl Daemon {
             health: Arc::new(crate::health::Health::new(&cfg_dir)),
             launch: Mutex::new(Default::default()),
             env_extra: std::sync::OnceLock::new(),
+            work_env: std::sync::OnceLock::new(),
             provider_env: std::sync::OnceLock::new(),
             context_default: std::sync::OnceLock::new(),
             lender: std::sync::OnceLock::new(),
@@ -1360,6 +1363,16 @@ impl Daemon {
         let _ = self.provider_env.set(f);
     }
 
+    /// Sets where the work env (temp and build folders) comes from (set once, at composition).
+    pub fn set_work_env(&self, f: Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>) {
+        let _ = self.work_env.set(f);
+    }
+
+    /// The work env for a process this daemon starts on this machine (empty outside the OS).
+    pub fn work_env(&self) -> Vec<(String, String)> {
+        self.work_env.get().map(|f| f()).unwrap_or_default()
+    }
+
     pub fn set_env_extra(&self, f: Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>) {
         let _ = self.env_extra.set(f);
     }
@@ -1438,6 +1451,11 @@ impl Daemon {
         eprintln!("[infantry] session {} ({}) opening on runner {} ({})", e.rec.id, e.rec.provider, entry.name, entry.kind);
         // RR-6: a remote runner is lent the harness key, the project's secrets and a git credential with each start, instead
         // of the key travelling in the plain env. `local` is lent nothing (it uses this machine's own keys).
+        if entry.kind != "remote" {
+            // WORK-ENV-1: a session on this machine writes its temp and build output inside the OS folder; a remote runner's
+            // folders are its own.
+            crate::work_env::merge(&mut env, self.work_env());
+        }
         if entry.kind == "remote" {
             if let Some(f) = self.provider_env.get() {
                 let mine = f(&e.rec.provider);
