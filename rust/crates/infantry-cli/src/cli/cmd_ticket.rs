@@ -43,8 +43,9 @@ const FILES_TIMEOUT_MS: u64 = 45_000;
 /// `ArchiveCli.request`.
 const ARCHIVE_TIMEOUT_MS: u64 = 120_000;
 
-pub const COMMENT_USAGE: &str = "infantry ticket comment <id> [done|issue|note] <text...> | infantry ticket comment resolve <commentId> | infantry ticket comment list <id> [latestOpen|latest|first|all] [done|issue|note]";
+pub const COMMENT_USAGE: &str = "infantry ticket comment <id> [--kind done|issue|note|handoff] [--state open|resolved] [--complete] <text...> | infantry ticket comment <id> [done|issue|note] <text...> | infantry ticket comment resolve <commentId> | infantry ticket comment list <id> [latestOpen|latest|first|all] [done|issue|note]";
 const COMMENT_KINDS: [&str; 4] = ["done", "issue", "note", "handoff"];
+const COMMENT_STATES: [&str; 2] = ["open", "resolved"];
 pub const EPIC_USAGE: &str = "infantry ticket epic <id|prefix>... <epic id|epic name|none> [--force]";
 const EPIC_TOOL: &str = "infantry_ticket_epic";
 pub const FILES_USAGE: &str = "usage: infantry ticket files <id> [--related] [--limit <n>] | infantry ticket files --path <glob> [--path <glob>...] [--limit <n>] | infantry ticket files --backfill [--all]";
@@ -62,16 +63,15 @@ fn args_from(p: &Parsed, from: usize) -> Vec<String> {
 
 // ---- usage errors ----
 
-/// `roleUsageError`.
+/// `roleUsageError`, on the board's role pattern (CLI-SHARE-1). A blank `--role ""` is no error: it clears the role.
 pub fn role_usage_error(role: Option<&str>) -> Option<String> {
     let role = role?;
     let lower = role.trim().to_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
     let id = lower.strip_prefix("role:").unwrap_or(&lower);
-    let ok = !id.is_empty()
-        && id.len() <= 32
-        && id.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if ok {
+    if infantry_orchestrator_api::validate::role_pattern(id) {
         None
     } else {
         Some(format!(
@@ -90,6 +90,26 @@ pub fn comment_usage_error(args: &[String]) -> Option<String> {
         Some(_) => args.len() < 2 || (COMMENT_KINDS.contains(&args[1].as_str()) && args.len() < 3),
     };
     bad.then(|| COMMENT_USAGE.to_string())
+}
+
+/// The `--kind` / `--state` flags of `ticket comment <id> ...`: a refusal for a value the board does not take.
+pub fn comment_flags_error(kind: Option<&str>, state: Option<&str>) -> Option<String> {
+    if let Some(k) = kind.map(str::trim).filter(|k| !COMMENT_KINDS.contains(k)) {
+        return Some(format!("--kind '{k}' is not a comment kind; expected one of {}", COMMENT_KINDS.join(", ")));
+    }
+    if let Some(st) = state.map(str::trim).filter(|st| !COMMENT_STATES.contains(st)) {
+        return Some(format!("--state '{st}' is not a comment state; expected one of {}", COMMENT_STATES.join(", ")));
+    }
+    None
+}
+
+pub const COMMENTS_USAGE: &str = "infantry ticket comments <id|prefix> [--which latestOpen|latest|first|all] [--kind done|issue|note] [--limit N]";
+
+/// `ticket comments`: one ticket id; --limit a whole number > 0.
+pub fn comments_usage_error(p: &Parsed) -> Option<String> {
+    let bad_id = p.args.len() != 2 || p.args[1].trim().is_empty();
+    let bad_limit = p.val("limit").is_some_and(|l| l.parse::<u32>().map_or(true, |n| n == 0));
+    (bad_id || bad_limit).then(|| COMMENTS_USAGE.to_string())
 }
 
 /// `TicketEpicCli.usageError`.
@@ -135,7 +155,13 @@ pub fn usage_error(p: &Parsed) -> Option<String> {
     let sub = args.first().map(String::as_str);
     match sub {
         Some("related") => blank(1).then(|| "ticket related requires a ticket id: infantry ticket related <id|prefix> [--suggest]".into()),
-        Some("comment") => comment_usage_error(&args[1..]),
+        Some("comment") => comment_flags_error(p.val("kind"), p.val("state")).or_else(|| {
+            let words = &args[1..];
+            let flagged = p.val("kind").is_some() && !matches!(words.first().map(String::as_str), Some("resolve" | "list"));
+            if flagged { (words.len() < 2).then(|| COMMENT_USAGE.to_string()) } else { comment_usage_error(words) }
+        }),
+        Some("comments") => comments_usage_error(p),
+        Some("subtask") => subtask_usage_error(p),
         Some("epic") => epic_usage_error(&args[1..]),
         Some(a @ ("archive" | "restore")) => archive_usage_error(Some(a), &args[1..], p.val("epic"), p.val("filter")),
         Some("files") => {
@@ -159,6 +185,10 @@ pub fn usage_error(p: &Parsed) -> Option<String> {
                 return Some("ticket update --title cannot be blank".into());
             }
             role_usage_error(p.val("role"))
+        }
+        Some("checkpoint" | "checkout") => {
+            let title = p.args.get(1).map(String::as_str).or(p.val("title")).unwrap_or("");
+            title.trim().is_empty().then(|| "ticket checkpoint requires a title: infantry ticket checkpoint \"<title>\" [--project <id>]".into())
         }
         Some("create") => {
             if !p.vals("remove-image").is_empty() {
@@ -228,6 +258,7 @@ pub fn usage_error(p: &Parsed) -> Option<String> {
 pub fn run(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     match p.arg(0) {
         Some("create") => create(ctx, p),
+        Some("checkpoint" | "checkout") => checkout(ctx, p),
         Some("update") => update(ctx, p),
         Some("move") => move_ticket(ctx, p),
         Some("unassign") => unassign(ctx, p),
@@ -238,7 +269,9 @@ pub fn run(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
         Some("link") => link(ctx, p),
         Some("files") => files(ctx, p),
         Some("archive") | Some("restore") => archive_command(ctx, p),
-        Some("comment") => comment(ctx, &args_from(p, 1)),
+        Some("comment") => comment(ctx, &args_from(p, 1), p.val("kind"), p.val("state"), p.flag("complete")),
+        Some("comments") => comments(ctx, p),
+        Some("subtask") => subtask(ctx, p),
         Some("epic") => epic(ctx, &args_from(p, 1), p.flag("force")),
         Some("related") => related(ctx, p),
         _ => show(ctx, p),
@@ -259,11 +292,11 @@ fn ticket_get(ctx: &mut Ctx, id: &str) -> Result<Value, String> {
     decode_ticket(&answer.data)
 }
 
-/// `roleAgentId`.
+/// `roleAgentId`; a blank role is an empty agentId, which the board reads as a clear.
 pub fn role_agent_id(role: Option<&str>) -> Option<String> {
     role.map(|r| {
         let id = r.trim().to_lowercase();
-        if id.starts_with("role:") {
+        if id.is_empty() || id.starts_with("role:") {
             id
         } else {
             format!("role:{id}")
@@ -276,7 +309,7 @@ fn effort_value(p: &Parsed) -> Option<String> {
     p.val("effort").map(|e| parse_effort(e).ok().flatten().unwrap_or_default())
 }
 fn context_value(p: &Parsed) -> Option<i64> {
-    p.val("context-limit").map(|c| parse_context_limit(c).ok().flatten().unwrap_or(0))
+    p.val("context-limit").map(|c| parse_context_limit(c).ok().flatten().unwrap_or(0) as i64)
 }
 fn runner_value(p: &Parsed) -> Option<String> {
     p.val("runner").map(|r| r.trim().to_lowercase())
@@ -306,6 +339,9 @@ struct Save {
     runner: Option<String>,
     mcp: Value,
     status: Option<String>,
+    ticket_type: Option<String>,
+    /// SUBTASKS-1: the ticket's steps (`title` or `title :: text`), created with it.
+    subtasks: Vec<String>,
 }
 
 impl Save {
@@ -314,7 +350,7 @@ impl Save {
         m.insert("id".into(), opt(self.id));
         m.insert("title".into(), opt(self.title));
         m.insert("description".into(), opt(self.description));
-        m.insert("ticketType".into(), Value::Null);
+        m.insert("ticketType".into(), opt(self.ticket_type));
         m.insert("projectId".into(), opt(self.project_id));
         m.insert("epicId".into(), opt(self.epic_id));
         m.insert("agentId".into(), opt(self.agent_id));
@@ -327,6 +363,9 @@ impl Save {
         m.insert("skillsMode".into(), Value::Null);
         m.insert("includeSkillsContext".into(), Value::Null);
         m.insert("images".into(), self.images.map_or(Value::Null, |i| json!(i)));
+        if !self.subtasks.is_empty() {
+            m.insert("subtasks".into(), json!(self.subtasks.iter().map(|t| subtask_input(t)).collect::<Vec<_>>()));
+        }
         m.insert("weight".into(), self.weight.map_or(Value::Null, |w| json!(w)));
         m.insert("contextLimit".into(), self.context_limit.map_or(Value::Null, |c| json!(c)));
         m.insert("effort".into(), opt(self.effort));
@@ -451,11 +490,40 @@ fn save_notify(ctx: &mut Ctx, p: &Parsed, ticket_id: &str, created: bool) -> Res
     }
 }
 
+/// PROJECT-RESOLVE-1: the project a new ticket is filed under, resolved like the MCP bridge does: `--project`, else
+/// `INFANTRY_PROJECT_ID`, else the `.infantry` config's project, else the project registered for this folder.
+fn ticket_project(ctx: &mut Ctx, p: &Parsed) -> Result<Option<String>, String> {
+    if let Some(given) = Some(board_project(p, ctx.getenv)).filter(|x| !x.trim().is_empty()) {
+        return Ok(Some(given));
+    }
+    if let Some(c) = crate::config::load(&ctx.cwd).ok().flatten().and_then(|c| c.project_id).filter(|x| !x.trim().is_empty()) {
+        return Ok(Some(c));
+    }
+    let answer = ctx.stream().request(&Envelope::new("project_list", ""), "projects", "project_list", true)?;
+    let rows: Vec<Value> = serde_json::from_str(&answer.data).unwrap_or_default();
+    let projects: Vec<(String, String)> = rows.iter().filter_map(|r| Some((s(r, "id")?, s(r, "directory").unwrap_or_default()))).collect();
+    let cwd = ctx.cwd.clone();
+    Ok(crate::config::project_for_dir(&projects, &cwd))
+}
+
+/// Whether the daemon lists a project with this exact id (a ticket under an unknown project is refused).
+fn project_known(ctx: &mut Ctx, id: &str) -> Result<bool, String> {
+    let answer = ctx.stream().request(&Envelope::new("project_list", ""), "projects", "project_list", true)?;
+    let rows: Vec<Value> = serde_json::from_str(&answer.data).map_err(|e| format!("malformed projects answer from the daemon: {e}"))?;
+    Ok(rows.iter().any(|r| r.get("id").and_then(Value::as_str) == Some(id.trim())))
+}
+
 /// `createTicket`.
 fn create(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     check_contract(ctx)?;
     let title = p.val("title").unwrap_or("").trim().to_string();
-    let project = Some(board_project(p, ctx.getenv)).filter(|x| !x.trim().is_empty());
+    let project = ticket_project(ctx, p)?;
+    if let Some(pid) = project.as_deref() {
+        if !project_known(ctx, pid)? {
+            ctx.err(format!("error: unknown project '{}': `infantry project list` shows the project ids", pid.chars().take(80).collect::<String>()));
+            return Ok(2);
+        }
+    }
     let Ok(epic_id) = epic_for(ctx, p, project.as_deref())? else { return Ok(2) };
     let paths = p.vals("image");
     let images = if paths.is_empty() {
@@ -484,6 +552,7 @@ fn create(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
             runner: runner_value(p),
             mcp: mcp_value(p),
             images,
+            subtasks: p.vals("subtask").iter().map(|t| t.to_string()).collect(),
             ..Default::default()
         },
         false,
@@ -503,12 +572,31 @@ fn create(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     Ok(0)
 }
 
+/// BOARD-CHECKOUT-1: `ticket checkout "<title>"`: a title-only milestone marker at the end of the todo lane.
+fn checkout(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
+    check_contract(ctx)?;
+    let title = p.args.get(1).map(String::as_str).or(p.val("title")).unwrap_or("").trim().to_string();
+    let project = ticket_project(ctx, p)?;
+    if let Some(pid) = project.as_deref() {
+        if !project_known(ctx, pid)? {
+            ctx.err(format!("error: unknown project '{}': `infantry project list` shows the project ids", pid.chars().take(80).collect::<String>()));
+            return Ok(2);
+        }
+    }
+    let ticket = save(ctx, Save { title: Some(title), project_id: project, ticket_type: Some("checkpoint".into()), ..Default::default() }, false)?;
+    ctx.out(format!("created checkpoint {}", short_id(&s(&ticket, "id").unwrap_or_default())));
+    Ok(0)
+}
+
 /// `updateTicket`.
 fn update(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     check_contract(ctx)?;
     let project = Some(board_project(p, ctx.getenv)).filter(|x| !x.trim().is_empty());
-    let Some(full) = resolve_id(ctx, p.args[1].trim(), project.as_deref().unwrap_or(""))? else { return Ok(1) };
-    let Ok(epic_id) = epic_for(ctx, p, project.as_deref())? else { return Ok(2) };
+    let Some(found) = resolve_ticket(ctx, p.args[1].trim(), project.as_deref().unwrap_or(""))? else { return Ok(1) };
+    let full = s(&found, "id").unwrap_or_default();
+    // PROJECT-RESOLVE-1: --epic names an epic of the ticket's own project, whatever the flag / env project is.
+    let own = s(&found, "projectId").filter(|x| !x.trim().is_empty()).or(project.clone());
+    let Ok(epic_id) = epic_for(ctx, p, own.as_deref())? else { return Ok(2) };
     let (add, remove) = (p.vals("image"), p.vals("remove-image"));
     let images = if add.is_empty() && remove.is_empty() {
         None
@@ -795,7 +883,18 @@ fn close_ticket(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     let project = board_project(p, ctx.getenv);
     let Some(ticket) = resolve_ticket(ctx, &id, &project)? else { return Ok(1) };
     let tid = s(&ticket, "id").unwrap_or_default();
-    let req = json!({"ticketId": tid, "summary": p.val("summary"), "keepWorktree": p.flag("keep-worktree"), "closedBy": session_of(ctx)});
+    // SUBTASKS-1: `--force` (close with subtasks not done) goes through the tool, which knows the caller's role (PM or owner only).
+    if p.flag("force") {
+        let mut a = Map::new();
+        a.insert("ticketId".into(), Value::String(tid.clone()));
+        a.insert("keepWorktree".into(), Value::Bool(p.flag("keep-worktree")));
+        a.insert("force".into(), Value::Bool(true));
+        if let Some(sum) = p.val("summary") {
+            a.insert("summary".into(), Value::String(sum.to_string()));
+        }
+        return run_comment_tool(ctx, "infantry_ticket_close", a);
+    }
+    let req = json!({"ticketId": tid, "summary": p.val("summary"), "keepWorktree": p.flag("keep-worktree"), "closedBy": session_of(ctx), "force": false});
     let env = Envelope::new("ticket_close", req.to_string()).with_session(session_of(ctx));
     let answer = ctx.stream().request(&env, "ticket_closed", "ticket_close", false)?;
     let c: Value = serde_json::from_str(&answer.data).map_err(|e| format!("ticket_closed answer is not JSON: {e}"))?;
@@ -927,6 +1026,16 @@ fn move_ticket(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
         };
     }
     let named = p.flag("top") || p.flag("bottom") || p.val("before").is_some() || p.val("after").is_some() || p.val("position").is_some();
+    // DONE-ONCE-1: a move to done on a ticket already done changes nothing; the daemon's tool says who completed it.
+    if !named && status.as_deref().map(str::to_lowercase).as_deref() == Some("done") && s(&ticket, "status").as_deref() == Some("done") {
+        let mut a = Map::new();
+        a.insert("ticketId".into(), Value::String(full.clone()));
+        a.insert("status".into(), Value::String("done".into()));
+        if let Some((text, false)) = plugin_tool_call(ctx, "infantry_ticket_move", a).ok() {
+            ctx.out(text);
+            return Ok(0);
+        }
+    }
     let position = if named {
         let board = if p.val("before").is_some() || p.val("after").is_some() { fetch_board(ctx, &project, None)? } else { vec![] };
         match resolve_placement(p, &ticket, status.as_deref(), &board) {
@@ -939,12 +1048,43 @@ fn move_ticket(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     } else {
         None
     };
+    if status.as_deref().map(str::to_lowercase).as_deref() == Some("done") && s(&ticket, "status").as_deref() != Some("done") {
+        if let Some(w) = done_comment_warning(ctx, &full) {
+            ctx.err(w);
+        }
+    }
+    // SUBTASKS-1: `--force` (the PM or owner moves a ticket with subtasks not done to done) goes through the tool, which knows the caller's role.
+    if p.flag("force") && status.as_deref().map(str::to_lowercase).as_deref() == Some("done") {
+        let mut a = Map::new();
+        a.insert("ticketId".into(), Value::String(full.clone()));
+        a.insert("status".into(), Value::String("done".into()));
+        a.insert("force".into(), Value::Bool(true));
+        return run_comment_tool(ctx, "infantry_ticket_move", a);
+    }
     let req = json!({"id": full, "status": status, "position": position, "wontFix": null});
     let env = Envelope::new("ticket_move", req.to_string()).with_session(session);
     let answer = ctx.stream().request(&env, "ticket", "ticket_move", false)?;
     let moved = decode_ticket(&answer.data)?;
     ctx.out(format!("moved {full} -> {}", s(&moved, "status").unwrap_or_default()));
     Ok(0)
+}
+
+/// A warning when [id] has no done comment yet (a move to done should follow one); None when it has one or the
+/// board cannot say (the move goes ahead either way).
+fn done_comment_warning(ctx: &mut Ctx, id: &str) -> Option<String> {
+    let mut a = Map::new();
+    a.insert("ticketId".into(), Value::String(id.to_string()));
+    a.insert("kind".into(), Value::String("done".into()));
+    a.insert("which".into(), Value::String("latest".into()));
+    let (text, is_error) = plugin_tool_call(ctx, "infantry_ticket_comments", a).ok()?;
+    let short = short_id(id);
+    no_done_comment(&text, is_error)
+        .then(|| format!("warning: {short} has no done comment yet: done comment first (infantry ticket comment {short} --kind done \"<summary>\")"))
+}
+
+/// True when the comments answer says there is no done comment.
+pub fn no_done_comment(text: &str, is_error: bool) -> bool {
+    !is_error && text.trim() == "no comments"
 }
 
 // ---- TicketStarter ----
@@ -1452,41 +1592,58 @@ pub fn archive_command(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
 // ---- comment / epic: one plugin tool call each ----
 
 /// `McpPluginTools.call` as the CLI uses it: one `plugin_tool_call`, never re-sent. (text, isError).
+/// CLI-SHARE-1: the one CLI client, `plugin_tools::call`.
 pub fn plugin_tool_call(ctx: &mut Ctx, name: &str, arguments: Map<String, Value>) -> Result<(String, bool), String> {
-    let mut client = Map::new();
-    let env_val = |k: &str| ctx.env(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    if let Some(v) = env_val("INFANTRY_SESSION_ID") {
-        client.insert("sessionId".into(), Value::String(v));
+    super::plugin_tools::call(ctx, name, arguments).map(|r| (r.text, r.is_error))
+}
+
+/// The `infantry_ticket_comments` arguments of `ticket comments <id> [--which] [--kind] [--limit]`.
+pub fn comments_args(p: &Parsed) -> Map<String, Value> {
+    let mut a = Map::new();
+    a.insert("ticketId".into(), Value::String(p.args[1].clone()));
+    for k in ["which", "kind"] {
+        if let Some(v) = p.val(k) {
+            a.insert(k.into(), Value::String(v.to_string()));
+        }
     }
-    if let Some(v) = env_val("INFANTRY_ROLE") {
-        client.insert("role".into(), Value::String(v));
+    if let Some(n) = p.val("limit").and_then(|l| l.parse::<u64>().ok()) {
+        a.insert("limit".into(), Value::from(n));
     }
-    if let Some(v) = env_val("INFANTRY_PROJECT_ID") {
-        client.insert("projectId".into(), Value::String(v));
-    }
-    // The tool's own timeout, from the daemon's descriptors; else limits.plugins.toolTimeoutMs.
-    let listed = ctx
-        .stream()
-        .request(&Envelope::new("plugin_tools", ""), "plugin_tools", "plugin_tools", true)
-        .ok()
-        .and_then(|a| serde_json::from_str::<Value>(&a.data).ok())
-        .and_then(|v| v.as_array().and_then(|a| a.iter().find(|d| s(d, "name").as_deref() == Some(name)).and_then(|d| n(d, "timeoutMs"))));
-    let t = match listed {
-        Some(t) => t,
-        None => crate::env::PLUGIN_TOOL_TIMEOUT_MS.from_env(ctx.getenv)?,
-    }
-    .max(0) as u64;
-    let payload = json!({"name": name, "arguments": Value::Object(arguments), "client": Value::Object(client)});
-    let answer =
-        ctx.stream().request_within(&Envelope::new("plugin_tool_call", payload.to_string()), "plugin_tool_result", "plugin_tool_call", false, t + t / 4)?;
-    let Some(result) = serde_json::from_str::<Value>(&answer.data).ok().filter(|v| v.is_object()) else {
-        return Ok(("malformed plugin_tool_result".into(), true));
-    };
-    Ok((s(&result, "text").unwrap_or_default(), result.get("isError").and_then(|x| x.as_bool()).unwrap_or(false)))
+    a
+}
+
+fn comments(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
+    run_comment_tool(ctx, "infantry_ticket_comments", comments_args(p))
 }
 
 /// `TicketCommentCli.run`.
-fn comment(ctx: &mut Ctx, args: &[String]) -> CmdResult {
+fn comment(ctx: &mut Ctx, args: &[String], kind_flag: Option<&str>, state_flag: Option<&str>, complete: bool) -> CmdResult {
+    let (tool, mut a) = comment_tool(args, kind_flag, state_flag);
+    // DONE-ONCE-1: --complete (with done) also moves the ticket to done in the same step.
+    if complete && tool == "infantry_ticket_comment" {
+        a.insert("complete".into(), Value::Bool(true));
+    }
+    run_comment_tool(ctx, tool, a)
+}
+
+fn run_comment_tool(ctx: &mut Ctx, tool: &str, a: Map<String, Value>) -> CmdResult {
+    let (text, is_error) = plugin_tool_call(ctx, tool, a)?;
+    if super::plugin_tools::no_such_tool(&text) {
+        ctx.err("error: this daemon has no ticket comment tools (Infantry_Board's daemon half is not loaded)");
+        return Ok(1);
+    }
+    if is_error {
+        ctx.err(text);
+        Ok(1)
+    } else {
+        ctx.out(text);
+        Ok(0)
+    }
+}
+
+/// The tool and arguments `ticket comment ...` sends: the same call as MCP infantry_ticket_comment(s).
+/// `--kind` / `--state` set the kind and state; without `--kind` a leading done|issue|note|handoff word is the kind.
+pub fn comment_tool(args: &[String], kind_flag: Option<&str>, state_flag: Option<&str>) -> (&'static str, Map<String, Value>) {
     let str_v = |v: &str| Value::String(v.to_string());
     let mut a = Map::new();
     let tool = match args[0].as_str() {
@@ -1502,31 +1659,101 @@ fn comment(ctx: &mut Ctx, args: &[String]) -> CmdResult {
             "infantry_ticket_comments"
         }
         _ => {
-            let kind = Some(args[1].as_str()).filter(|k| COMMENT_KINDS.contains(k));
+            let kind = kind_flag.map(str::trim).or_else(|| Some(args[1].as_str()).filter(|k| COMMENT_KINDS.contains(k)));
             a.insert("ticketId".into(), str_v(&args[0]));
             if let Some(k) = kind {
                 a.insert("kind".into(), str_v(k));
             }
-            a.insert("body".into(), str_v(&args[if kind.is_some() { 2 } else { 1 }..].join(" ")));
+            let body_from = if kind.is_some() && kind_flag.is_none() { 2 } else { 1 };
+            a.insert("body".into(), str_v(&args[body_from..].join(" ")));
+            if let Some(st) = state_flag.map(str::trim) {
+                a.insert("state".into(), str_v(st));
+            }
             "infantry_ticket_comment"
         }
     };
-    let (text, is_error) = plugin_tool_call(ctx, tool, a)?;
-    if text.starts_with("Unknown tool:") {
-        ctx.err("error: this daemon has no ticket comment tools (Infantry_Board's daemon half is not loaded)");
-        return Ok(1);
-    }
-    if is_error {
-        ctx.err(text);
-        Ok(1)
-    } else {
-        ctx.out(text);
-        Ok(0)
+    (tool, a)
+}
+
+// ---- SUBTASKS-1: `infantry ticket subtask ...` and `ticket create --subtask` ----
+
+pub const SUBTASK_USAGE: &str = "usage: infantry ticket subtask list <ticket> | add <ticket> \"<title>\" [--text <t>] | add <ticket> --add \"<a>\" --add \"<b>\" (several at once) | update <ticket> <n|id> [--title <t>] [--text <t>] | done <ticket> <n|id> --proof \"<proof>\" | block <ticket> <n|id> --reason \"<why>\" | waive <ticket> <n|id> --reason \"<why>\" | reopen <ticket> <n|id> | remove <ticket> <n|id>";
+
+/// `"title"` or `"title :: text"` as the `subtasks` entry of a create.
+pub fn subtask_input(raw: &str) -> Value {
+    match raw.split_once(" :: ") {
+        Some((t, x)) => json!({"title": t.trim(), "text": x.trim()}),
+        None => json!({"title": raw.trim()}),
     }
 }
 
+pub fn subtask_usage_error(p: &Parsed) -> Option<String> {
+    subtask_tool(&p.args[1..], p).err()
+}
+
+/// The tool and arguments `ticket subtask <action> ...` sends: the same call as the MCP `infantry_subtask_<action>`.
+pub fn subtask_tool(args: &[String], p: &Parsed) -> Result<(String, Map<String, Value>), String> {
+    let action = args.first().map(|a| a.trim().to_lowercase()).unwrap_or_default();
+    if !["list", "add", "update", "done", "block", "waive", "reopen", "remove"].contains(&action.as_str()) {
+        return Err(SUBTASK_USAGE.to_string());
+    }
+    let ticket = args.get(1).map(|a| a.trim()).filter(|a| !a.is_empty()).ok_or_else(|| SUBTASK_USAGE.to_string())?;
+    let mut a = Map::new();
+    a.insert("ticketId".into(), Value::String(ticket.to_string()));
+    let put = |a: &mut Map<String, Value>, k: &str, v: Option<&str>| {
+        if let Some(v) = v {
+            a.insert(k.into(), Value::String(v.to_string()));
+        }
+    };
+    // SUBTASKS-1B: `add <ticket> --add "a" --add "b"` is ONE add_many call (the MCP `infantry_subtask_add_many`).
+    let adds: Vec<String> = if action == "add" { p.vals("add").into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect() } else { Vec::new() };
+    if action == "add" && !adds.is_empty() {
+        if args.len() > 2 || p.val("title").is_some() || p.val("text").is_some() {
+            return Err("subtask add: give one title (with --text), or repeat --add \"<title>\" (\"title :: text\" for a detail), not both".into());
+        }
+        a.insert("titles".into(), json!(adds));
+        return Ok(("infantry_subtask_add_many".to_string(), a));
+    }
+    if action == "add" {
+        let title = p.val("title").map(str::to_string).unwrap_or_else(|| args[2.min(args.len())..].join(" "));
+        if title.trim().is_empty() {
+            return Err("subtask add needs a title: infantry ticket subtask add <ticket> \"<title>\" [--text <t>]".into());
+        }
+        put(&mut a, "title", Some(title.trim()));
+        put(&mut a, "text", p.val("text"));
+    } else if action != "list" {
+        let which = args.get(2).map(|a| a.trim()).filter(|a| !a.is_empty()).ok_or_else(|| format!("subtask {action} needs the subtask: its number or id (infantry ticket subtask list {ticket})"))?;
+        put(&mut a, "subtaskId", Some(which));
+        match action.as_str() {
+            "update" => {
+                if p.val("title").is_none() && p.val("text").is_none() {
+                    return Err("subtask update needs --title and/or --text".into());
+                }
+                put(&mut a, "title", p.val("title"));
+                put(&mut a, "text", p.val("text"));
+            }
+            "done" => {
+                let proof = p.val("proof").map(str::trim).filter(|x| !x.is_empty()).ok_or("subtask done needs --proof \"<what you ran or changed and what you saw>\"")?;
+                put(&mut a, "proof", Some(proof));
+            }
+            "block" | "waive" => {
+                let why = p.val("reason").map(str::trim).filter(|x| !x.is_empty()).ok_or_else(|| format!("subtask {action} needs --reason \"<why>\""))?;
+                put(&mut a, "reason", Some(why));
+            }
+            _ => {}
+        }
+    }
+    Ok((format!("infantry_subtask_{action}"), a))
+}
+
+fn subtask(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
+    let (tool, a) = subtask_tool(&p.args[1..], p)?;
+    run_comment_tool(ctx, &tool, a)
+}
+
 /// `TicketEpicCli.run`.
-fn epic(ctx: &mut Ctx, args: &[String], force: bool) -> CmdResult {
+fn epic(
+ctx: &mut Ctx, args: &[String], force: bool) -> CmdResult {
     let mut a = Map::new();
     a.insert("tickets".into(), json!(args[..args.len() - 1].iter().map(|x| x.trim()).collect::<Vec<_>>()));
     a.insert("epic".into(), Value::String(args[args.len() - 1].trim().to_string()));
@@ -1534,7 +1761,7 @@ fn epic(ctx: &mut Ctx, args: &[String], force: bool) -> CmdResult {
         a.insert("force".into(), Value::Bool(true));
     }
     let (text, is_error) = plugin_tool_call(ctx, EPIC_TOOL, a)?;
-    if text.starts_with("Unknown tool:") {
+    if super::plugin_tools::no_such_tool(&text) {
         ctx.err(format!("error: this daemon has no {EPIC_TOOL} tool (Infantry_Board's daemon half is not loaded, or it is older)"));
         return Ok(1);
     }
@@ -1556,6 +1783,124 @@ mod tests {
 
     fn parsed(words: &[&str]) -> Parsed {
         parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>()).expect("parses")
+    }
+
+    fn words(ws: &[&str]) -> Vec<String> {
+        ws.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn comment_kind_and_state_flags_map_to_the_mcp_tool_arguments() {
+        let p = parsed(&["ticket", "comment", "d3efb233", "--kind", "done", "--state", "resolved", "all", "green"]);
+        assert!(usage_error(&p).is_none());
+        let (tool, a) = comment_tool(&args_from(&p, 1), p.val("kind"), p.val("state"));
+        assert_eq!(tool, "infantry_ticket_comment");
+        assert_eq!(a["ticketId"], "d3efb233");
+        assert_eq!(a["kind"], "done");
+        assert_eq!(a["state"], "resolved");
+        assert_eq!(a["body"], "all green");
+        // --kind wins and a body starting with a kind word stays whole.
+        let (_, a) = comment_tool(&words(&["x", "note", "this"]), Some("issue"), None);
+        assert_eq!((a["kind"].as_str(), a["body"].as_str()), (Some("issue"), Some("note this")));
+        // The positional form still works.
+        let (_, a) = comment_tool(&words(&["x", "done", "ok"]), None, None);
+        assert_eq!((a["kind"].as_str(), a["body"].as_str(), a.get("state")), (Some("done"), Some("ok"), None));
+    }
+
+    #[test]
+    fn comment_flags_refuse_unknown_values_and_a_missing_body() {
+        assert!(usage_error(&parsed(&["ticket", "comment", "x", "--kind", "bogus", "b"])).unwrap().contains("not a comment kind"));
+        assert!(usage_error(&parsed(&["ticket", "comment", "x", "--kind", "note", "--state", "closed", "b"])).unwrap().contains("not a comment state"));
+        assert_eq!(usage_error(&parsed(&["ticket", "comment", "x", "--kind", "done"])).unwrap(), COMMENT_USAGE);
+    }
+
+    #[test]
+    fn a_done_move_warns_only_when_no_done_comment_exists() {
+        assert!(no_done_comment("no comments", false));
+        assert!(!no_done_comment("ab12cd34 done/open by x 10:00: shipped", false));
+        assert!(!no_done_comment("no comments", true));
+    }
+
+    #[test]
+    fn ticket_comments_matches_the_mcp_tool() {
+        let p = parsed(&["ticket", "comments", "7d707629", "--which", "all", "--kind", "done", "--limit", "5"]);
+        assert_eq!(usage_error(&p), None);
+        let a = comments_args(&p);
+        assert_eq!(Value::Object(a), serde_json::json!({ "ticketId": "7d707629", "which": "all", "kind": "done", "limit": 5 }));
+        let bare = parsed(&["ticket", "comments", "7d707629"]);
+        assert_eq!(usage_error(&bare), None);
+        assert_eq!(Value::Object(comments_args(&bare)), serde_json::json!({ "ticketId": "7d707629" }));
+        assert_eq!(usage_error(&parsed(&["ticket", "comments"])).unwrap(), COMMENTS_USAGE);
+        assert_eq!(usage_error(&parsed(&["ticket", "comments", "a", "--limit", "0"])).unwrap(), COMMENTS_USAGE);
+        assert_eq!(usage_error(&parsed(&["ticket", "comments", "a", "--limit", "x"])).unwrap(), COMMENTS_USAGE);
+    }
+
+    /// SUBTASKS-1: `ticket subtask ...` sends exactly the call of the MCP `infantry_subtask_*` tool.
+    #[test]
+    fn ticket_subtask_matches_the_mcp_tools() {
+        let call = |argv: &[&str]| {
+            let p = parsed(argv);
+            assert_eq!(usage_error(&p), None, "{argv:?}");
+            let (tool, a) = subtask_tool(&p.args[1..], &p).unwrap();
+            (tool, Value::Object(a))
+        };
+        use serde_json::json;
+        assert_eq!(call(&["ticket", "subtask", "list", "7d707629"]), ("infantry_subtask_list".into(), json!({ "ticketId": "7d707629" })));
+        assert_eq!(
+            call(&["ticket", "subtask", "add", "7d707629", "Read", "the", "board", "--text", "all of it"]),
+            ("infantry_subtask_add".into(), json!({ "ticketId": "7d707629", "title": "Read the board", "text": "all of it" }))
+        );
+        assert_eq!(
+            call(&["ticket", "subtask", "done", "7d707629", "2", "--proof", "cargo test: 3 passed"]),
+            ("infantry_subtask_done".into(), json!({ "ticketId": "7d707629", "subtaskId": "2", "proof": "cargo test: 3 passed" }))
+        );
+        assert_eq!(
+            call(&["ticket", "subtask", "block", "7d707629", "3", "--reason", "no access"]),
+            ("infantry_subtask_block".into(), json!({ "ticketId": "7d707629", "subtaskId": "3", "reason": "no access" }))
+        );
+        assert_eq!(call(&["ticket", "subtask", "waive", "t", "1", "--reason", "n/a"]).0, "infantry_subtask_waive");
+        assert_eq!(call(&["ticket", "subtask", "reopen", "t", "1"]).0, "infantry_subtask_reopen");
+        assert_eq!(call(&["ticket", "subtask", "remove", "t", "1"]).0, "infantry_subtask_remove");
+        assert_eq!(call(&["ticket", "subtask", "update", "t", "1", "--title", "New"]).1, json!({ "ticketId": "t", "subtaskId": "1", "title": "New" }));
+        // a done without a proof is refused before anything is sent
+        assert!(usage_error(&parsed(&["ticket", "subtask", "done", "t", "1"])).unwrap().contains("needs --proof"));
+        assert!(usage_error(&parsed(&["ticket", "subtask", "done", "t", "1", "--proof", "  "])).unwrap().contains("needs --proof"));
+        assert!(usage_error(&parsed(&["ticket", "subtask", "waive", "t", "1"])).unwrap().contains("needs --reason"));
+        assert_eq!(usage_error(&parsed(&["ticket", "subtask"])).unwrap(), SUBTASK_USAGE);
+        assert_eq!(usage_error(&parsed(&["ticket", "subtask", "nope", "t"])).unwrap(), SUBTASK_USAGE);
+    }
+
+    /// SUBTASKS-1: `ticket create --subtask` puts `subtasks: [{title, text?}]` in the create.
+    #[test]
+    fn ticket_create_sends_the_subtasks() {
+        let p = parsed(&["ticket", "create", "--title", "T", "--subtask", "BASE", "--subtask", "READ :: read the files"]);
+        assert_eq!(usage_error(&p), None);
+        let body: Value = serde_json::from_str(
+            &Save { title: Some("T".into()), subtasks: p.vals("subtask").iter().map(|t| t.to_string()).collect(), ..Default::default() }.encode(),
+        )
+        .unwrap();
+        assert_eq!(body["subtasks"], serde_json::json!([{ "title": "BASE" }, { "title": "READ", "text": "read the files" }]));
+        let none: Value = serde_json::from_str(&Save { title: Some("T".into()), ..Default::default() }.encode()).unwrap();
+        assert!(none.get("subtasks").is_none(), "no subtasks key without the flag");
+    }
+
+    /// SUBTASKS-1B: `ticket subtask add <t> --add "a" --add "b"` is ONE add_many call (the MCP `infantry_subtask_add_many`).
+    #[test]
+    fn ticket_subtask_add_many_sends_one_bulk_call() {
+        use serde_json::json;
+        let p = parsed(&["ticket", "subtask", "add", "7d707629", "--add", "a", "--add", "b :: more"]);
+        assert_eq!(usage_error(&p), None);
+        let (tool, a) = subtask_tool(&p.args[1..], &p).unwrap();
+        assert_eq!(tool, "infantry_subtask_add_many");
+        assert_eq!(Value::Object(a), json!({ "ticketId": "7d707629", "titles": ["a", "b :: more"] }));
+        // one --add alone is still the bulk call; a title AND --add together is refused (say which one you mean)
+        let one = parsed(&["ticket", "subtask", "add", "t", "--add", "only"]);
+        assert_eq!(subtask_tool(&one.args[1..], &one).unwrap().0, "infantry_subtask_add_many");
+        let both = parsed(&["ticket", "subtask", "add", "t", "a title", "--add", "b"]);
+        assert!(usage_error(&both).unwrap().contains("not both"), "{:?}", usage_error(&both));
+        // the plain single add is unchanged
+        let plain = parsed(&["ticket", "subtask", "add", "t", "Read"]);
+        assert_eq!(subtask_tool(&plain.args[1..], &plain).unwrap().0, "infantry_subtask_add");
     }
 
     #[test]
@@ -1583,6 +1928,9 @@ mod tests {
         );
         assert_eq!(usage_error(&parsed(&["ticket", "update", "abc"])).unwrap().split(':').next().unwrap(), "ticket update needs something to change");
         assert!(usage_error(&parsed(&["ticket", "update", "abc", "--role", "Backend Dev"])).unwrap().starts_with("--role 'Backend Dev' is not a role id"));
+        // CLI-SHARE-1: `--role ""` clears the role (an empty agentId), as the board takes it.
+        assert!(usage_error(&parsed(&["ticket", "update", "abc", "--role", ""])).is_none());
+        assert_eq!(role_agent_id(Some("")).as_deref(), Some(""));
         assert_eq!(usage_error(&parsed(&["ticket", "files"])).unwrap(), FILES_USAGE);
         assert_eq!(usage_error(&parsed(&["ticket", "comment", "abc", "done"])).unwrap(), COMMENT_USAGE);
     }

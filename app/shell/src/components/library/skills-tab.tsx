@@ -3,9 +3,9 @@
 // Skills: the skill library, and the layered skills of one layer (global, the current project, or a role). Editing goes
 // through the one modal.
 import { useEffect, useMemo, useState } from "react";
-import { Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { Plus, RefreshCw, Sparkles } from "lucide-react";
 import { roleList, sortedByName, type LayerSkill, type Skill, type SkillLayer } from "@infantry/client";
-import { AppDialog, Button, Chip, EmptyState, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Textarea } from "@infantry/ui";
+import { AppDialog, Button, Chip, EmptyState, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Textarea, ConfirmDeleteButton } from "@infantry/ui";
 import { TabPage } from "../tabs/tab-page";
 import { Field, RefusalBanner, Segmented, splitTags } from "../knowledge/parts";
 import { libraryStore, useLibrary, useLibraryLoaded, useRoles, useRolesLoaded } from "../knowledge/use-knowledge";
@@ -179,9 +179,7 @@ function SkillDialog({ modal, setModal }: { modal: Modal | null; setModal: (m: M
       footer={
         <div className="flex w-full justify-between gap-2">
           {!m.isNew ? (
-            <Button variant="destructive" size="sm" onClick={remove}>
-              <Trash2 /> Delete
-            </Button>
+            <ConfirmDeleteButton title={`Delete the skill ${m.name}?`} onConfirm={remove} />
           ) : (
             <span />
           )}

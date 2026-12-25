@@ -9,6 +9,7 @@
 //   scoped     `settings_get` {key, project?, role?, session?} -> `settings` {key, value, scope, layers}
 import type { FrameLink } from "./link";
 import { createQueryStore, type QueryStore } from "./query";
+import { json } from "../wire";
 
 const arr = <T>(raw: unknown): T[] | null => (Array.isArray(raw) ? (raw as T[]) : null);
 
@@ -208,6 +209,8 @@ export interface ScopedValue {
   value: unknown;
   scope: SettingScope;
   layers: ScopedLayer[];
+  /** The target the daemon resolved the value for (SETTINGS-SCOPED-1); {} for app-wide reads. */
+  target?: ScopeTarget;
 }
 
 export interface ScopeTarget {
@@ -216,9 +219,16 @@ export interface ScopeTarget {
   session?: string;
 }
 
-/** Scoped values by key, as the daemon last resolved them for the target in view. */
+/** SETTINGS-SCOPED-1: the store id of [key] resolved for [target] (blank target parts left out, as `scopedBody` does). */
+export function scopedId(key: string, target: ScopeTarget = {}): string {
+  const t = (["project", "role", "session"] as const).map((k) => (typeof target[k] === "string" ? target[k]!.trim() : "")).join("|");
+  return `${key}\u0000${t}`;
+}
+
+/** Scoped values by (key, target), as the daemon last resolved them (read with `scopedId`). A `config_changed` for a key
+ *  (any door, any scope: SETTINGS-EVENT-1) re-reads every target of that key held here, so open views stay current. */
 export function createScopedSettingsStore(link: FrameLink): QueryStore<Record<string, ScopedValue>> {
-  return createQueryStore<Record<string, ScopedValue>>(link, {
+  const store = createQueryStore<Record<string, ScopedValue>>(link, {
     prefix: "scoped",
     request: "settings_get",
     answers: ["settings"],
@@ -226,10 +236,20 @@ export function createScopedSettingsStore(link: FrameLink): QueryStore<Record<st
     parse: (raw, prev) => {
       if (!raw || typeof raw !== "object" || typeof (raw as ScopedValue).key !== "string") return null;
       const v = raw as ScopedValue;
-      return { ...prev, [v.key]: { ...v, layers: arr<ScopedLayer>(v.layers) ?? [] } };
+      const target = v.target && typeof v.target === "object" ? v.target : {};
+      return { ...prev, [scopedId(v.key, target)]: { ...v, target, layers: arr<ScopedLayer>(v.layers) ?? [] } };
     },
     own: ["settings_get", "settings_set"],
   });
+  const off = link.onFrame((env) => {
+    if (env.type !== "config_changed") return;
+    const key = json<{ key?: string }>(env.data)?.key;
+    if (!key) return;
+    for (const v of Object.values(store.getState().data)) if (v.key === key) store.getState().send("settings_get", scopedBody(key, v.target ?? {}));
+  });
+  const dispose = store.getState().dispose;
+  store.setState({ dispose: () => (off(), dispose()) });
+  return store;
 }
 
 /** The `settings_get` / `settings_set` body for [key] at [target]. */

@@ -32,12 +32,16 @@ export interface Agent {
   status: AgentStatus;
   statusLine: string;
   ticketId?: string;
+  /** SUBTASKS-2: the full ticket id (`ticketId` is the 8-character short form the card shows). */
+  ticketRef?: string;
   ticketTitle?: string;
   /** 0-100, or null when indeterminate (striped bar) */
   progress?: number | null;
   age: string;
   /** When the agent last made any event (ms); the card shows it live. */
   activityAt: number;
+  /** AGENT-ACTIVITY-1: the agent's newer activity in ANOTHER of its sessions (one since removed, too); the card shows it. */
+  agentActivity?: { at: number; sessionId: string; ticketId?: string; ticketTitle?: string };
   lastLine: string;
   group: "running" | "quiet";
   provider: string;

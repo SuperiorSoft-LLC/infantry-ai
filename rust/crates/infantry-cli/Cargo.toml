@@ -7,7 +7,6 @@ edition = "2021"
 license = "MPL-2.0"
 description = "Native `infantry mcp serve`: a drop-in for the Kotlin MCP stdio bridge (RUST-MCP-1)"
 publish = false
-build = "build.rs"
 
 [[bin]]
 name = "infantry"
@@ -26,6 +25,10 @@ tungstenite = { version = "0.24", default-features = false, features = ["handsha
 native-tls = "0.2"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
+# LOCAL-REPO-1: `infantry app publish` packs (.bosapp is a zip), hashes and signs (minisign, the format the Armory verifies).
+minisign = "0.10"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+sha2 = "0.10"
 
 serde = { version = "1", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -33,4 +36,15 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 infantry-vault = { path = "../infantry-vault" }
 # RUST-CLI-1 ops: the usage DTOs and the one usage text renderer the daemon uses; timestamps as Kotlin prints them.
 infantry-protocol = { path = "../infantry-protocol" }
+# PATHS-ONE-1: the one default state dir.
+infantry-core = { path = "../infantry-core" }
 infantry-usage = { path = "../infantry-usage" }
+# CLI-SHARE-1: the ticket field validators the board enforces (pure functions, no board state).
+infantry-orchestrator-api = { path = "../infantry-orchestrator-api" }
+
+# SECRETS-3: `infantry run --secret` forwards Ctrl+C to the daemon-spawned run instead of dying.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -70,9 +70,43 @@ fn check(app: &App, uri: &Uri, headers: &HeaderMap) -> Option<Response> {
     check_from(app, false, uri, headers)
 }
 
+/// AGENT-OWNER-TOKEN-1: the session whose own token this request presents (the bearer header, else the bearer subprotocol).
+/// Every session is lent its token as `INFANTRY_TOKEN` in place of the owner's, so its `infantry` CLI and MCP bridge are
+/// recognised here: such a connection is that session's agent, never the owner.
+fn agent_of(app: &App, headers: &HeaderMap) -> Option<String> {
+    let t = crate::tunnel::bearer(h(headers, header::AUTHORIZATION))
+        .map(String::from)
+        .or_else(|| auth::bearer_from_protocols(h(headers, header::SEC_WEBSOCKET_PROTOCOL)))?;
+    app.daemon.tunnel.resolve(&t)
+}
+
+fn host_is_loopback(headers: &HeaderMap) -> bool {
+    h(headers, header::HOST).is_some_and(|v| auth::is_loopback_host(&auth::host_name(v)))
+}
+
+/// Whether a `/ws` client is the owner: not an agent (no session token, no `X-Infantry-Session` header), and with the
+/// gateway, the owner credential too.
+fn is_owner(app: &App, headers: &HeaderMap, gateway: Option<&Gateway>) -> bool {
+    if agent_of(app, headers).is_some() || headers.contains_key("x-infantry-session") {
+        return false;
+    }
+    match gateway {
+        Some(g) => {
+            let owner_header = h(headers, header::HeaderName::from_static("x-infantry-owner"))
+                .or_else(|| h(headers, header::HeaderName::from_static("x-agenthq-owner")));
+            g.is_owner(owner_header, h(headers, header::SEC_WEBSOCKET_PROTOCOL))
+        }
+        None => true,
+    }
+}
+
 /// [check] knowing whether the peer is on this computer (BOS-33: the OS's own page skips the phone token only then).
 fn check_from(app: &App, peer_loopback: bool, uri: &Uri, headers: &HeaderMap) -> Option<Response> {
     let protocols = h(headers, header::SEC_WEBSOCKET_PROTOCOL);
+    // A live session's own token passes on a token daemon too (the session holds it in place of the daemon's token).
+    if h(headers, header::ORIGIN).is_none() && host_is_loopback(headers) && agent_of(app, headers).is_some() {
+        return None;
+    }
     app.policy
         .check_from(peer_loopback, uri.path(), h(headers, header::HOST), h(headers, header::ORIGIN), h(headers, header::AUTHORIZATION), protocols)
         .map(refuse)
@@ -158,6 +192,23 @@ async fn stop(State(s): State<Shared>, headers: HeaderMap) -> Response {
     ([(header::CONTENT_TYPE, "application/json")], r#"{"ok":true,"stopping":true}"#).into_response()
 }
 
+/// UPDATE-LIVE-1: `POST /prepare-update` with the OS's per-start secret as bearer: get ready for an update ([crate::os_update]).
+async fn prepare_update(State(s): State<Shared>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    let Some(os) = s.os.clone() else { return (StatusCode::NOT_FOUND, "not found").into_response() };
+    if !os.stop_authorized(h(&headers, header::AUTHORIZATION)) {
+        let mut r = (StatusCode::UNAUTHORIZED, "the prepare call needs the app's stop secret as a bearer token").into_response();
+        r.headers_mut().insert(header::WWW_AUTHENTICATE, "Bearer".parse().unwrap());
+        return r;
+    }
+    let req = match crate::os_update::Request::parse(&body) {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
+    let daemon = s.app.daemon.clone();
+    let answer = tokio::task::spawn_blocking(move || crate::os_update::prepare(&daemon, &os, &req)).await.unwrap_or_else(|_| serde_json::json!({"ready": false, "reason": "it recovers from an internal error"}));
+    ([(header::CONTENT_TYPE, "application/json")], answer.to_string()).into_response()
+}
+
 async fn ws(
     State(s): State<Shared>,
     peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>,
@@ -181,14 +232,12 @@ async fn ws(
     } else {
         upgrade
     };
+    let owner = is_owner(&app, &headers, s.gateway.as_deref());
+    // GUARD-SCOPE-1: the agent session behind a non-owner connection (its own token, else the session header its CLI sends).
+    let agent = (!owner).then(|| agent_of(&app, &headers).or_else(|| h(&headers, header::HeaderName::from_static("x-infantry-session")).map(str::trim).filter(|s| !s.is_empty()).map(String::from))).flatten();
     match s.gateway {
-        Some(g) => {
-            let owner_header = h(&headers, header::HeaderName::from_static("x-infantry-owner"))
-                .or_else(|| h(&headers, header::HeaderName::from_static("x-agenthq-owner")));
-            let owner = g.is_owner(owner_header, h(&headers, header::SEC_WEBSOCKET_PROTOCOL));
-            upgrade.on_upgrade(move |socket| gateway_connection(app.daemon, g, owner, socket))
-        }
-        None => upgrade.on_upgrade(move |socket| connection(app.daemon, socket)),
+        Some(g) => upgrade.on_upgrade(move |socket| gateway_connection(app.daemon, g, owner, agent, socket)),
+        None => upgrade.on_upgrade(move |socket| connection(app.daemon, owner, agent, socket)),
     }
 }
 
@@ -216,23 +265,64 @@ type Detached = futures_util::stream::FuturesUnordered<tokio::task::JoinHandle<V
 /// One frame. Session frames and the plugin-bridge note run in order on the connection (they are quick and own `conn`).
 /// A unit frame runs on the blocking pool; one that is still running after `frame_detach_ms` is detached, so a slow
 /// handler (a CLI probe, a git status) no longer holds up every frame behind it, the board's included.
-async fn answer(daemon: &Arc<Daemon>, env: Envelope, conn: &mut Conn, owner: bool, detached: &mut Detached) -> Vec<String> {
+async fn answer(daemon: &Arc<Daemon>, env: Envelope, conn: &mut Conn, owner: bool, agent: Option<&str>, detached: &mut Detached) -> Vec<String> {
     // A tool call carrying a session id is that session's MCP bridge alive on this connection.
     if env.r#type == crate::compose::PLUGIN_TOOL_CALL {
         if let Some(sid) = serde_json::from_str::<serde_json::Value>(&env.data).ok().and_then(|v| v["client"]["sessionId"].as_str().map(String::from)) {
             daemon.health.bridges.seen(&sid, &mut conn.bridges, &daemon.health.journal);
         }
     }
+    // AGENT-OWNER-TOKEN-1: an agent's raw connection may not control the owner's own sessions (OWNER-SESSION-GUARD-1).
+    if !owner && crate::compose::scope::is_control(&env.r#type) {
+        if let Some(why) = crate::compose::scope::owner_frame_refusal(&env.r#type, &env.data, env.session_id.as_deref(), &daemon.records()) {
+            let mut e = Envelope::new(crate::wire::ERROR, why);
+            e.request_id = env.request_id.clone();
+            e.session_id = env.session_id.clone();
+            return vec![serde_json::to_string(&e).unwrap_or_default()];
+        }
+    }
+    // PLAN-MODE-1: only the owner switches a session's plan mode; an agent can never lift its own (or another's).
+    if !owner && env.r#type == infantry_protocol::frames::SESSION_MODE {
+        let mut e = Envelope::new(crate::wire::ERROR, "session_mode refused: only the owner switches plan mode".to_string());
+        e.request_id = env.request_id.clone();
+        e.session_id = env.session_id.clone();
+        return vec![serde_json::to_string(&e).unwrap_or_default()];
+    }
+    // GUARD-SCOPE-1: an agent's raw connection (`infantry kill`, `session rm`, `restart`, a bare `new`) gets the same
+    // spawn-depth, kill and project scope as its MCP tools (compose::scope::authorize).
+    if let Some(me) = agent.filter(|_| !owner) {
+        let max_depth = crate::compose::scope::max_depth(daemon.units().and_then(|u| u.setting(crate::compose::scope::MAX_DEPTH_KEY)).as_ref(), None);
+        if let Some(why) = crate::compose::scope::ws_refusal(&env.r#type, &env.data, env.session_id.as_deref(), me, &daemon.records(), max_depth) {
+            let mut e = Envelope::new(crate::wire::ERROR, why);
+            e.request_id = env.request_id.clone();
+            e.session_id = env.session_id.clone();
+            return vec![serde_json::to_string(&e).unwrap_or_default()];
+        }
+    }
     let timings = hop_timings();
     if !crate::sessions::owns(&env.r#type) {
         if let Some(u) = daemon.units().filter(|u| u.owns(&env.r#type)) {
             let (ty, bytes_in) = (env.r#type.clone(), env.data.len());
+            let d = daemon.clone();
             let mut job = tokio::task::spawn_blocking(move || {
                 let t = std::time::Instant::now();
+                // DAEMON-HANG-1: in flight until it returns, so the watchdog sees a call that never does.
+                let detail = crate::hang::frame_detail(&env.r#type, &env.data);
+                let tool_call = env.r#type == crate::compose::PLUGIN_TOOL_CALL;
+                if tool_call {
+                    infantry_core::ilog!(debug, "[infantry] tool call {detail} started");
+                }
+                let _running = d.health.hangs.inflight.begin(&env.r#type, detail.clone(), crate::sessions::now_ms());
                 let replies = u.handle(env, owner);
+                if tool_call {
+                    let took = t.elapsed().as_millis() as u64;
+                    if let Some(l) = crate::hang::tool_call_finish_line(&detail, took, crate::hang::replies_failed(&replies), d.health.hangs.slow_call_ms()) {
+                        infantry_core::ilog!(info, "{l}");
+                    }
+                }
                 if timings {
                     let out: usize = replies.iter().map(String::len).sum();
-                    eprintln!("[hop] frame {ty} in={bytes_in}B answered in {:.1}ms out={out}B replies={}", t.elapsed().as_secs_f64() * 1000.0, replies.len());
+                    infantry_core::ilog!(info, "[hop] frame {ty} in={bytes_in}B answered in {:.1}ms out={out}B replies={}", t.elapsed().as_secs_f64() * 1000.0, replies.len());
                 }
                 replies
             });
@@ -246,10 +336,12 @@ async fn answer(daemon: &Arc<Daemon>, env: Envelope, conn: &mut Conn, owner: boo
         }
     }
     let (ty, bytes_in, t) = (env.r#type.clone(), env.data.len(), std::time::Instant::now());
+    let running = daemon.health.hangs.inflight.begin(&ty, String::new(), crate::sessions::now_ms());
     let replies = daemon.handle(env, conn);
+    drop(running);
     if timings {
         let out: usize = replies.iter().map(String::len).sum();
-        eprintln!("[hop] frame {ty} in={bytes_in}B answered in {:.1}ms out={out}B replies={}", t.elapsed().as_secs_f64() * 1000.0, replies.len());
+        infantry_core::ilog!(info, "[hop] frame {ty} in={bytes_in}B answered in {:.1}ms out={out}B replies={}", t.elapsed().as_secs_f64() * 1000.0, replies.len());
     }
     replies
 }
@@ -259,7 +351,7 @@ fn finished(done: Option<Result<Vec<String>, tokio::task::JoinError>>) -> Vec<St
     done.and_then(|r| r.ok()).unwrap_or_default()
 }
 
-async fn connection(daemon: Arc<Daemon>, mut socket: WebSocket) {
+async fn connection(daemon: Arc<Daemon>, owner: bool, agent: Option<String>, mut socket: WebSocket) {
     // Subscribe first so nothing pushed during the burst is lost.
     let mut rx = daemon.subscribe();
     for f in hello(&daemon).await {
@@ -279,9 +371,9 @@ async fn connection(daemon: Arc<Daemon>, mut socket: WebSocket) {
                     None | Some(Err(_)) => break,
                     Some(Ok(_)) => continue,
                 };
-                // A client that passed the access policy without the gateway is the owner (local, or the token holder).
+                // A client that passed the access policy is the owner, unless it presented a session's own token (an agent).
                 let replies = match serde_json::from_str::<Envelope>(&text) {
-                    Ok(env) => answer(&daemon, env, &mut conn, true, &mut detached).await,
+                    Ok(env) => answer(&daemon, env, &mut conn, owner, agent.as_deref(), &mut detached).await,
                     Err(e) => vec![serde_json::to_string(&Envelope::new(crate::wire::ERROR, format!("frame refused: not an envelope ({e})"))).unwrap_or_default()],
                 };
                 let mut gone = false;
@@ -315,7 +407,7 @@ async fn connection(daemon: Arc<Daemon>, mut socket: WebSocket) {
 
 /// A client of the strangler gateway: the frames a Rust unit owns are answered here, the rest go to the legacy backend;
 /// the client gets Rust's pushes and the gateway's relays (Kotlin's broadcasts and its answers to this client).
-async fn gateway_connection(daemon: Arc<Daemon>, gw: Arc<Gateway>, owner: bool, mut socket: WebSocket) {
+async fn gateway_connection(daemon: Arc<Daemon>, gw: Arc<Gateway>, owner: bool, agent: Option<String>, mut socket: WebSocket) {
     let mut rx = daemon.subscribe();
     let (id, mut relay) = gw.register();
     for f in gw.hello(owner, hello(&daemon).await).await {
@@ -337,7 +429,7 @@ async fn gateway_connection(daemon: Arc<Daemon>, gw: Arc<Gateway>, owner: bool, 
                     Some(Ok(_)) => continue,
                 };
                 let replies = match serde_json::from_str::<Envelope>(&text) {
-                    Ok(env) if gw.routes.is_rust(&env.r#type) => answer(&daemon, env, &mut conn, owner, &mut detached).await,
+                    Ok(env) if gw.routes.is_rust(&env.r#type) => answer(&daemon, env, &mut conn, owner, agent.as_deref(), &mut detached).await,
                     Ok(_) => gw.forward(&text, id, owner).into_iter().collect(),
                     Err(e) => vec![serde_json::to_string(&Envelope::new(crate::wire::ERROR, format!("frame refused: not an envelope ({e})"))).unwrap_or_default()],
                 };
@@ -431,7 +523,7 @@ async fn tunnel_connection(daemon: Arc<Daemon>, sid: String, mut socket: WebSock
                             e.request_id = env.request_id.clone();
                             vec![serde_json::to_string(&e).unwrap_or_default()]
                         }
-                        None => answer(&daemon, env, &mut conn, true, &mut detached).await,
+                        None => answer(&daemon, env, &mut conn, true, None, &mut detached).await,
                     },
                     Err(e) => vec![serde_json::to_string(&Envelope::new(crate::wire::ERROR, format!("frame refused: not an envelope ({e})"))).unwrap_or_default()],
                 };
@@ -495,7 +587,7 @@ fn router_with(app: App, gateway: Option<Arc<Gateway>>, os: Option<Arc<crate::os
     let shared = Shared { app: app.clone(), gateway, os: os.clone() };
     let mut r = Router::new().route("/ws", get(ws)).route("/health", get(health));
     if os.is_some() {
-        r = r.route(crate::os_app::STOP_PATH, post(stop)).route("/os/phone", axum::routing::any(os_phone));
+        r = r.route(crate::os_app::STOP_PATH, post(stop)).route(crate::os_app::PREPARE_PATH, post(prepare_update)).route("/os/phone", axum::routing::any(os_phone));
     }
     let mut r = r.fallback(plugin_route).with_state(shared.clone());
     if let Some(extra) = app.daemon.units().and_then(|u| u.http()) {
@@ -560,7 +652,28 @@ pub async fn serve_os(
     }
     let tunnel_app = app.clone();
     let tunnel_task = tunnel.map(|t| tokio::spawn(async move { let _ = axum::serve(t, tunnel_router(tunnel_app)).await; }));
-    let r = axum::serve(listener, router_with(app, gateway.clone(), os).into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(shutdown).await;
+    // DAEMON-HANG-1: the hang watchdog runs on its own thread for as long as this server does.
+    let watch_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::hang::spawn_watch(&daemon, BUILD, watch_stop.clone());
+    // A stop drains the open connections for at most `limits.health.stopBoundSec`; a request stuck on the blocking
+    // pool no longer keeps the server from ending.
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let asked2 = asked.clone();
+    let shutdown = async move {
+        shutdown.await;
+        asked2.notify_one();
+    };
+    let serving = axum::serve(listener, router_with(app, gateway.clone(), os).into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(shutdown);
+    let bound = daemon.health.hangs.stop_bound();
+    let r = tokio::select! {
+        r = std::future::IntoFuture::into_future(serving) => r,
+        _ = async { asked.notified().await; tokio::time::sleep(bound).await } => {
+            infantry_core::ilog!(info, "[infantry] stop: open requests did not finish within {} s ({}); stopping without them", bound.as_secs(), crate::hang::STOP_BOUND_KEY);
+            daemon.health.journal.record("stop_slow", Some("requests still open"), None);
+            Ok(())
+        }
+    };
+    watch_stop.store(true, std::sync::atomic::Ordering::SeqCst);
     if let Some(g) = &gateway {
         g.stop();
     }
@@ -569,6 +682,10 @@ pub async fn serve_os(
         t.abort();
     }
     daemon.health.journal.end(if r.is_ok() { "clean stop" } else { "server error" });
-    tokio::task::spawn_blocking(move || daemon.shutdown()).await.ok();
+    let health = daemon.clone();
+    if tokio::time::timeout(bound, tokio::task::spawn_blocking(move || daemon.shutdown())).await.is_err() {
+        infantry_core::ilog!(info, "[infantry] stop: ending the sessions took longer than {} s ({}); stopping without waiting", bound.as_secs(), crate::hang::STOP_BOUND_KEY);
+        health.health.journal.record("stop_slow", Some("sessions did not end"), None);
+    }
     r
 }

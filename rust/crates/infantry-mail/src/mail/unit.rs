@@ -14,6 +14,9 @@ use super::router::MailRouter;
 
 /// The owner's mailbox id: mail the UI sends with no session comes from here.
 pub const OWNER: &str = "owner";
+/// ASK-GLOBAL-1: bus events with the message (camelCase `Message`) for each mail sent or changed.
+pub const MAIL_SENT_EVENT: &str = "mail.sent";
+pub const MAIL_CHANGED_EVENT: &str = "mail.changed";
 
 pub struct MailUnit {
     router: Arc<MailRouter>,
@@ -47,6 +50,9 @@ impl MailUnit {
             match e {
                 MailEvent::Sent(m) | MailEvent::Changed(m) => {
                     bus.publish(mail_frame(m));
+                    // ASK-GLOBAL-1: the change as an event too, so a listener (the owner-mail notice) needs no second sink.
+                    let name = if matches!(e, MailEvent::Sent(_)) { MAIL_SENT_EVENT } else { MAIL_CHANGED_EVENT };
+                    bus.emit(name, serde_json::to_value(m).unwrap_or_default());
                 }
                 MailEvent::Refused { from, to, reason } => {
                     bus.publish(Envelope::new(f::MAIL_REFUSED, json(&MailRefused { from: from.clone(), to: to.clone(), thread_id: None, reason: reason.clone() })));
@@ -79,7 +85,7 @@ impl FrameUnit for MailUnit {
     }
 
     fn frames(&self) -> &'static [&'static str] {
-        &[f::MAIL_SEND, f::MAIL_READ, f::MAIL_INBOX, f::MAIL_OUTBOX, f::MAIL_THREAD, f::MAIL_THREADS, f::MAIL_WAITING]
+        &[f::MAIL_SEND, f::MAIL_READ, f::MAIL_INBOX, f::MAIL_OUTBOX, f::MAIL_THREAD, f::MAIL_THREADS, f::MAIL_WAITING, f::MAIL_ARCHIVE]
     }
 
     fn handle(&self, env: &Envelope, ctx: &FrameCtx) -> Result<Vec<Envelope>, Refusal> {
@@ -93,11 +99,16 @@ impl FrameUnit for MailUnit {
                 if req.from.trim().is_empty() {
                     req.from = Self::acting(env, ctx);
                 }
-                Ok(vec![match self.router.send(&req, false) {
+                Ok(vec![match self.router.send_as(&Self::acting(env, ctx), &req) {
                     MailResult::Sent(m) => {
                         let cur = mb.message(&m.id).unwrap_or(m);
                         let mut e = reply(env, f::MAIL, json(&cur));
                         e.session_id = Some(cur.to.clone());
+                        e
+                    }
+                    MailResult::Duplicate(m) => {
+                        let mut e = reply(env, f::MAIL, m.duplicate_json().to_string());
+                        e.session_id = Some(m.to.clone());
                         e
                     }
                     MailResult::Refused(reason) => reply(env, f::MAIL_REFUSED, json(&MailRefused { from: req.from, to: req.to, thread_id: req.thread_id, reason })),
@@ -105,13 +116,19 @@ impl FrameUnit for MailUnit {
             }
             f::MAIL_READ => {
                 let id = env.data.trim().trim_matches('"');
-                let found = mb.find(id).map_err(|e| Refusal::new(f::MAIL_READ, e))?;
-                let owner_view = ctx.owner && env.session_id.is_none();
-                let read = found.and_then(|m| if owner_view { mb.mark_read_by_owner(&m.id) } else { mb.mark_read(&m.id) });
-                match read {
-                    Some(m) => Ok(vec![reply(env, f::MAIL, json(&m))]),
-                    None => Ok(vec![reply(env, f::ERROR, format!("unknown or unreadable message '{id}'"))]),
+                mb.find(id).map_err(|e| Refusal::new(f::MAIL_READ, e))?;
+                // MAIL-ACTOR-1: only the recipient's (or the owner's) read clears its unread.
+                match self.router.read_as(&Self::acting(env, ctx), id) {
+                    Ok(m) => Ok(vec![reply(env, f::MAIL, json(&m))]),
+                    Err(e) => Ok(vec![reply(env, f::ERROR, e)]),
                 }
+            }
+            f::MAIL_ARCHIVE => {
+                if !ctx.owner || env.session_id.is_some() {
+                    return Err(Refusal::new(f::MAIL_ARCHIVE, "only the owner archives the owner's mail"));
+                }
+                let ids: Vec<String> = serde_json::from_str(env.data.trim()).map_err(|_| Refusal::new(f::MAIL_ARCHIVE, "data must be a JSON array of message ids"))?;
+                Ok(mb.archive_by_owner(&ids).iter().map(|m| reply(env, f::MAIL, json(m))).collect())
             }
             f::MAIL_INBOX | f::MAIL_OUTBOX => {
                 let who = Self::subject(env, ctx);

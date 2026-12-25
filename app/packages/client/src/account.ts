@@ -13,14 +13,24 @@ export interface AccountFlow {
   error: string | null;
 }
 
+/** The one sign-in state of a provider (daemon `signIn`): the card shows exactly this one. */
+export type SignInState = "signed_in" | "expired" | "signed_out" | "unreachable";
+const SIGN_IN_STATES: SignInState[] = ["signed_in", "expired", "signed_out", "unreachable"];
+
 export interface AccountProvider {
   id: string;
   name: string;
   description: string | null;
+  /** True while the app holds a sign-in (also when the service cannot be reached right now). */
   signedIn: boolean;
+  signIn: SignInState;
   /** Masked by the daemon. */
   email: string | null;
   plan: string | null;
+  /** True when the account document names a plan whose status is active (no status counts as active). */
+  planActive: boolean;
+  /** The provider's plans/billing page, when it names one. */
+  billingUrl: string | null;
   /** The account document could not be read. */
   error: string | null;
   flow: AccountFlow | null;
@@ -47,8 +57,11 @@ export function accountProviders(data: Obj | null): AccountProvider[] {
         name: text(p, "name") ?? id,
         description: text(p, "description"),
         signedIn: p.signedIn === true,
+        signIn: SIGN_IN_STATES.includes(p.signIn as SignInState) ? (p.signIn as SignInState) : p.signedIn === true ? "signed_in" : "signed_out",
         email: text(obj(p.user), "email"),
         plan: plan ? (text(plan, "name") ?? text(plan, "status")) : text(p, "plan"),
+        planActive: plan ? (text(plan, "status") ?? "active") === "active" : !!text(p, "plan"),
+        billingUrl: text(p, "billingUrl"),
         error: text(p, "error"),
         flow: f && state ? { state: state as FlowState, userCode: text(f, "userCode"), verificationUri: text(f, "verificationUri"), error: text(f, "error") } : null,
       },
@@ -121,12 +134,24 @@ export const signInTracker = createSignInTracker();
 
 export type CardTone = "neutral" | "green" | "amber";
 
-/** The chip of a provider card: Connected, Waiting for approval (a sign-in flow runs), or Not connected. */
+/** The chip of a provider card, one true state: Signed in, Service unreachable, Waiting for approval (a sign-in flow
+ * runs), Sign-in expired, or Not signed in. */
 export function cardChip(p: AccountProvider): { label: string; tone: CardTone } {
-  if (p.signedIn) return { label: "Connected", tone: "green" };
+  if (p.signedIn) return p.signIn === "unreachable" ? { label: "Service unreachable", tone: "amber" } : { label: "Signed in", tone: "green" };
   if (p.flow?.state === "pending") return { label: "Waiting for approval", tone: "amber" };
-  return { label: "Not connected", tone: "neutral" };
+  if (p.signIn === "expired") return { label: "Sign-in expired", tone: "amber" };
+  return { label: "Not signed in", tone: "neutral" };
 }
+
+/** The plan line of a signed-in account without an active plan (none, past due, canceled), else null. */
+export function planNotice(p: AccountProvider): string | null {
+  if (!p.signedIn || p.signIn === "unreachable" || p.error) return null;
+  if (!p.plan) return "This account has no active plan.";
+  return p.planActive ? null : `Your plan is ${p.plan.replace("_", " ")}.`;
+}
+
+/** One short line under a card that is not signed in: the app holds its own sign-in, apart from the website's. */
+export const SEPARATE_SIGN_IN_TEXT = "The app signs in on its own: being signed in on the website does not sign in the app.";
 
 /** The list's empty text (Kotlin, AccountScreens.kt:131-134). */
 export const NO_PROVIDERS_TEXT = "No service has registered an account provider yet. A plugin adds one by publishing an account.provider/<id> endpoint";

@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 
 // ---- usage ----
 
-pub const USAGE_USAGE: &str = "usage: infantry usage [show] | set <meter> <percent> [<resetsInMinutes>] | clear <meter> | override <meter> <workers|none> [<hours>] | override <meter> clear | rule <60:3,80:2,1|on|off|default> | history [<meter>] [<window label>] [<90m|24h|7d>]";
+pub const USAGE_USAGE: &str = "usage: infantry usage [show] | set <meter> <percent> [<resetsInMinutes>] | clear <meter> | override <meter> <workers|none> [<hours>] | override <meter> clear | rule <60:3,80:2,1|on|off|default> | balance <meter> <left> <spent|-> <currency> [<hours>] | clear-balance <meter> | history [<meter>] [<window label>] [<90m|24h|7d>]";
 
 /// `usage_get` waits this long (the daemon may fetch live usage first).
 const USAGE_GET_TIMEOUT_MS: u64 = 45_000;
@@ -35,6 +35,14 @@ pub fn usage_usage_error(args: &[String]) -> Option<String> {
                 && (args.len() == 3 || (args[2].to_lowercase() != "clear" && is_f64(&args[3])))
         }
         "rule" => args.len() == 2,
+        "balance" => {
+            (5..=6).contains(&args.len())
+                && is_f64(&args[2])
+                && (args[3] == "-" || is_f64(&args[3]))
+                && !args[4].trim().is_empty()
+                && (args.len() == 5 || args[5].parse::<f64>().is_ok_and(|h| h > 0.0))
+        }
+        "clear-balance" => args.len() == 2,
         "history" => history_query(&args[1..]).is_some(),
         _ => false,
     };
@@ -131,6 +139,20 @@ fn to_set(stream: &mut FrameStream, args: &[String], now: i64) -> Result<Option<
                 }
                 m.insert("overrideUntil".into(), serde_json::json!(until));
             }
+        }
+        "balance" => {
+            m.insert("meter".into(), Value::String(args[1].clone()));
+            m.insert("balanceLeft".into(), serde_json::json!(args[2].parse::<f64>().unwrap_or(0.0)));
+            if args[3] != "-" {
+                m.insert("balanceSpent".into(), serde_json::json!(args[3].parse::<f64>().unwrap_or(0.0)));
+            }
+            m.insert("balanceCurrency".into(), Value::String(args[4].trim().to_string()));
+            let hours = args.get(5).and_then(|h| h.parse::<f64>().ok()).unwrap_or((DEFAULT_OVERRIDE_MS as f64) / 3_600_000.0);
+            m.insert("balanceUntil".into(), serde_json::json!(now + (hours * 3_600_000.0) as i64));
+        }
+        "clear-balance" => {
+            m.insert("meter".into(), Value::String(args[1].clone()));
+            m.insert("clearBalance".into(), Value::Bool(true));
         }
         "rule" => {
             let current = if matches!(args[1].to_lowercase().as_str(), "on" | "off") { report(stream).map_err(|e| (e, 1))?.rule } else { PacingRule::default() };
@@ -396,6 +418,10 @@ mod tests {
     fn usage_verbs_and_history_query() {
         assert_eq!(usage_usage_error(&v(&["set", "claude", "40", "90"])), None);
         assert_eq!(usage_usage_error(&v(&["override", "claude", "clear", "2"])).as_deref(), Some(USAGE_USAGE));
+        assert_eq!(usage_usage_error(&v(&["balance", "pi", "5.00", "2.00", "USD", "4"])), None);
+        assert_eq!(usage_usage_error(&v(&["balance", "pi", "5.00", "-", "USD"])), None);
+        assert_eq!(usage_usage_error(&v(&["clear-balance", "pi"])), None);
+        assert_eq!(usage_usage_error(&v(&["balance", "pi", "x", "-", "USD"])).as_deref(), Some(USAGE_USAGE));
         assert_eq!(history_query(&v(&["claude", "90m"])).as_deref(), Some(r#"{"sinceHours":1.5,"provider":"claude"}"#));
         assert_eq!(history_query(&v(&["1h", "2h"])), None);
     }

@@ -30,6 +30,15 @@ export interface BoardTicket {
   branch?: string | null;
   sessionId?: string | null;
   updatedAt?: number;
+  /** PARITY-AUDIT-1 #9: the runner pin (`local`, `any` or a runner name; none = the project default) and the ticket links. */
+  runner?: string | null;
+  links?: { type: string; ticketId: string }[];
+  /** PARITY-AUDIT-1 #7: the executor pins (provider = harness id) and, on a full ticket, who runs it and why. */
+  provider?: string | null;
+  model?: string | null;
+  weight?: number | null;
+  effort?: string | null;
+  effectiveExecutor?: EffectiveExecutor | null;
   /** Set by this client on a ticket that came from the compact list: the description is not loaded yet (`loadFull`). */
   partial?: boolean;
 }
@@ -41,6 +50,30 @@ export interface TicketDraft {
   description?: string;
   ticketType?: string;
   epicId?: string;
+  /** SESSION-PROJECT-3: the project open in the page that creates the ticket (the daemon ranks it after the starter's). */
+  openProjectId?: string;
+  /** "" clears a pin; weight 0 clears it. */
+  agentId?: string;
+  provider?: string;
+  model?: string;
+  weight?: number;
+  effort?: string;
+  /** SUBTASKS-2: the steps of a NEW ticket (a create only; the daemon refuses them on an edit). */
+  subtasks?: { title: string; text?: string }[];
+}
+
+/** Where one executor part comes from: ticket, rule, weight, profile, role or default. */
+export interface ExecutorField {
+  value?: string | null;
+  source: string;
+}
+/** The daemon's effective executor of a ticket (`effectiveExecutor`). */
+export interface EffectiveExecutor {
+  agentId?: string | null;
+  role?: string | null;
+  provider?: ExecutorField | null;
+  model?: ExecutorField | null;
+  rule?: string | null;
 }
 
 export interface BoardFilter {

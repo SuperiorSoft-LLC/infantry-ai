@@ -10,25 +10,34 @@
 
 #![allow(dead_code)]
 pub mod args;
+pub mod cmd_app;
 pub mod cmd_mail;
 pub mod cmd_request;
 pub mod cmd_sessions;
 pub mod cmd_runner;
 pub mod cmd_board;
 mod cmd_harness;
+mod cmd_ask;
 mod cmd_prompt;
 pub mod cmd_ticket;
 pub mod plugin_tools;
 pub mod tools_cmds;
 pub mod usage_settings;
+pub mod cmd_space;
+pub mod cmd_wall;
 pub mod cmd_worktrees;
+pub mod cmd_plugin;
 pub mod cmd_project;
+pub mod cmd_pods;
+pub mod cmd_work;
+pub mod cmd_knowledge;
 pub mod health;
 pub mod local_cmds;
 pub mod progress;
 pub mod issue;
 pub mod conn;
 pub mod registry;
+pub mod run_secret;
 pub mod usage;
 
 use args::Parsed;
@@ -41,7 +50,7 @@ pub const RUST_STATE_SUBDIR: [&str; 2] = ["SuperiorSoft", "InfantryAI-Rust"];
 /// `VERSION_PROBE_MS`.
 const VERSION_PROBE_MS: u64 = 2_000;
 /// The CLI's contract (`EventVocabulary.VERSION`), read from the Kotlin source at build time.
-pub const CONTRACT: &str = env!("INFANTRY_CONTRACT_VERSION");
+pub const CONTRACT: &str = infantry_protocol::CONTRACT_VERSION;
 /// `Message.from` of a message typed at a terminal (no session named).
 pub const HUMAN_SENDER: &str = "user";
 
@@ -186,7 +195,7 @@ pub const COMMANDS: &[&str] = &[
     "thread", "waiting", "epics", "stories", "epic", "project", "mcp", "knowledge", "memory", "decision", "pipeline", "notify", "issue",
     "trait", "skill", "role", "ask", "request", "harnesses", "harness-status", "harness", "archive", "harness-install", "image", "session", "remote",
     "bg", "kill", "usage", "processes", "health", "settings", "agent", "agent-def", "run-cmd", "secret", "event", "tests", "card", "docs",
-    "account", "tool", "script", "worktrees", "runner", "install-cli", "uninstall-cli", "login", "logout", "whoami",
+    "account", "tool", "script", "worktrees", "space", "wall", "plugin", "runner", "install-cli", "uninstall-cli", "login", "logout", "whoami", "prompt",
 ];
 
 pub fn no_validation(_: &Parsed, _: Getenv) -> Option<String> {
@@ -199,11 +208,9 @@ pub fn home() -> PathBuf {
 }
 
 /// The Rust app's default state dir: `%LOCALAPPDATA%\SuperiorSoft\InfantryAI-Rust`, else `~/.infantry-rust`.
+/// PATHS-ONE-1: `infantry_core::paths::default_state_dir`; `LOCALAPPDATA` from `getenv`, the home from the process.
 pub fn rust_default_state_dir(getenv: Getenv) -> PathBuf {
-    if let Some(l) = getenv("LOCALAPPDATA").filter(|v| !v.trim().is_empty()) {
-        return RUST_STATE_SUBDIR.iter().fold(PathBuf::from(l), |p, s| p.join(s));
-    }
-    home().join(".infantry-rust")
+    infantry_core::paths::default_state_dir(&|k| if k == "LOCALAPPDATA" { getenv(k) } else { crate::env::raw(k) })
 }
 
 /// The state dir this CLI reads: `INFANTRY_STATE_DIR` (or `AGENTHQ_STATE_DIR`), else the Rust app's.
@@ -363,7 +370,7 @@ pub fn run(argv: &[String], io: &mut dyn Io, getenv: Getenv, delegate: Option<&d
         io.err(usage::USAGE);
         return 2;
     }
-    let Some(cmd) = registry::find(&command) else {
+    let Some(cmd) = registry::find_for(&command, &parsed) else {
         if let Some(code) = delegate.and_then(|d| d(argv)) {
             return code;
         }

@@ -4,15 +4,19 @@
 # cdylib; the package holds no daemon program), the CLI, the staged plugins and the shell, packs them with
 # scripts/bos-package.py, checks that no native file imports the dynamic VC++ runtime (scripts/bos-crt-check.py), signs
 # the package, and makes the GitHub release os-app-v<version> holding the .bosapp, its .sig, feed.json,
-# catalog-entry.json and public.key.
+# catalog-entry.json and public.key. AND-10: the same run also packs the page-only phone package (android-aarch64) into
+# the same feed.json. INFANTRY-LINUX-1: and the linux-x86_64 package the browser version (bos-server) runs: the `linux` job
+# builds the SAME infantry-distribution cdylib (libinfantry_distribution.so), the CLI and the plugins on Linux (a plugin's
+# native sidecar, such as Infantry_Sites, must be a Linux program), and the package job packs and signs it beside the others.
 #
 # Rules that keep the standalone app's updater safe (a workflow-text test pins them):
 #   1. The release is a PRERELEASE and never latest (`gh release create --prerelease --latest=false`): this repo's "latest"
 #      release is what every standalone updater reads (rust-promote.yml), so a package must never become it.
 #   2. No latest.json is uploaded: that name is the Tauri updater manifest. The OS app's feed is feed.json.
-#   3. Nothing here pushes a feed, a branch or the catalog. The channel feed (release bos-stable / bos-nightly) is moved
-#      by hand after the release is tested: scripts/bos-feed.py rebuilds it from the release's own assets and refuses a
-#      mismatch; the commands are in the BOS-PUB-0 done comment.
+#   3. Nothing here pushes a branch or the catalog. ARMORY-UPDATE-1: the PRERELEASE channel feed (release bos-prerelease,
+#      prerelease, never latest) is moved here on every tag, rebuilt by scripts/bos-feed.py from the new release's own
+#      assets. bos-stable is still moved by hand after the release is tested (same script; commands in the BOS-PUB-0 done
+#      comment). bos-nightly is reserved for future scheduled builds and is never touched here.
 #
 # Signing: the SAME secrets rust-release.yml uses, TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD, the
 # private half of plugins.updater.pubkey in app/src-tauri/tauri.conf.json, which is the key the catalog pins. They exist
@@ -39,16 +43,68 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  package:
-    runs-on: windows-2022
+  # INFANTRY-LINUX-1: the Linux native part. ubuntu-22.04 (glibc 2.35) so the library loads on the bos-server image (Debian
+  # bookworm, glibc 2.36) and older. Same prod rule as the package job (SITES-ENV-1).
+  linux:
+    runs-on: ubuntu-22.04
     timeout-minutes: 90
     defaults: { run: { shell: bash } }
+    env: { INFANTRY_BUILD_ENV: prod }
     steps:
       - uses: actions/checkout@v4
       - name: "Checkout the infantry-plugins repo (bundled-external.json plugins are built from it)"
         uses: actions/checkout@v4
         with: { repository: SuperiorSoft-LLC/infantry-plugins, path: infantry-plugins, token: '${{ secrets.INFANTRY_PLUGINS_TOKEN || github.token }}' }
       - run: echo "INFANTRY_PLUGINS_REPO=$GITHUB_WORKSPACE/infantry-plugins" >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@v4
+        with: { package_json_file: app/package.json }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22', cache: pnpm, cache-dependency-path: app/pnpm-lock.yaml }
+      # stage.sh and the infantry-plugins stage scripts call `python`, which an ubuntu runner does not promise (only python3)
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: wasm32-wasip2 }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rust }
+      - run: pnpm install --frozen-lockfile
+        working-directory: app
+      - name: Build the daemon library and the CLI (linux-x86_64)
+        working-directory: rust
+        env: { CARGO_BUILD_JOBS: '4' }
+        run: cargo build --release -p infantry-distribution -p infantry-cli
+      - name: Stage the plugins (Linux sidecars)
+        run: bash rust/plugins/stage.sh "$RUNNER_TEMP/linux/plugins" release
+      - name: The staged plugins carry no local or staging endpoint
+        run: bash scripts/check-staged-endpoints.sh "$RUNNER_TEMP/linux/plugins"
+      - name: Collect the native part
+        run: |
+          set -euo pipefail
+          target="$(cd rust && cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          cp "$target/release/libinfantry_distribution.so" "$target/release/infantry" "$RUNNER_TEMP/linux/"
+          # the OS loads the library through the app ABI; refuse a build that does not export it
+          for s in battalion_abi_version battalion_app_run battalion_app_stop; do nm -D --defined-only "$RUNNER_TEMP/linux/libinfantry_distribution.so" | grep -qw "$s" || { echo "::error::libinfantry_distribution.so does not export $s"; exit 1; }; done
+          ls -la "$RUNNER_TEMP/linux"
+      - uses: actions/upload-artifact@v4
+        with: { name: os-app-linux, path: '${{ runner.temp }}/linux', if-no-files-found: error }
+
+  package:
+    needs: linux
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    # SITES-ENV-1: prod for EVERY step. Set on one step only, "Stage the plugins" ran without it and shipped Infantry_Sites
+    # with staging endpoints (127.0.0.1:18953) in 0.8.4 and 0.8.5. The guard bundled_plugins.rs checks this.
+    env: { INFANTRY_BUILD_ENV: prod }
+    steps:
+      - uses: actions/checkout@v4
+      - name: "Checkout the infantry-plugins repo (bundled-external.json plugins are built from it)"
+        uses: actions/checkout@v4
+        with: { repository: SuperiorSoft-LLC/infantry-plugins, path: infantry-plugins, token: '${{ secrets.INFANTRY_PLUGINS_TOKEN || github.token }}' }
+      - run: echo "INFANTRY_PLUGINS_REPO=$GITHUB_WORKSPACE/infantry-plugins" >> "$GITHUB_ENV"
+      - name: The Linux native part (the linux job)
+        uses: actions/download-artifact@v4
+        with: { name: os-app-linux, path: '${{ runner.temp }}/linux' }
       - name: Version
         id: v
         run: |
@@ -71,10 +127,13 @@ jobs:
         run: pnpm build
       - name: Build the daemon library and the CLI
         working-directory: rust
-        env: { INFANTRY_BUILD_ENV: prod, CARGO_BUILD_JOBS: '4' }
+        env: { CARGO_BUILD_JOBS: '4' }
         run: cargo build --release -p infantry-distribution -p infantry-cli
       - name: Stage the plugins
         run: bash rust/plugins/stage.sh "$RUNNER_TEMP/plugins" release
+      - name: The staged plugins carry no local or staging endpoint
+        # DOCS-ENV-1: every staged text file (module.json, ui js/css/html, md), not module.json only.
+        run: bash scripts/check-staged-endpoints.sh "$RUNNER_TEMP/plugins"
       - name: Check the VC++ runtime (a clean Windows has none)
         run: |
           set -euo pipefail
@@ -92,7 +151,8 @@ jobs:
           args=(--library "$target/release/infantry_distribution.dll" --cli "$target/release/infantry.exe"
                 --plugins "$RUNNER_TEMP/plugins" --dist app/shell/dist --version "$VERSION" --out dist-bosapp
                 --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/os-app-v${VERSION}/")
-          notes="Infantry AI $VERSION as a BattalionOS app."
+          # docs/os-app-release-notes.md holds the owner-facing notes when its first line names this version
+          if head -n1 docs/os-app-release-notes.md 2>/dev/null | grep -qF "Infantry AI $VERSION "; then notes="$(cat docs/os-app-release-notes.md)"; else notes="Infantry AI $VERSION as a BattalionOS app."; fi
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             args+=(--tauri-sign)
           elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
@@ -101,6 +161,20 @@ jobs:
             notes="$notes SIGNED WITH A THROWAWAY KEY: not trusted by a real install."
           fi
           python scripts/bos-package.py "${args[@]}" --notes "$notes"
+          # INFANTRY-LINUX-1: the browser version's package (linux-x86_64): the SAME app.json, shell and key, the Linux library,
+          # CLI and plugins from the linux job. It joins the same feed.json.
+          linux=(--platform linux-x86_64 --library "$RUNNER_TEMP/linux/libinfantry_distribution.so" --cli "$RUNNER_TEMP/linux/infantry"
+                 --plugins "$RUNNER_TEMP/linux/plugins" --dist app/shell/dist --version "$VERSION" --out dist-bosapp
+                 --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/os-app-v${VERSION}/")
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then linux+=(--tauri-sign); fi
+          python scripts/bos-package.py "${linux[@]}" --notes "$notes"
+          # AND-10: the phone package (android-aarch64): the SAME app.json, id and key, the page only (no lib/, no bin/), its shell
+          # built to pair with the PC's daemon. It joins the same feed.json (one entry per platform), signed the same way.
+          (cd app && VITE_INFANTRY_BOS_REMOTE=1 pnpm --filter ./shell exec vite build --outDir "$RUNNER_TEMP/shell-remote" --emptyOutDir)
+          page=(--page-only --dist "$RUNNER_TEMP/shell-remote" --version "$VERSION" --out dist-bosapp
+                --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/os-app-v${VERSION}/")
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then page+=(--tauri-sign); fi
+          python scripts/bos-package.py "${page[@]}" --notes "$notes"
           rm -f dist-bosapp/throwaway.key.json
           # the release's own assets must agree with the feed (sha256, size, signature, url) and verify against the key
           python scripts/bos-feed.py --assets dist-bosapp --repo "$GITHUB_REPOSITORY" --out "$RUNNER_TEMP/feed.check.json" --pubkey "$(cat dist-bosapp/public.key)"
@@ -124,3 +198,15 @@ jobs:
           files=(dist-bosapp/*.bosapp dist-bosapp/*.bosapp.sig dist-bosapp/feed.json dist-bosapp/catalog-entry.json dist-bosapp/public.key)
           gh release create "$tag" "${files[@]}" --prerelease --latest=false --title "Infantry AI $v (BattalionOS app)" \
             --notes "$(python3 -c 'import json;print(json.load(open("dist-bosapp/feed.json")).get("notes",""))')"
+      - name: Prerelease channel feed (bos-prerelease; the stable channel stays a by-hand promote)
+        run: |
+          set -euo pipefail
+          v="$(python3 -c 'import json;print(json.load(open("dist-bosapp/feed.json"))["version"])')"
+          mkdir -p "$RUNNER_TEMP/channel"
+          python3 scripts/bos-feed.py --assets dist-bosapp --repo "$GITHUB_REPOSITORY" --out "$RUNNER_TEMP/channel/feed.json" --pubkey "$(cat dist-bosapp/public.key)"
+          ch=bos-prerelease
+          if ! gh release view "$ch" >/dev/null 2>&1; then
+            gh release create "$ch" --prerelease --latest=false --title "Infantry AI prerelease channel (BattalionOS app)" --notes "The prerelease channel feed of the Infantry AI BattalionOS app. Moved by os-app-release on every os-app tag."
+          fi
+          gh release upload "$ch" "$RUNNER_TEMP/channel/feed.json" --clobber
+          echo "bos-prerelease feed -> $v"

@@ -156,13 +156,12 @@ fn send(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     let req = send_request(session.as_deref(), &to, &body, reply_to.as_deref(), p.flag("cross-project"));
     let env = Envelope::new("mail_send", req).with_session(session.clone());
     let fence = Envelope::new("mail_outbox", sender.clone());
-    let a = ctx.stream().request_last_of(
+    let a = ctx.stream().request_own(
         &env,
         &["mail", "mail_refused"],
-        &fence,
-        "mails",
+        (&fence, "mails"),
         "mail_send",
-        "Do not re-send unless a duplicate message is acceptable",
+        "Check `infantry threads` before you send it again",
     )?;
     if a.kind == "mail_refused" {
         let reason = serde_json::from_str::<Value>(&a.data)
@@ -182,6 +181,11 @@ fn send(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
     if m.failed() {
         ctx.err(format!("error: {}", m.failure_reason.as_deref().unwrap_or("the message could not be delivered")));
         return Ok(1);
+    }
+    // INFANTRY-MAIL-1: the daemon had this very mail already (a retry): it arrives once.
+    if serde_json::from_str::<Value>(&a.data).is_ok_and(|v| v.get("duplicate") == Some(&Value::Bool(true))) {
+        ctx.out(format!("already sent {}: the same mail was not sent a second time", m.id));
+        return Ok(0);
     }
     ctx.out(format!("sent {}", m.id));
     Ok(0)

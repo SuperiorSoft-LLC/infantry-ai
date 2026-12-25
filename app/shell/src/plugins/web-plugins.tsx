@@ -32,7 +32,7 @@ import {
 import { HOST_GLOBAL, OPEN_RUNNER_SETUP_EVENT, SCOPE_ATTRIBUTE, UI_API_VERSION, type UiHost } from "@infantry/ui-plugin-api/contract";
 import { host } from "@/host";
 import { daemonLink, daemonStore, useDaemon } from "@/daemon/daemon";
-import { pluginsStore, usePlugins } from "./use-plugins";
+import { pluginsStore, refreshPluginsOnLinkOpen, usePlugins } from "./use-plugins";
 import { usePreference } from "./preferences";
 import { shellUpdater } from "./shell-updater";
 import { HostAgentAvatar, useAgentActivity } from "./agent-activity";
@@ -43,14 +43,14 @@ function installHost(): void {
     apiVersion: UI_API_VERSION,
     modules: { react: React, "react/jsx-runtime": JsxRuntime, "react-dom": ReactDom, "@infantry/ui": Kit },
     api: { useLinkState: () => useDaemon((s) => s.connection.state), usePreference, useAgentActivity, AgentAvatar: HostAgentAvatar, windowFrame: () => host.window, shellUpdater: () => shellUpdater(host), osApp: () => host.os?.appId ?? null,
-      openRunnerSetup: (runner) => window.dispatchEvent(new CustomEvent(OPEN_RUNNER_SETUP_EVENT, { detail: { runner } })) },
+      openRunnerSetup: (runner) => window.dispatchEvent(new CustomEvent(OPEN_RUNNER_SETUP_EVENT, { detail: { runner } })), openExternal: (url) => host.openExternal(url) },
   };
   (globalThis as Record<string, unknown>)[HOST_GLOBAL] = Object.freeze(lent);
 }
 
 async function read(path: string): Promise<string> {
   const at = daemonLink();
-  // The embedded runner has no HTTP side: web UI plugins come from a daemon (docs/wiki/Web-UI-plugins.md).
+  // The embedded runner has no HTTP side: web UI plugins come from a daemon (docs/wiki/plugins/ui-pages.md).
   if (!at) throw new Error(`${path}: this window runs without a daemon, and web UI plugins are served by one`);
   return new TextDecoder().decode(await host.daemonGet(path, at));
 }
@@ -87,6 +87,7 @@ export function uiPluginsStore(): UiPluginsStore {
   plugins.subscribe((now, before) => {
     if (now.plugins !== before.plugins) s.getState().sync(now.plugins);
   });
+  refreshPluginsOnLinkOpen();
   // A plugin that unloads takes its portal root (and whatever it left open in it) along. Each load's time is a User
   // Timing measure, "ui-plugin <id>" (from the first read to the end of activate), shown in DevTools' Performance panel.
   const measured = new Set<string>();

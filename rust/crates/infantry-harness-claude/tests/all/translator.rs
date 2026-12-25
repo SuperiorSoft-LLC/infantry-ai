@@ -29,6 +29,7 @@ const T: Timings = Timings {
     ready_fallback_ms: 8_000,
     dialog_grace_ms: 3_000,
     first_submit_ms: 30_000,
+    first_submit_recoveries: 3,
     hook_silent_ms: 20_000,
     own_idle_ms: 20_000,
     screen_tail_chars: 600,
@@ -450,7 +451,7 @@ fn the_screen_in_a_failure_reason_starts_at_the_first_row_with_words() {
 }
 
 #[test]
-fn a_first_paste_the_booting_cli_lost_is_entered_again_once_then_fails() {
+fn a_first_paste_the_booting_cli_lost_is_entered_again_with_backoff_then_fails() {
     let mut r = Rig::new(ApprovalMode::AllowAll);
     let p = "read a.txt and tell me what it says";
     r.entered(p);
@@ -459,12 +460,53 @@ fn a_first_paste_the_booting_cli_lost_is_entered_again_once_then_fails() {
     r.now = pasted_at + T.first_submit_ms;
     r.tick();
     assert_eq!(r.written.last().unwrap(), tty::ENTER, "the prompt sits in the box: Enter again");
-    assert!(r.seen.iter().any(|e| matches!(e, HarnessEvent::Warning(w) if w.contains("Enter pressed again"))));
-    r.now += T.first_submit_ms;
+    assert!(r.seen.iter().any(|e| matches!(e, HarnessEvent::Warning(w) if w.contains("recovery 1 of 3: Enter pressed again"))));
+    // START-PASTE-1: each later recovery waits twice as long, so a loaded PC gets 30 + 60 + 120 + 240 s.
+    for n in 1..=T.first_submit_recoveries {
+        let wait = T.first_submit_ms << n;
+        r.now += wait - 1;
+        r.tick();
+        assert!(r.ends().is_empty(), "not yet due before recovery {}", n + 1);
+        r.now += 1;
+        r.tick();
+    }
+    let ends = r.ends();
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    assert_eq!(ends[0].0, TurnEnd::Failed);
+    let why = ends[0].1.as_deref().unwrap();
+    assert!(why.contains("after 3 recoveries"), "{why}");
+    assert!(why.contains("screen: ") && !why.ends_with("screen: "), "the screen is named: {why}");
+}
+
+#[test]
+fn a_slow_start_that_draws_nothing_is_waited_for_then_named_empty() {
+    // START-PASTE-1: under 100% CPU claude can draw nothing for long after the paste; that is a slow start, not a lost paste.
+    let mut r = Rig::new(ApprovalMode::AllowAll);
+    r.entered("hello there");
+    r.rows = vec![String::new(); 4];
+    r.now += T.first_submit_ms * 3;
     r.tick();
+    let pastes = r.written.iter().filter(|w| **w == paste("hello there")).count();
+    assert_eq!(pastes, 1, "nothing re-sent while the screen is blank and the boot time is not up");
+    assert!(r.ends().is_empty());
+    r.now += T.boot_timeout_ms * 8;
+    for _ in 0..=T.first_submit_recoveries { r.now += T.first_submit_ms << 4; r.tick(); }
     let ends = r.ends();
     assert_eq!(ends[0].0, TurnEnd::Failed);
-    assert!(ends[0].1.as_deref().unwrap().contains("after one recovery"), "{ends:?}");
+    assert!(ends[0].1.as_deref().unwrap().contains("(empty: claude drew no text"), "{ends:?}");
+}
+
+#[test]
+fn a_slow_start_that_draws_late_takes_the_prompt() {
+    let mut r = Rig::new(ApprovalMode::AllowAll);
+    r.entered("hello there");
+    r.rows = vec![String::new(); 4];
+    r.now += T.first_submit_ms * 2;
+    r.tick();
+    r.event("submit");
+    r.now += T.boot_timeout_ms;
+    r.tick();
+    assert!(r.ends().is_empty(), "taken once the loaded CLI caught up");
 }
 
 #[test]
@@ -892,6 +934,25 @@ fn interrupts_synthetic_messages_api_errors_own_prompts_and_compaction_are_read(
     assert_eq!(v["compact_metadata"]["pre_tokens"], 1234);
 }
 
+// PARITY-AUDIT-1 #18: recorded compact events become the neutral compacting start / end.
+#[test]
+fn compact_events_start_and_end_the_compacting_status() {
+    let start: Value = serde_json::from_str(r#"{"type":"system","subtype":"status","status":"compacting","session_id":"s"}"#).unwrap();
+    assert_eq!(stream::events(&start), vec![HarnessEvent::Compacting(true)]);
+    let back: Value = serde_json::from_str(r#"{"type":"system","subtype":"status","status":null,"session_id":"s"}"#).unwrap();
+    assert_eq!(stream::events(&back), vec![HarnessEvent::Compacting(false)]);
+    let mut m = TranscriptMapper::new("sid");
+    let boundary = r#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"manual","preTokens":99}}"#;
+    let v: Value = serde_json::from_str(line(&m.map(boundary)[0])).unwrap();
+    assert_eq!(stream::events(&v), vec![HarnessEvent::Compacting(false)]);
+    assert!(hooks::settings(None, false).find("PreCompact").is_none(), "no hook channel, no hooks");
+    assert_eq!(hooks::EV_COMPACT, "compact");
+    // The interactive CLI's PreCompact hook starts it.
+    let mut r = Rig::new(ApprovalMode::AllowAll);
+    r.event(hooks::EV_COMPACT);
+    assert!(r.seen.contains(&HarnessEvent::Compacting(true)));
+}
+
 #[test]
 fn a_record_the_cli_only_writes_to_its_transcript_is_no_turn_while_a_real_wake_up_is() {
     let mut m = TranscriptMapper::new("sid");
@@ -994,4 +1055,75 @@ fn headless_ask_user_question_waits_for_the_answer_and_returns_it_to_the_tool() 
     let body = out.iter().find_map(|o| match o { Outbound::HookReply { id: 7, body } => Some(serde_json::from_str::<Value>(body).unwrap()), _ => None }).expect("the hook reply");
     assert_eq!(body["hookSpecificOutput"]["permissionDecision"], "allow");
     assert_eq!(body["hookSpecificOutput"]["updatedInput"]["answers"]["Which db?"], "SQLite");
+}
+
+// ---- PATH-SCOPE-2: the write-tool place guard ----
+
+fn guarded() -> Headless {
+    let spec = infantry_harness::PathScopeSpec { enabled: true, wall: false, allowed: vec!["C:/Work Files".into()] };
+    Headless::new(ApprovalMode::AllowAll).with_path_scope(Some(&spec), "C:/Work Files/p")
+}
+
+fn write_call(path: &str) -> String {
+    serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": path}}).to_string()
+}
+
+fn reply_of(t: &mut Headless) -> Value {
+    match t.take_outbound().pop() {
+        Some(Outbound::HookReply { body, .. }) => serde_json::from_str(&body).unwrap(),
+        _ => panic!("no hook reply"),
+    }
+}
+
+#[test]
+fn a_write_inside_the_allowed_folders_passes_without_asking() {
+    let mut t = guarded();
+    let ev = t.feed(TranslatorInput::Hook { id: 1, body: write_call("C:/Work Files/p/a.rs") });
+    assert!(ev.is_empty());
+    assert_eq!(reply_of(&mut t), serde_json::json!({}));
+}
+
+#[test]
+fn a_write_outside_is_held_for_the_owner_and_each_answer_replies() {
+    for (choice, decision) in [(infantry_harness::PathChoice::AllowOnce, "allow"), (infantry_harness::PathChoice::Deny, "deny")] {
+        let mut t = guarded();
+        let ev = t.feed(TranslatorInput::Hook { id: 5, body: write_call("D:\\x\\a.txt") });
+        assert_eq!(ev, vec![HarnessEvent::PathApprovalRequested { id: "hook-5".into(), tool: "Write".into(), paths: vec!["D:\\x\\a.txt".into()] }]);
+        assert!(t.take_outbound().is_empty(), "held: no reply until the owner answers");
+        t.answer_path("hook-5", choice);
+        let r = reply_of(&mut t);
+        assert_eq!(r["hookSpecificOutput"]["permissionDecision"], decision);
+        if decision == "deny" {
+            assert!(r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("D:\\x\\a.txt"));
+        }
+    }
+}
+
+#[test]
+fn allow_once_covers_only_that_write() {
+    let mut t = guarded();
+    t.feed(TranslatorInput::Hook { id: 1, body: write_call("D:\\x\\a.txt") });
+    t.answer_path("hook-1", infantry_harness::PathChoice::AllowOnce);
+    t.take_outbound();
+    assert_eq!(t.feed(TranslatorInput::Hook { id: 2, body: write_call("D:/x/b.txt") }).len(), 1, "the next write in the same folder is held again");
+}
+
+#[test]
+fn guard_off_or_unwired_never_holds() {
+    let off = infantry_harness::PathScopeSpec { enabled: false, wall: false, allowed: vec![] };
+    let mut t = Headless::new(ApprovalMode::AllowAll).with_path_scope(Some(&off), "C:/");
+    assert!(t.feed(TranslatorInput::Hook { id: 1, body: write_call("D:/x") }).is_empty());
+    let mut t = Headless::new(ApprovalMode::AllowAll);
+    assert!(t.feed(TranslatorInput::Hook { id: 1, body: write_call("D:/x") }).is_empty());
+}
+
+#[test]
+fn the_settings_wire_the_write_hook_only_when_the_guard_is_on() {
+    let ev = |_: &str| String::new();
+    let wire = |on| hooks::HookWiring { event_command: &ev, url: "http://h", approval: ApprovalMode::Ask, timeout_sec: 60, watch_url: None, policy_matcher: None, path_guard: on };
+    let pre = |on| -> Value { serde_json::from_str::<Value>(&hooks::settings(Some(&wire(on)), false)).unwrap()["hooks"]["PreToolUse"].clone() };
+    assert_eq!(pre(false).as_array().unwrap().len(), 1);
+    let on = pre(true);
+    let m = on[1]["matcher"].as_str().unwrap();
+    assert!(m.contains("Write") && m.contains("Edit") && m.contains("NotebookEdit"));
 }

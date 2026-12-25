@@ -25,6 +25,95 @@ export interface ProjectInfo {
   goal?: string;
   directory?: string;
   baseBranch?: string;
+  laneCaps?: Record<string, number>;
+  autoRemoveDoneWorkers?: boolean;
+  experiments?: Record<string, string>;
+  /** Per-project data; `icon.color`, `icon.text` and `icon.image` hold the project icon. */
+  data?: Record<string, string>;
+}
+
+// ---- project icons ------------------------------------------------------------------------------
+
+export const ICON_KEYS = { color: "icon.color", text: "icon.text", image: "icon.image" } as const;
+/** The daemon's icon palette (it stores one per new project); the fallback for a project saved before icons. */
+export const ICON_PALETTE = ["#2563eb", "#7c3aed", "#db2777", "#dc2626", "#ea580c", "#ca8a04", "#16a34a", "#0d9488", "#0891b2", "#4f46e5", "#9333ea", "#475569"];
+/** The daemon's per-value limit on project data: an uploaded image must fit in it. */
+export const ICON_IMAGE_MAX_CHARS = 4096;
+
+/** 1-2 letters for a name: "Infantry AI Site" -> "IS", "t51" -> "T5", "x" -> "X". */
+export function projectInitials(name: string): string {
+  const words = name.trim().split(/[\s_\-.]+/).filter((w) => /[\p{L}\p{N}]/u.test(w));
+  if (!words.length) return "?";
+  const first = (w: string) => [...w.replace(/[^\p{L}\p{N}]/gu, "")][0] ?? "";
+  if (words.length === 1) return [...words[0].replace(/[^\p{L}\p{N}]/gu, "")].slice(0, 2).join("").toUpperCase();
+  return (first(words[0]) + first(words[words.length - 1])).toUpperCase();
+}
+
+/** Same hash as the daemon's `icon_color_for`, so an old project without a stored color is stable everywhere. */
+export function paletteColorFor(id: string): string {
+  let h = 2166136261;
+  for (const b of new TextEncoder().encode(id)) h = Math.imul(h ^ b, 16777619) >>> 0;
+  return ICON_PALETTE[h % ICON_PALETTE.length];
+}
+
+export interface ProjectIcon {
+  text: string;
+  color: string;
+  image: string | null;
+}
+
+export function projectIcon(p: Pick<ProjectInfo, "id" | "name" | "data">): ProjectIcon {
+  const d = p.data ?? {};
+  const color = /^#[0-9a-fA-F]{6}$/.test(d[ICON_KEYS.color] ?? "") ? d[ICON_KEYS.color] : paletteColorFor(p.id);
+  const image = (d[ICON_KEYS.image] ?? "").startsWith("data:image/") ? d[ICON_KEYS.image] : null;
+  return { text: (d[ICON_KEYS.text] ?? "").trim() || projectInitials(p.name), color, image };
+}
+
+/** The Delete button is enabled only for exactly "DELETE". */
+export function deleteConfirmed(typed: string): boolean {
+  return typed === "DELETE";
+}
+
+export interface ProjectEdit {
+  name: string;
+  /** Blank = the initials of the name. */
+  iconText: string;
+  iconColor: string;
+  /** A data URL, or null for letters. */
+  iconImage: string | null;
+  autoRemoveDoneWorkers?: boolean;
+  laneCaps?: Record<string, number>;
+}
+
+/** The frames one Edit save sends: `project_save` for the name, `project_config` for icon and settings. */
+export function editFrames(p: ProjectInfo, e: ProjectEdit): { type: string; body: Record<string, unknown> }[] {
+  const out: { type: string; body: Record<string, unknown> }[] = [];
+  const name = e.name.trim();
+  if (name && name !== p.name) out.push({ type: "project_save", body: { id: p.id, name } });
+  const d = p.data ?? {};
+  const set: Record<string, string> = {};
+  const unset: string[] = [];
+  const want = (k: string, v: string | null) => {
+    const cur = d[k] ?? "";
+    if ((v ?? "") === cur) return;
+    if (v) set[k] = v;
+    else if (k in d) unset.push(k);
+  };
+  want(ICON_KEYS.color, e.iconColor);
+  want(ICON_KEYS.text, e.iconText.trim() || null);
+  want(ICON_KEYS.image, e.iconImage);
+  const cfg: Record<string, unknown> = {};
+  if (Object.keys(set).length) cfg.data = set;
+  if (unset.length) cfg.unsetData = unset;
+  if (e.autoRemoveDoneWorkers !== undefined && e.autoRemoveDoneWorkers !== !!p.autoRemoveDoneWorkers) cfg.autoRemoveDoneWorkers = e.autoRemoveDoneWorkers;
+  if (e.laneCaps && JSON.stringify(e.laneCaps) !== JSON.stringify(p.laneCaps ?? {})) cfg.laneCaps = e.laneCaps;
+  if (Object.keys(cfg).length) out.push({ type: "project_config", body: { projectId: p.id, ...cfg } });
+  return out;
+}
+
+/** The `project_base` frame body for a picked base: a branch name, or null for "clear (use default)". */
+export function baseFrame(projectId: string, branch: string | null): { type: string; body: Record<string, unknown> } {
+  return { type: "project_base", body: branch ? { projectId, branch } : { projectId, clear: true } };
 }
 
 export interface GitStatus {
@@ -173,6 +262,8 @@ export interface ProjectsState {
   status: GitStatus | null;
   history: GitHistory | null;
   branches: GitBranchList | null;
+  /** Branch lists by project (any project, not only the current one), for the base-branch picker. */
+  branchLists: Record<string, GitBranchList>;
   worktrees: GitWorktreeList | null;
   /** The worktree the view reads; null = the project's own directory. */
   worktree: string | null;
@@ -199,6 +290,14 @@ export interface ProjectsActions {
   loadMoreHistory(): void;
   checkoutBranch(branch: string, create?: boolean): void;
   saveProject(input: { id?: string; name?: string; directory?: string }): void;
+  /** Name, icon and settings in one go (see `editFrames`); every client gets the changed project back. */
+  editProject(projectId: string, edit: ProjectEdit): void;
+  /** `project_delete`; the daemon removes it from Infantry AI (never the folder on disk). */
+  deleteProject(projectId: string): void;
+  /** `project_git_branches` for one project; the answer lands in `branchLists`. */
+  loadBranches(projectId: string): void;
+  /** `project_base`: set the base new tickets fork from, or null to clear it (daemon default). */
+  setBaseBranch(projectId: string, branch: string | null): void;
   clearError(): void;
   dispose(): void;
 }
@@ -286,7 +385,13 @@ export function splitRows(lines: PatchLine[]): SplitRow[] {
 
 // ---- the store ----------------------------------------------------------------------------------
 
-export function createProjectsStore(link: ProjectsLink): ProjectsStore {
+/** PROJECTS-CURRENT-1: where this device keeps its current project id (the shell passes localStorage). */
+export interface CurrentProjectMemory {
+  load(): string | null;
+  save(id: string | null): void;
+}
+
+export function createProjectsStore(link: ProjectsLink, memory?: CurrentProjectMemory): ProjectsStore {
   return createStore<ProjectsState & ProjectsActions>()((set, get) => {
     const send = (type: string, body: unknown): void => {
       link.sendFrame({ type, data: typeof body === "string" ? body : JSON.stringify(body) });
@@ -334,7 +439,10 @@ export function createProjectsStore(link: ProjectsLink): ProjectsStore {
           const list = json<ProjectInfo[]>(env.data) ?? [];
           const keep = list.some((p) => p.id === get().currentId);
           set({ projects: list, loaded: true });
-          if (!keep && list[0]) get().select(list[0].id);
+          // PROJECTS-CURRENT-1: the device's saved project first, else the first one.
+          const saved = keep ? null : memory?.load();
+          const pick = saved && list.some((p) => p.id === saved) ? saved : list[0]?.id;
+          if (!keep && pick) get().select(pick);
           if (!list.length) set({ currentId: null });
           return;
         }
@@ -345,6 +453,17 @@ export function createProjectsStore(link: ProjectsLink): ProjectsStore {
           set({ projects: has ? get().projects.map((x) => (x.id === p.id ? p : x)) : [...get().projects, p] });
           if (!get().currentId) get().select(p.id);
           else if (p.id === get().currentId) send("project_git_status", p.id);
+          return;
+        }
+        case "project_deleted": {
+          const gone = json<ProjectInfo>(env.data);
+          if (!gone) return;
+          const rest = get().projects.filter((x) => x.id !== gone.id);
+          set({ projects: rest });
+          if (get().currentId === gone.id) {
+            if (rest[0]) get().select(rest[0].id);
+            else set({ currentId: null, status: null, history: null, branches: null, worktrees: null });
+          }
           return;
         }
         case "project_git": {
@@ -364,6 +483,7 @@ export function createProjectsStore(link: ProjectsLink): ProjectsStore {
         }
         case "project_git_branch_list": {
           const b = json<GitBranchList>(env.data);
+          if (b?.projectId) set({ branchLists: { ...get().branchLists, [b.projectId]: b } });
           if (b && forCurrent(b.projectId)) set({ branches: b });
           return;
         }
@@ -404,6 +524,7 @@ export function createProjectsStore(link: ProjectsLink): ProjectsStore {
       status: null,
       history: null,
       branches: null,
+      branchLists: {},
       worktrees: null,
       worktree: null,
       worktreeStatus: null,
@@ -420,6 +541,7 @@ export function createProjectsStore(link: ProjectsLink): ProjectsStore {
       },
       select(projectId) {
         if (projectId === get().currentId) return;
+        memory?.save(projectId);
         historyLimit = HISTORY_PAGE;
         set({
           currentId: projectId,
@@ -467,6 +589,21 @@ export function createProjectsStore(link: ProjectsLink): ProjectsStore {
       },
       saveProject(input) {
         send("project_save", input);
+      },
+      editProject(projectId, edit) {
+        const p = get().projects.find((x) => x.id === projectId);
+        if (!p) return;
+        for (const f of editFrames(p, edit)) send(f.type, f.body);
+      },
+      deleteProject(projectId) {
+        send("project_delete", { projectId });
+      },
+      loadBranches(projectId) {
+        send("project_git_branches", { projectId });
+      },
+      setBaseBranch(projectId, branch) {
+        const f = baseFrame(projectId, branch);
+        send(f.type, f.body);
       },
       clearError() {
         set({ error: null });

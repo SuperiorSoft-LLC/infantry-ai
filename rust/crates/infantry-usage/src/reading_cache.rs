@@ -167,7 +167,7 @@ mod tests {
     use std::path::Path;
 
     fn good(at: i64) -> ProviderLimits {
-        ProviderLimits { provider: "claude".into(), status: "ok".into(), windows: vec![], reason: None, observed_at: at, stale: false, retry_at: None }
+        ProviderLimits { provider: "claude".into(), status: "ok".into(), windows: vec![], reason: None, observed_at: at, stale: false, retry_at: None, balance: None }
     }
 
     fn memory(good_at: Option<i64>, failures: u32, retry_at: i64, written_at: i64) -> SourceMemory {

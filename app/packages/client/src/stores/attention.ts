@@ -34,6 +34,8 @@ export interface OwnerQuestion {
   state: string;
   answer?: string | null;
   otherText?: string | null;
+  /** Who resolved it: owner, auto, asker or orphaned (protocol `question_resolved_by`). */
+  resolvedBy?: string | null;
   createdAt: number;
   resolvedAt?: number | null;
 }
@@ -75,6 +77,8 @@ export interface AttentionActions {
   post(n: BusNotification): void;
   act(notificationId: string, actionId: string): void;
   clearRefusal(): void;
+  /** ASK-GLOBAL-1: asks the daemon for every question again (after a reconnect: answers given elsewhere meanwhile). */
+  reloadQuestions(): void;
   dispose(): void;
 }
 
@@ -100,6 +104,55 @@ export function openQuestions(qs: Record<string, OwnerQuestion>): OwnerQuestion[
   return Object.values(qs)
     .filter((q) => q.state === "open")
     .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/** How long an answered decision stays in the Mail inbox (showing "answered: <choice>"). */
+export const DECIDED_SHOWN_MS = 7 * 86_400_000;
+
+/** The answer a resolved question shows: the picked option, else the owner's own words. */
+export function decisionAnswer(q: OwnerQuestion): string | null {
+  return q.answer ?? q.otherText ?? null;
+}
+
+/**
+ * MAIL-OWNER-1: the decisions the Mail inbox shows at its top: every open question (oldest first: it has waited
+ * longest), then the ones resolved in the last [DECIDED_SHOWN_MS] (newest first).
+ */
+export function inboxDecisions(qs: Record<string, OwnerQuestion>, now = Date.now()): OwnerQuestion[] {
+  const decided = Object.values(qs)
+    .filter((q) => q.state !== "open" && (q.resolvedAt ?? q.createdAt) > now - DECIDED_SHOWN_MS)
+    .sort((a, b) => (b.resolvedAt ?? b.createdAt) - (a.resolvedAt ?? a.createdAt));
+  return [...openQuestions(qs), ...decided];
+}
+
+/**
+ * PARITY-AUDIT-1 #19: the session the attention chip jumps to. With exactly one open question it is the asking
+ * session (the chat opens at the question); otherwise null and the chip opens the Attention tab as before.
+ */
+export function chipQuestionSession(qs: Record<string, OwnerQuestion>): string | null {
+  const open = openQuestions(qs);
+  return open.length === 1 && open[0].sessionId ? open[0].sessionId : null;
+}
+
+/**
+ * PARITY-AUDIT-1 #19: every answered question the daemon has (it keeps them all; no age cut, unlike the Mail
+ * inbox's [DECIDED_SHOWN_MS]), newest first, filtered by a case-blind search over question, answer, role and
+ * who answered.
+ */
+export function questionHistory(qs: Record<string, OwnerQuestion>, query = ""): OwnerQuestion[] {
+  const needle = query.trim().toLowerCase();
+  return Object.values(qs)
+    .filter((q) => q.state !== "open")
+    .filter((q) => !needle || [q.question, decisionAnswer(q), q.role, q.resolvedBy, q.sessionId].some((f) => f?.toLowerCase().includes(needle)))
+    .sort((a, b) => (b.resolvedAt ?? b.createdAt) - (a.resolvedAt ?? a.createdAt));
+}
+
+/**
+ * ASK-GLOBAL-1: the open questions one session asked, oldest first: its chat shows them inline (the Mail inbox shows every
+ * one). An answer, cancel or auto-pick from any client removes it from both (the `question` push carries the new state).
+ */
+export function sessionQuestions(qs: Record<string, OwnerQuestion>, sessionId: string | null | undefined): OwnerQuestion[] {
+  return sessionId ? openQuestions(qs).filter((q) => q.sessionId === sessionId) : [];
 }
 
 /** The badge count: open items plus open questions. */
@@ -195,6 +248,7 @@ export function createAttentionStore(link: AttentionLink): AttentionStore {
         set({ notifications: get().notifications.filter((n) => n.id !== notificationId) });
       },
       clearRefusal: () => set({ refusal: null }),
+      reloadQuestions: () => void frame("question_list", ""),
       dispose: off,
     };
   });

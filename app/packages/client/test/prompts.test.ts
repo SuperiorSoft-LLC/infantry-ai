@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 import { describe, expect, it } from "vitest";
-import { createPromptsStore, promptsOf, type Envelope } from "../src";
+import { createPromptsStore, guardPrompts, promptsOf, type Envelope } from "../src";
 
 function link(up = true) {
   const sent: Envelope[] = [];
@@ -73,5 +73,28 @@ describe("NEEDS-INPUT-1: routed cards and the waiting split", () => {
     expect(holdOf({ state: "WAITING_INPUT", waiting: undefined })).toBe("needs-input");
     expect(holdOf({ state: "WAITING_INPUT", waiting })).toBe("needs-input");
     expect(holdOf({ state: "BUSY", waiting: undefined })).toBeNull();
+  });
+
+  // PATH-SCOPE-3: a place-guard card is drawn as one OS window, queued oldest first, never inside a session's composer.
+  it("keeps guard cards apart from questions, oldest first, with their details", () => {
+    const l = link();
+    const s = createPromptsStore(l);
+    const guard = { agent: "fullstack", ticket: "ticket-1", paths: ["D:\\x\\a.txt"], wants: "write", guardOff: true };
+    l.push(req("g2", { createdAt: 5, guard }));
+    l.push(req("q1", { createdAt: 1 }));
+    l.push(req("g1", { createdAt: 3, guard: { ...guard, wants: "run", guardOff: false } }));
+    const q = guardPrompts(s.getState().open);
+    expect(q.map((p) => p.promptId)).toEqual(["g1", "g2"]);
+    expect(q[1].guard).toEqual(guard);
+    expect(promptsOf(s.getState().open, "s1").filter((p) => !p.guard).map((p) => p.promptId)).toEqual(["q1"]);
+  });
+
+  it("answers a guard card with Allow once or Deny and the card goes", () => {
+    const l = link();
+    const s = createPromptsStore(l);
+    l.push(req("g1", { guard: { paths: ["D:/x"], wants: "write", guardOff: false } }));
+    expect(s.getState().answer("g1", ["Deny"])).toBe(true);
+    expect(JSON.parse(l.sent[0].data)).toEqual({ promptId: "g1", answers: ["Deny"] });
+    expect(guardPrompts(s.getState().open)).toEqual([]);
   });
 });

@@ -31,6 +31,7 @@
       "http",
       "settings"
     ],
+    "httpRuntimeHosts": true,
     "frames": [
       {
         "type": "card_image",
@@ -49,7 +50,6 @@
           "card",
           "image",
           "thumbnail",
-          "news",
           "proxy"
         ],
         "fields": [

@@ -163,7 +163,7 @@ impl ProcessBackend {
                 };
                 for sid in orphans {
                     log_line(&format!("process {sid} is owned by no orchestrator session for {grace} s: ending it"));
-                    eprintln!("[infantry] runner process {sid} is owned by no orchestrator session for {grace} s: ending it");
+                    infantry_core::ilog!(warn, "[infantry] runner process {sid} is owned by no orchestrator session for {grace} s: ending it");
                     let id = ProcId(sid.clone());
                     let _ = runner.kill(&id, KillScope::Tree).await;
                     let _ = runner.release(&id).await;
@@ -239,13 +239,13 @@ impl Backend for ProcessBackend {
             Ok(h) => h,
             Err(e) => {
                 log_line(&format!("process start FAILED: {launch}: {e}"));
-                eprintln!("[infantry] runner process start FAILED: {launch}: {e}");
+                infantry_core::ilog!(error, "[infantry] runner process start FAILED: {launch}: {e}");
                 return StartAnswer { refusal: Some(e.to_string()), ..Default::default() };
             }
         };
         let sid = handle.id.0.clone();
         log_line(&format!("process {sid} started: {launch}"));
-        eprintln!("[infantry] runner process {sid} started: {launch}");
+        infantry_core::ilog!(info, "[infantry] runner process {sid} started: {launch}");
         {
             let mut s = self.shared.0.lock().unwrap();
             // A process id this runner already restored keeps its sequence going (ids are unique per boot, so this is a
@@ -282,7 +282,7 @@ impl Backend for ProcessBackend {
                     ProcEvent::Exited(code) => {
                         let shown = readable_tail(&tail);
                         log_line(&format!("process {id} exited with code {code}; last output: {}", if shown.trim().is_empty() { "(none)" } else { shown.trim() }));
-                        eprintln!("[infantry] runner process {id} exited with code {code}; last output: {}", if shown.trim().is_empty() { "(none)" } else { shown.trim() });
+                        infantry_core::ilog!(info, "[infantry] runner process {id} exited with code {code}; last output: {}", if shown.trim().is_empty() { "(none)" } else { shown.trim() });
                         for (held, err) in [(out_mask.finish(), false), (err_mask.finish(), true)] {
                             if !held.is_empty() {
                                 Self::push(&shared, &id, if err { wire::PROC_STDERR } else { wire::PROC_OUTPUT }, B64.encode(held));

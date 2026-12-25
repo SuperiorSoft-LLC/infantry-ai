@@ -189,8 +189,23 @@ impl DaemonBoardEnv {
 }
 
 impl BoardEnv for DaemonBoardEnv {
+    fn default_ticket_project(&self) -> Option<String> {
+        sole_project(&self.projects)
+    }
+    fn session_project(&self, session_id: &str) -> Option<String> {
+        self.daemon.record(session_id).and_then(|r| r.project_id).filter(|p| !p.trim().is_empty())
+    }
     fn now_ms(&self) -> i64 {
         super::now_ms()
+    }
+    fn project_known(&self, project_id: &str) -> Option<bool> {
+        Some(self.projects.store.get(project_id).is_ok())
+    }
+    fn project_root(&self, project_id: &str) -> Option<std::path::PathBuf> {
+        super::project_dir(&self.projects, project_id)
+    }
+    fn project_json(&self, project_id: &str) -> Option<String> {
+        self.projects.store.get(project_id).ok().and_then(|p| serde_json::to_string(&p).ok())
     }
     fn agents(&self) -> Vec<BoardAgent> {
         self.profiles
@@ -346,6 +361,11 @@ impl BoardEnv for DaemonBoardEnv {
             format!("branch {branch} @ {tip} NOT merged into {target} @ {target_tip} yet")
         })
     }
+    fn git(&self, project_id: Option<&str>, args: &[&str]) -> Option<Vec<u8>> {
+        let dir = super::project_dir(&self.projects, project_id?)?;
+        let o = infantry_proc::command("git").arg("-C").arg(&dir).args(args).output().ok()?;
+        o.status.success().then_some(o.stdout)
+    }
     fn lane_cap(&self, project_id: Option<&str>, role: &str) -> u32 {
         project_id.map(|p| self.projects.store.lane_cap_of(p, role)).unwrap_or(1).max(1) as u32
     }
@@ -480,15 +500,16 @@ impl WorkspaceProvider for DaemonWorkspaces {
     fn release(&self, req: &WorkspaceRelease) -> Result<Option<String>, String> {
         match self.repo_of(req.project_id.as_deref()) {
             Some(repo) => {
-                let removed = super::worktree_sweep::release_ticket_worktree(&self.projects, &repo, req);
-                // A test daemon the worker left running from this worktree stops with it: by pid, from its record.
+                // A test daemon the worker left running from this worktree stops with it: by pid, from its record. TEST-ISOLATE-1:
+                // stopped BEFORE the removal (found by a dry run), since a process whose cwd or files are in the folder makes
+                // `git worktree remove` fail with "Permission denied" on Windows; after a failed removal it was never stopped.
                 if !req.dry_run {
-                    if let Ok(Some(path)) = &removed {
+                    if let Ok(Some(path)) = super::worktree_sweep::release_ticket_worktree(&self.projects, &repo, &WorkspaceRelease { dry_run: true, ..req.clone() }) {
                         let owners = crate::health::owner_ports(crate::auth::env);
-                        crate::health::stop_daemons_under(&crate::health::daemon_registry_dir(), std::path::Path::new(path), std::process::id(), &owners);
+                        crate::health::stop_daemons_under(&crate::health::daemon_registry_dir(), std::path::Path::new(&path), std::process::id(), &owners);
                     }
                 }
-                removed
+                super::worktree_sweep::release_ticket_worktree(&self.projects, &repo, req)
             }
             None => Ok(None),
         }
@@ -542,6 +563,7 @@ impl SessionLauncher for DaemonLauncher {
             provider: r.provider.clone(),
             ticket_id: Some(r.ticket_id.clone()),
             project_id: r.project_id.clone(),
+            open_project: None,
             agent_id: r.agent_id.clone().filter(|a| !a.starts_with("role:")),
             context_limit: r.context_limit,
             runner: Some(r.runner.clone()),
@@ -549,6 +571,7 @@ impl SessionLauncher for DaemonLauncher {
             spawner: None,
             worktree: r.workspace.as_ref().map(|w| (w.branch.clone(), w.base.clone(), r.folder.clone().unwrap_or_default())),
             runner_cwd: None,
+            mode: None,
         };
         let mut opts = opts;
         let remote = infantry_runner_source::remote::is_remote(Some(&r.runner));
@@ -604,6 +627,16 @@ impl SessionLauncher for DaemonLauncher {
 pub struct Directory {
     pub daemon: Arc<Daemon>,
     pub projects: Arc<Projects>,
+    /// Who started a ticket (the board's `started_by`): the starter of a worker the board launched.
+    pub ticket_starter: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+}
+
+/// The session that spawned `session`, else the session that started its ticket (a board start: MCP / CLI ticket_start,
+/// a lane move, start-next). `owner` and blanks are no starter. Mail `starter` and chat both resolve through this.
+pub fn starter_of(daemon: &Daemon, ticket_starter: &dyn Fn(&str) -> Option<String>, session: &str) -> Option<String> {
+    let rec = daemon.record(session)?;
+    let blank = |x: Option<String>| x.filter(|v| !v.trim().is_empty() && v != "owner");
+    blank(rec.spawner_session_id).or_else(|| blank(ticket_starter(rec.ticket_id.as_deref()?)))
 }
 
 impl SessionDirectory for Directory {
@@ -627,7 +660,7 @@ impl SessionDirectory for Directory {
         self.projects.store.list().into_iter().map(|p| ProjectRef { key: p.name.clone(), id: p.id }).collect()
     }
     fn starter_of(&self, session: &str) -> Option<String> {
-        self.daemon.record(session)?.spawner_session_id
+        starter_of(&self.daemon, self.ticket_starter.as_ref(), session)
     }
 }
 
@@ -672,6 +705,19 @@ pub struct WorkObserver {
     pub handle: tokio::runtime::Handle,
 }
 
+impl WorkObserver {
+    /// A ticket worker's turn started or ended, or its process went: push a fresh `usage_report` so every client's
+    /// running count matches the start gate (it was only pushed on the limits refresh). Off the observer's call, which
+    /// may hold the session entry, and after the state change it reports.
+    fn push_usage(&self, rec: &SessionRecord) {
+        if rec.ticket_id.is_none() {
+            return;
+        }
+        let usage = self.usage.clone();
+        self.handle.spawn_blocking(move || usage.publish_report());
+    }
+}
+
 fn usage_info(r: &SessionRecord) -> UsageSession {
     UsageSession { id: r.id.clone(), run_count: r.run_count as i64, ticket_id: r.ticket_id.clone(), role: r.role.clone(), provider: r.provider.clone(), model: r.model.clone() }
 }
@@ -679,8 +725,39 @@ fn usage_info(r: &SessionRecord) -> UsageSession {
 /// Session life as named bus events, for plugins (a generic seam): `session.run_ended` `{sessionId, outcome, detail,
 /// role, projectId, ticketId}` when a turn ends (`outcome` = SUCCEEDED, FAILED, KILLED_*), `session.exited`
 /// `{sessionId}` when its process is gone.
+///
+/// PARITY-AUDIT-1 #2 (Kotlin's `DaemonEventPublisher`), from each record push: `session.started` on the first state seen,
+/// `session.idle` on a change into IDLE, `session.turn_started` / `session.turn_ended` on the BUSY edges (payload
+/// `{sessionId, state, previous, role, projectId, ticketId, agentId}`), `session.mcp` when the MCP link changes
+/// (`{sessionId, state, previous, at, role, projectId}`), `session.ended` `{sessionId}` on exit and `session.woken`
+/// `{sessionId, reason, ref, projectId}` when a turn starts.
 pub struct RunEvents {
     pub bus: infantry_core::bus::EventBus,
+    seen: std::sync::Mutex<std::collections::HashMap<String, (String, String)>>,
+}
+
+impl RunEvents {
+    pub fn new(bus: infantry_core::bus::EventBus) -> RunEvents {
+        RunEvents { bus, seen: Default::default() }
+    }
+}
+
+pub const SESSION_STARTED: &str = "session.started";
+pub const SESSION_IDLE: &str = "session.idle";
+pub const SESSION_TURN_STARTED: &str = "session.turn_started";
+pub const SESSION_TURN_ENDED: &str = "session.turn_ended";
+pub const SESSION_MCP: &str = "session.mcp";
+pub const SESSION_ENDED: &str = "session.ended";
+pub const SESSION_WOKEN: &str = "session.woken";
+pub const DAEMON_STARTED: &str = "daemon.started";
+pub const MAIL_SENT: &str = "mail.sent";
+pub const PROGRESS_FAILED: &str = "progress.failed";
+/// The `session.mcp` state of a session with no link (no live process).
+const NO_MCP: &str = "none";
+
+/// The `mail.sent` payload: `{id, from, to, subject, threadId}`.
+pub fn mail_sent_payload(m: &infantry_mail::mail::message::Message) -> serde_json::Value {
+    serde_json::json!({"id": m.id, "from": m.from, "to": m.to, "subject": m.subject, "threadId": m.thread_id})
 }
 
 /// Pods start their node sessions through the session manager's own `new` frame (unattended).
@@ -738,6 +815,45 @@ impl SessionObserver for RunEvents {
     }
     fn on_exit(&self, rec: &SessionRecord) {
         self.bus.emit(SESSION_EXITED, serde_json::json!({"sessionId": rec.id}));
+        if self.seen.lock().unwrap_or_else(|e| e.into_inner()).remove(&rec.id).is_some() {
+            self.bus.emit(SESSION_ENDED, serde_json::json!({"sessionId": rec.id}));
+        }
+    }
+    fn on_turn(&self, rec: &SessionRecord, text: &str) {
+        let reason = crate::compose::timeline::wake_reason(rec, text);
+        self.bus.emit(SESSION_WOKEN, serde_json::json!({"sessionId": rec.id, "reason": reason, "ref": null, "projectId": rec.project_id}));
+    }
+    fn on_record(&self, rec: &SessionRecord) {
+        let state = serde_json::to_value(rec.state).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+        let mcp = rec.mcp.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| NO_MCP.to_string());
+        let terminal = matches!(rec.state, infantry_protocol::session::SessionState::Exited | infantry_protocol::session::SessionState::Failed | infantry_protocol::session::SessionState::Orphaned);
+        let prev = {
+            let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = seen.get(&rec.id).cloned();
+            // A late push of an ended session never starts it again.
+            if prev.is_none() && terminal {
+                return;
+            }
+            seen.insert(rec.id.clone(), (state.clone(), mcp.clone()));
+            prev
+        };
+        let (prev_state, prev_mcp) = (prev.as_ref().map(|p| p.0.as_str()), prev.as_ref().map(|p| p.1.as_str()));
+        let p = serde_json::json!({"sessionId": rec.id, "state": state, "role": rec.role, "projectId": rec.project_id, "ticketId": rec.ticket_id, "agentId": rec.agent_id, "previous": prev_state});
+        if prev.is_none() {
+            self.bus.emit(SESSION_STARTED, p.clone());
+        }
+        if state == "IDLE" && prev_state != Some("IDLE") {
+            self.bus.emit(SESSION_IDLE, p.clone());
+        }
+        if state == "BUSY" && prev_state != Some("BUSY") {
+            self.bus.emit(SESSION_TURN_STARTED, p.clone());
+        }
+        if prev_state == Some("BUSY") && state != "BUSY" {
+            self.bus.emit(SESSION_TURN_ENDED, p);
+        }
+        if prev_mcp != Some(mcp.as_str()) && !(prev_mcp.is_none() && mcp == NO_MCP) {
+            self.bus.emit(SESSION_MCP, serde_json::json!({"sessionId": rec.id, "state": mcp, "previous": prev_mcp.filter(|m| *m != NO_MCP), "at": rec.last_event_at, "role": rec.role, "projectId": rec.project_id}));
+        }
     }
 }
 
@@ -745,12 +861,14 @@ impl SessionObserver for WorkObserver {
     fn on_turn(&self, rec: &SessionRecord, _text: &str) {
         let origin = if rec.ticket_id.is_some() || rec.spawner_session_id.is_some() { TurnOrigin::Agent } else { TurnOrigin::Owner };
         self.usage.on_turn(&usage_info(rec), &origin);
+        self.push_usage(rec);
     }
     fn on_stdout(&self, rec: &SessionRecord, line: &str) {
         self.usage.on_stdout(&usage_info(rec), line);
     }
     fn on_exit(&self, rec: &SessionRecord) {
         self.usage.on_exit(&usage_info(rec));
+        self.push_usage(rec);
     }
     fn on_rest_exit(&self, rec: &SessionRecord, code: Option<i32>) {
         let Some(ticket) = rec.ticket_id.clone() else { return };
@@ -759,18 +877,19 @@ impl SessionObserver for WorkObserver {
         let d = self.dispatcher.clone();
         self.handle.spawn_blocking(move || {
             if let Err(e) = d.on_worker_died(&report) {
-                eprintln!("[infantry] dead-worker notice for {} failed: {e:?}", report.ticket_id);
+                infantry_core::ilog!(warn, "[infantry] dead-worker notice for {} failed: {e:?}", report.ticket_id);
             }
         });
     }
     fn on_turn_end(&self, rec: &SessionRecord, outcome: &str, detail: &str) {
+        self.push_usage(rec);
         let (id, ticket) = (rec.id.clone(), rec.ticket_id.clone());
         let (d, m) = (self.dispatcher.clone(), self.mail.clone());
         let report = ticket.map(|t| DoneReport { ticket_id: t, session_id: id.clone(), outcome: outcome.to_string(), detail: Some(detail.to_string()).filter(|s| !s.is_empty()), background_running: rec.background_tasks.len() as u32 });
         self.handle.spawn_blocking(move || {
             if let Some(r) = report {
                 if let Err(e) = d.on_done(&r) {
-                    eprintln!("[infantry] done protocol for {} failed: {e:?}", r.ticket_id);
+                    infantry_core::ilog!(warn, "[infantry] done protocol for {} failed: {e:?}", r.ticket_id);
                 }
             }
             m.session_idle(&id);
@@ -819,4 +938,150 @@ mod worker_count_tests {
         assert!(!counts_as_worker(&rec("BUSY", None, Some("backend"))), "no ticket");
         assert!(!counts_as_worker(&rec("BUSY", Some("t1"), Some("PM"))), "the pm");
     }
+}
+
+#[cfg(test)]
+mod session_event_tests {
+    use super::*;
+
+    fn rec(state: &str) -> SessionRecord {
+        serde_json::from_value(serde_json::json!({ "id": "s1", "provider": "claude", "workingDir": ".", "spawnedAt": 0, "lastHeartbeat": 0, "state": state, "ticketId": "t1", "agentId": "a1", "role": "backend" })).expect("record")
+    }
+
+    fn drain(rx: &mut tokio::sync::broadcast::Receiver<infantry_core::bus::NamedEvent>) -> Vec<(String, serde_json::Value)> {
+        let mut out = vec![];
+        while let Ok(e) = rx.try_recv() {
+            out.push((e.name, e.payload));
+        }
+        out
+    }
+
+    fn names(v: &[(String, serde_json::Value)]) -> Vec<&str> {
+        v.iter().map(|(n, _)| n.as_str()).collect()
+    }
+
+    #[test]
+    fn each_session_event_is_published_once_on_its_transition() {
+        let bus = infantry_core::bus::EventBus::new(64);
+        let mut rx = bus.subscribe_events();
+        let ev = RunEvents::new(bus.clone());
+        ev.on_record(&rec("STARTING"));
+        assert_eq!(names(&drain(&mut rx)), vec![SESSION_STARTED]);
+        ev.on_record(&rec("STARTING"));
+        assert!(drain(&mut rx).is_empty(), "no change, no event");
+        ev.on_record(&rec("BUSY"));
+        ev.on_record(&rec("BUSY"));
+        let got = drain(&mut rx);
+        assert_eq!(names(&got), vec![SESSION_TURN_STARTED]);
+        assert_eq!(got[0].1["previous"], "STARTING");
+        assert_eq!(got[0].1["ticketId"], "t1");
+        assert_eq!(got[0].1["agentId"], "a1");
+        ev.on_record(&rec("IDLE"));
+        ev.on_record(&rec("IDLE"));
+        assert_eq!(names(&drain(&mut rx)), vec![SESSION_IDLE, SESSION_TURN_ENDED]);
+        ev.on_turn(&rec("BUSY"), "hello");
+        let got = drain(&mut rx);
+        assert_eq!(names(&got), vec![SESSION_WOKEN]);
+        assert!(got[0].1["reason"].is_string());
+        ev.on_exit(&rec("EXITED"));
+        assert_eq!(names(&drain(&mut rx)), vec![SESSION_EXITED, SESSION_ENDED]);
+        // A late push of the ended session starts nothing.
+        ev.on_record(&rec("EXITED"));
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn run_ended_is_kept() {
+        let bus = infantry_core::bus::EventBus::new(16);
+        let mut rx = bus.subscribe_events();
+        RunEvents::new(bus.clone()).on_turn_end(&rec("IDLE"), "SUCCEEDED", "");
+        assert_eq!(names(&drain(&mut rx)), vec![SESSION_RUN_ENDED]);
+    }
+
+    #[test]
+    fn mcp_changes_are_published() {
+        let bus = infantry_core::bus::EventBus::new(16);
+        let mut rx = bus.subscribe_events();
+        let ev = RunEvents::new(bus.clone());
+        ev.on_record(&rec("IDLE"));
+        drain(&mut rx);
+        let mut r = rec("IDLE");
+        r.mcp = Some("connected".into());
+        ev.on_record(&r);
+        ev.on_record(&r);
+        let got = drain(&mut rx);
+        assert_eq!(names(&got), vec![SESSION_MCP]);
+        assert_eq!(got[0].1["state"], "connected");
+        assert!(got[0].1["previous"].is_null());
+    }
+}
+
+#[cfg(test)]
+mod starter_tests {
+    use super::*;
+    use infantry_mail::mail::router::SessionDirectory as _;
+
+    /// SEND-STARTER-1: a board-started worker has no spawner session (the launcher passes none); `send starter`
+    /// resolves to the session that started its ticket, as chat does. A spawned session keeps its spawner; `owner` is none.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_board_started_worker_resolves_its_starter_from_the_ticket() {
+        use crate::sessions::{Config, NewOpts};
+        let dir = std::env::temp_dir().join(format!("infantry-starter-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let daemon = Daemon::new(Arc::new(crate::harness::stub::Stub { start_ms: 5_000, line_ms: 25 }), Config::new(dir.clone(), dir.clone())).unwrap();
+        let c = crate::compose::build(&daemon, &dir).unwrap();
+        let lead = daemon.launch(NewOpts::default()).unwrap();
+        let board_worker = daemon.launch(NewOpts { prompt: Some("go".into()), ticket_id: Some("t1".into()), ..Default::default() }).unwrap();
+        let owner_worker = daemon.launch(NewOpts { prompt: Some("go".into()), ticket_id: Some("t2".into()), ..Default::default() }).unwrap();
+        let spawned = daemon.launch(NewOpts { prompt: Some("go".into()), spawner: Some(lead.clone()), ticket_id: Some("t1".into()), ..Default::default() }).unwrap();
+        let l = lead.clone();
+        let d = Directory {
+            daemon: daemon.clone(),
+            projects: c.projects.clone(),
+            ticket_starter: Arc::new(move |t: &str| match t {
+                "t1" => Some(l.clone()),
+                "t2" => Some("owner".into()),
+                _ => None,
+            }),
+        };
+        assert_eq!(d.starter_of(&board_worker).as_deref(), Some(lead.as_str()));
+        assert_eq!(d.starter_of(&spawned).as_deref(), Some(lead.as_str()));
+        assert_eq!(d.starter_of(&owner_worker), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// SESSION-PROJECT-1: the project rule's lookups over the board and the projects store.
+pub struct ProjectRuleLookup {
+    pub board: Arc<infantry_board::Board>,
+    pub projects: Arc<Projects>,
+}
+
+impl crate::project_rule::ProjectLookup for ProjectRuleLookup {
+    fn ticket_project(&self, ticket_id: &str) -> Option<String> {
+        self.board.find(ticket_id).ok()?.project_id.filter(|p| !p.trim().is_empty())
+    }
+    fn project_dirs(&self) -> Vec<(String, String)> {
+        self.projects.store.list().into_iter().filter(|p| !p.directory.trim().is_empty()).map(|p| (p.id, p.directory)).collect()
+    }
+}
+
+/// SESSION-PROJECT-2: the one registered project, when there is exactly one (the only unambiguous default for a ticket).
+pub fn sole_project(projects: &Projects) -> Option<String> {
+    let mut all = projects.store.list();
+    if all.len() == 1 { all.pop().map(|p| p.id) } else { None }
+}
+
+/// SESSION-PROJECT-2 migration: tickets without a project get the sole project, once. Returns how many.
+pub fn assign_missing_ticket_projects(board: &infantry_board::Board, projects: &Projects) -> usize {
+    let Some(pid) = sole_project(projects) else { return 0 };
+    let Ok(all) = board.list(None, None) else { return 0 };
+    let mut n = 0;
+    for t in all.into_iter().filter(|t| t.project_id.as_deref().is_none_or(|p| p.trim().is_empty())) {
+        let req = infantry_orchestrator_api::TicketSave { id: Some(t.id), project_id: Some(pid.clone()), ..Default::default() };
+        if board.save(req, &|_| {}).is_ok() {
+            n += 1;
+        }
+    }
+    n
 }

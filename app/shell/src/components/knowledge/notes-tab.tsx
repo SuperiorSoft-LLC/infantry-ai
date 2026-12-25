@@ -4,12 +4,13 @@
 // decisions struck through) and the issues list with each issue's attempts and fix. Viewing, editing and adding go
 // through the one modal.
 import { useEffect, useMemo, useState } from "react";
-import { Bug, FileText, Folder, Gavel, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { Bug, FileText, Folder, Gavel, Plus, RefreshCw, Search } from "lucide-react";
 import { decisionTimeline, notesByFolder, type Decision, type Issue, type KnowledgeKind, type MemoryScope } from "@infantry/client";
-import { AppDialog, Button, Chip, EmptyState, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea, cn } from "@infantry/ui";
+import { AppDialog, Button, Chip, EmptyState, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea, cn, ConfirmDeleteButton } from "@infantry/ui";
 import { TabPage } from "../tabs/tab-page";
 import { RefusalBanner, Segmented, Field, ago } from "./parts";
 import { useKnowledge, useKnowledgeProject } from "./use-knowledge";
+import { Markdown } from "@/components/session/markdown";
 
 const SCOPES: { id: MemoryScope; label: string }[] = [
   { id: "project", label: "Project" },
@@ -286,16 +287,13 @@ function KnowledgeDialog({ modal, setModal }: { modal: Modal | null; setModal: (
       </Button>
     ) : (
       <div className="flex w-full justify-between gap-2">
-        <Button
-          variant="destructive"
-          size="sm"
-          onClick={() => {
+        <ConfirmDeleteButton
+          title={`Delete the note ${m.name}?`}
+          onConfirm={() => {
             deleteNote(m.name);
             close();
           }}
-        >
-          <Trash2 /> Delete
-        </Button>
+        />
         <Button variant="outline" size="sm" onClick={() => setModal({ ...m, editing: true })}>
           Edit
         </Button>
@@ -326,7 +324,7 @@ function KnowledgeDialog({ modal, setModal }: { modal: Modal | null; setModal: (
           {openNote?.updatedAt && <Chip>updated {ago(openNote.updatedAt)}</Chip>}
         </div>
         {m.description && <p className="text-xs text-muted-foreground">{m.description}</p>}
-        <pre className="rounded-lg border bg-raised p-3 font-mono text-xs whitespace-pre-wrap">{m.body || "Loading..."}</pre>
+        <div className="rounded-lg border bg-raised p-3 text-xs break-words">{m.body ? <Markdown text={m.body} /> : "Loading..."}</div>
       </div>
     );
   } else if (modal?.kind === "decision") {

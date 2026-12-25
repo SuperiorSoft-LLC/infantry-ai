@@ -35,6 +35,14 @@
       { "name": "infantry_ticket_start", "action": "board.ticket.move", "kind": "write", "description": "Start ONE ticket (the board's own start), under the caller's spawn limits." },
       { "name": "infantry_ticket_comment", "action": "board.ticket.save", "kind": "write", "description": "Comment on a ticket (mails its notify list), or resolve a comment." },
       { "name": "infantry_ticket_comments", "action": "board.read", "kind": "read", "description": "Read a ticket's comments." },
+      { "name": "infantry_subtask_list", "action": "board.read", "kind": "read", "description": "List a ticket's subtasks." },
+      { "name": "infantry_subtask_add", "action": "board.ticket.save", "kind": "write", "description": "Add a subtask to a ticket." },
+      { "name": "infantry_subtask_update", "action": "board.ticket.save", "kind": "write", "description": "Change a subtask's title or text." },
+      { "name": "infantry_subtask_done", "action": "board.ticket.save", "kind": "write", "description": "Mark a subtask done, with its proof." },
+      { "name": "infantry_subtask_block", "action": "board.ticket.save", "kind": "write", "description": "Block a subtask with a reason." },
+      { "name": "infantry_subtask_waive", "action": "board.ticket.save", "kind": "write", "description": "PM or owner: waive a subtask with a reason." },
+      { "name": "infantry_subtask_reopen", "action": "board.ticket.save", "kind": "write", "description": "PM or owner: reopen a subtask." },
+      { "name": "infantry_subtask_remove", "action": "board.ticket.save", "kind": "write", "description": "Remove an open subtask." },
       { "name": "infantry_pipeline", "action": "pipeline.read", "kind": "read", "description": "Read the project's verification pipeline." },
       { "name": "infantry_pipeline_record", "action": "pipeline.save", "kind": "write", "description": "Move a commit to a pipeline stage, or start, ping or finish a check." }
     ],
@@ -42,6 +50,8 @@
     "frames": [
       { "type": "ticket_list", "action": "board.read", "kind": "read" },
       { "type": "ticket_get", "action": "board.read", "kind": "read" },
+      { "type": "subtask_list", "action": "board.read", "kind": "read" },
+      { "type": "subtask_act", "action": "board.ticket.save", "kind": "write" },
       { "type": "ticket_save", "action": "board.ticket.save", "kind": "write" },
       { "type": "ticket_link", "action": "board.ticket.save", "kind": "write" },
       { "type": "ticket_unlink", "action": "board.ticket.save", "kind": "write" },

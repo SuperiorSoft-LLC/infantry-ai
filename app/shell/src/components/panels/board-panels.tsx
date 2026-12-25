@@ -10,16 +10,16 @@ import { Box, IdCard, Layers, Plus } from "lucide-react";
 import { byContributor, reviewQueue, type AgentProfile } from "@infantry/client";
 import { Button, Chip, EmptyState, Input, PanelCard, Switch } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
+import { projectsStore, useProjects } from "@/components/git/use-projects";
 import { TabPage } from "@/components/tabs/tab-page";
 import { ProjectPicker, RefreshButton, Served } from "./parts";
+import { EpicArchiveButton } from "@/components/board/archive-dialog";
 import { epicsStore, podsStore, registryStore, useQuery, useQueryOnOpen } from "./use-panels";
 
-/** The picked project, defaulting to the daemon's first. */
+/** PROJECTS-CURRENT-1: the app's current project (title bar, sidebar, composer); picking here changes it everywhere. */
 function useProjectChoice(): [string | null, (id: string) => void] {
-  const projects = useDaemon((s) => s.projects);
-  const [picked, setPicked] = useState<string | null>(null);
-  const id = picked && projects.some((p) => p.id === picked) ? picked : (projects[0]?.id ?? null);
-  return [id, setPicked];
+  const id = useProjects((s) => s.currentId);
+  return [id, (next) => projectsStore().getState().select(next)];
 }
 
 export function EpicsTab() {
@@ -68,7 +68,7 @@ export function EpicsTab() {
             ) : (
               <div className="grid gap-3 lg:grid-cols-2">
                 {shown.map((e) => (
-                  <PanelCard key={e.id} title={e.name} action={<Chip mono>{`${e.storyIds?.length ?? 0} tickets`}</Chip>}>
+                  <PanelCard key={e.id} title={e.name} action={<span className="flex items-center gap-1"><EpicArchiveButton epicId={e.id} projectId={project} /><Chip mono>{`${e.storyIds?.length ?? 0} tickets`}</Chip></span>}>
                     {e.goal && <p className="text-[13px]">{e.goal}</p>}
                     <p className="mt-1 font-mono text-xs text-muted-foreground">{e.baseBranch ? `base ${e.baseBranch}` : "no base branch yet"}</p>
                   </PanelCard>
@@ -84,7 +84,7 @@ export function EpicsTab() {
 
 export function ProfilesTab() {
   const agents = useDaemon((s) => s.agents);
-  const projects = useDaemon((s) => s.projects);
+  const projects = useProjects((s) => s.projects);
   const link = useDaemon((s) => s.connection.state);
   const groups = useMemo(() => {
     const by = new Map<string, AgentProfile[]>();

@@ -19,8 +19,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
-/// The tiers loaded from the plugins folder (community modules need the owner's modules.json allow list: not yet).
-pub const TIERS: &[&str] = &["official", "core"];
+/// The tiers loaded from the plugins folder. A community module loads only with the grants the owner lists for it in
+/// [ALLOW_FILE] (the plugin host refuses it otherwise, and always refuses what a community module may never do).
+pub const TIERS: &[&str] = &["official", "core", "community"];
+/// The tiers whose manifests the daemon trusts for its own declarations (account providers): never community.
+pub const TRUSTED_TIERS: &[&str] = &["official", "core"];
+/// PLUGIN-GAPS-1: the owner's grants for community modules, in the state dir:
+/// `{"<Module>": {"allow": ["daemon.code", "daemon.tool", "daemon.import.http", ...]}}`. Read at start.
+pub const ALLOW_FILE: &str = "modules.json";
 /// Plugin settings (`<Module>.key` -> value), until the settings unit moves.
 pub const SETTINGS_FILE: &str = "plugin-settings.json";
 /// The longest a plugin's outbound HTTP call may take when it names no timeout.
@@ -580,18 +586,47 @@ pub struct DaemonServices {
     db: Arc<Mutex<rusqlite::Connection>>,
     composed: OnceLock<Weak<Composed>>,
     http: OnceLock<Result<ureq::Agent, String>>,
+    http_manual: OnceLock<Result<ureq::Agent, String>>,
 }
 
 impl DaemonServices {
     /// One agent for every plugin call, over the system TLS (Windows SChannel).
     fn agent(&self) -> Result<&ureq::Agent, String> {
-        self.http
-            .get_or_init(|| {
-                let tls = native_tls::TlsConnector::new().map_err(|e| format!("no TLS for plugin HTTP calls: {e}"))?;
-                Ok(ureq::AgentBuilder::new().tls_connector(Arc::new(tls)).build())
-            })
-            .as_ref()
-            .map_err(|e| e.clone())
+        Self::agent_in(&self.http, true)
+    }
+    /// The same over an agent that never follows a redirect (the plugin host checks each hop itself).
+    fn agent_manual(&self) -> Result<&ureq::Agent, String> {
+        Self::agent_in(&self.http_manual, false)
+    }
+    fn agent_in(cell: &OnceLock<Result<ureq::Agent, String>>, follow: bool) -> Result<&ureq::Agent, String> {
+        cell.get_or_init(|| {
+            let tls = native_tls::TlsConnector::new().map_err(|e| format!("no TLS for plugin HTTP calls: {e}"))?;
+            let b = ureq::AgentBuilder::new().tls_connector(Arc::new(tls));
+            Ok(if follow { b } else { b.redirects(0) }.build())
+        })
+        .as_ref()
+        .map_err(|e| e.clone())
+    }
+
+    fn send_with(agent: &ureq::Agent, req: HttpRequest) -> Result<HttpResponse, String> {
+        let timeout = req.timeout_ms.map(u64::from).unwrap_or(HTTP_TIMEOUT_MS);
+        let mut r = agent.request(&req.method, &req.url).timeout(Duration::from_millis(timeout));
+        for (k, v) in &req.headers {
+            r = r.set(k, v);
+        }
+        let resp = match &req.body {
+            Some(b) => r.send_bytes(b),
+            None => r.call(),
+        };
+        let resp = match resp {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => return Err(e.to_string()),
+        };
+        let status = resp.status();
+        let headers = resp.headers_names().into_iter().filter_map(|n| resp.header(&n).map(|v| (n.clone(), v.to_string()))).collect();
+        let mut body = Vec::new();
+        resp.into_reader().take(64 * 1024 * 1024).read_to_end(&mut body).map_err(|e| e.to_string())?;
+        Ok(HttpResponse { status, headers, body })
     }
 
     fn save_settings(&self, s: &BTreeMap<String, String>) -> Result<(), String> {
@@ -605,7 +640,7 @@ impl HostServices for DaemonServices {
         crate::build_env::current()
     }
     fn log(&self, module: &str, level: LogLevel, line: &str) {
-        eprintln!("[plugin:{module}] {level:?} {line}");
+        infantry_core::ilog!(info, "[plugin:{module}] {level:?} {line}");
     }
     fn setting_get(&self, key: &str) -> Option<String> {
         self.settings.lock().unwrap().get(key).cloned()
@@ -630,9 +665,17 @@ impl HostServices for DaemonServices {
     }
     fn frame_request(&self, module: &str, frame: Frame, caller: Option<&CallContext>, as_owner: bool, _timeout_ms: u32) -> Result<Frame, String> {
         let c = self.composed.get().and_then(Weak::upgrade).ok_or("the daemon is still starting")?;
-        let max_depth = self.setting_get(super::scope::MAX_DEPTH_KEY).and_then(|v| v.trim().parse().ok()).unwrap_or(super::scope::MAX_DEPTH);
+        // GUARD-SCOPE-2 (b): the app setting, the one source the MCP and /ws paths read (not the plugin host's settings file).
+        let max_depth = super::scope::max_depth(self.app_setting(super::scope::MAX_DEPTH_KEY).map(serde_json::Value::String).as_ref(), None);
         if let Some(why) = super::scope::refusal(&frame.r#type, &frame.data, frame.session_id.as_deref(), caller, &c.daemon.records(), max_depth) {
             return Err(why);
+        }
+        if let Some(why) = super::scope::owner_frame_refusal(&frame.r#type, &frame.data, frame.session_id.as_deref(), &c.daemon.records()) {
+            return Err(why);
+        }
+        // PLAN-MODE-1: a plugin (or a script through it) never switches plan mode; the owner's own client does.
+        if frame.r#type == infantry_protocol::frames::SESSION_MODE {
+            return Err("session_mode refused: only the owner switches plan mode".into());
         }
         // `account_token`: answered here, never through the frame registry, so the module is the host's (the manifest id)
         // and no client can name another. The provider decides by its `consumers`.
@@ -646,7 +689,12 @@ impl HostServices for DaemonServices {
         // send with the vault's owner authority are the read, write and clear of ITS OWN secret, pinned to the calling module.
         let own_secret = [infantry_protocol::frames::PLUGIN_SECRET_GET, infantry_protocol::frames::PLUGIN_SECRET_SET, infantry_protocol::frames::PLUGIN_SECRET_CLEAR].contains(&frame.r#type.as_str());
         let data = if own_secret { super::scope::own_secret_request(&frame.r#type, module, &frame.data)? } else { frame.data };
-        let owner = as_owner || own_secret;
+        // SETTINGS-EVENT-1 (plan 5c): a settings write the OWNER's own client asked for (the owner's MCP
+        // `infantry_settings_set`) carries the owner's authority, as the same write from the UI does. An agent caller,
+        // or a plugin acting on its own, stays a non-owner, so owner-only keys stay refused to them.
+        let owner_settings_write = [super::settings::SETTINGS_SET, infantry_protocol::frames::CONFIG_SET].contains(&frame.r#type.as_str())
+            && caller.is_some_and(|c| c.caller.owner && !c.caller.agent);
+        let owner = as_owner || own_secret || owner_settings_write;
         let _rt = self.handle.enter();
         let mut env = Envelope::new(frame.r#type.clone(), data);
         env.session_id = frame.session_id;
@@ -684,32 +732,48 @@ impl HostServices for DaemonServices {
         self.bus.emit(name, v);
         Ok(NamedEvent { name: name.into(), payload: payload.into(), source: module.into(), id, cause_id: cause_id.unwrap_or_default().into(), ..Default::default() })
     }
-    fn broadcast(&self, _module: &str, r#type: &str, data: &str) {
-        self.bus.publish(Envelope::new(r#type, data));
+    fn broadcast(&self, module: &str, r#type: &str, data: &str) {
+        // PLUGIN-BROADCAST-1: the host already scoped the type; the envelope names the module that pushed it.
+        let mut env = Envelope::new(r#type, data);
+        env.origin = Some(infantry_protocol::MessageOrigin::System { kind: format!("plugin:{module}") });
+        self.bus.publish(env);
     }
     fn http_send(&self, _module: &str, req: HttpRequest) -> Result<HttpResponse, String> {
-        let timeout = req.timeout_ms.map(u64::from).unwrap_or(HTTP_TIMEOUT_MS);
-        let mut r = self.agent()?.request(&req.method, &req.url).timeout(Duration::from_millis(timeout));
-        for (k, v) in &req.headers {
-            r = r.set(k, v);
-        }
-        let resp = match &req.body {
-            Some(b) => r.send_bytes(b),
-            None => r.call(),
-        };
-        let resp = match resp {
-            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
-            Err(e) => return Err(e.to_string()),
-        };
-        let status = resp.status();
-        let headers = resp.headers_names().into_iter().filter_map(|n| resp.header(&n).map(|v| (n.clone(), v.to_string()))).collect();
-        let mut body = Vec::new();
-        resp.into_reader().take(64 * 1024 * 1024).read_to_end(&mut body).map_err(|e| e.to_string())?;
-        Ok(HttpResponse { status, headers, body })
+        Self::send_with(self.agent()?, req)
+    }
+    fn http_send_no_redirect(&self, _module: &str, req: HttpRequest) -> Result<HttpResponse, String> {
+        Self::send_with(self.agent_manual()?, req)
+    }
+    fn http_send_pinned(&self, _module: &str, req: HttpRequest, addrs: &[std::net::SocketAddr]) -> Result<HttpResponse, String> {
+        Self::send_with(&pinned_agent(addrs.to_vec())?, req)
     }
     fn db(&self) -> Arc<Mutex<rusqlite::Connection>> {
         self.db.clone()
     }
+}
+
+/// HTTP-REBIND-1: a no-redirect agent whose resolver answers only `addrs` (what the host checked), so ureq never
+/// looks the name up again; the URL keeps the name, so TLS SNI, the certificate check and Host stay the name's.
+fn pinned_agent(addrs: Vec<std::net::SocketAddr>) -> Result<ureq::Agent, String> {
+    let tls = native_tls::TlsConnector::new().map_err(|e| format!("no TLS for plugin HTTP calls: {e}"))?;
+    Ok(ureq::AgentBuilder::new().tls_connector(Arc::new(tls)).redirects(0).resolver(move |_netloc: &str| Ok(addrs.clone())).build())
+}
+
+/// The owner's community grants ([ALLOW_FILE]): module id -> the grants it lists. A missing or unreadable file grants nothing.
+pub fn read_allow(state_dir: &Path) -> BTreeMap<String, Vec<String>> {
+    let Some(v) = std::fs::read_to_string(state_dir.join(ALLOW_FILE)).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return BTreeMap::new() };
+    let Some(o) = v.as_object() else { return BTreeMap::new() };
+    o.iter()
+        .map(|(id, m)| (id.clone(), m.get("allow").and_then(|a| a.as_array()).into_iter().flatten().filter_map(|g| g.as_str().map(|g| g.trim().to_string())).filter(|g| !g.is_empty()).collect()))
+        .collect()
+}
+
+/// SVC-FIX-7: `limits.plugins.maxDeclaredTimeoutMs` as `settings_set` stores it (the settings table, like the other
+/// `limits.*` keys); the old plugin-settings.json value is only a fallback. 0 / unparsable = the built-in default.
+fn declared_timeout_cap(services: &dyn HostServices) -> Option<u64> {
+    const KEY: &str = "limits.plugins.maxDeclaredTimeoutMs";
+    let parse = |v: String| v.trim().trim_matches('"').parse::<u64>().ok().filter(|v| *v > 0);
+    services.app_setting(KEY).and_then(parse).or_else(|| services.setting_get(KEY).and_then(parse))
 }
 
 /// A folder's module id and declared frames, when its manifest has a daemon half.
@@ -724,10 +788,12 @@ fn daemon_half(dir: &Path) -> Option<(String, Vec<String>)> {
 /// Starts the host and loads every installed daemon half; None when there is no plugins folder or the host failed.
 pub fn start(state_dir: &Path, dir: Option<PathBuf>, bus: EventBus, handle: tokio::runtime::Handle, disabled: Arc<Disabled>, install: InstallSeam) -> Option<Plugins> {
     let dir = dir.filter(|d| d.is_dir())?;
+    // The embedded daemon (desktop app) never runs the distribution main: set the loader error mode here too, before any helper spawns.
+    crate::loader_errors::fail_fast();
     // The bootstrap plugin is the way in while nothing else is installed: the owner's disabled mark does not apply then.
     if let Some(id) = install.config.bootstrap.as_deref().filter(|id| disabled.contains(id) && installer::bootstrap_active(&dir, id, install.config.ui_plugin.as_deref())) {
         if let Err(e) = disabled.set(id, false) {
-            eprintln!("[infantry] bootstrap plugin {id} stays disabled: {e}");
+            infantry_core::ilog!(info, "[infantry] bootstrap plugin {id} stays disabled: {e}");
         }
     }
     let db = match rusqlite::Connection::open(state_dir.join("infantry.db")) {
@@ -736,7 +802,7 @@ pub fn start(state_dir: &Path, dir: Option<PathBuf>, bus: EventBus, handle: toki
             c
         }
         Err(e) => {
-            eprintln!("[infantry] plugins off: infantry.db ({e})");
+            infantry_core::ilog!(info, "[infantry] plugins off: infantry.db ({e})");
             return None;
         }
     };
@@ -749,18 +815,22 @@ pub fn start(state_dir: &Path, dir: Option<PathBuf>, bus: EventBus, handle: toki
         db: Arc::new(Mutex::new(db)),
         composed: OnceLock::new(),
         http: OnceLock::new(),
+        http_manual: OnceLock::new(),
     });
     let mut limits = infantry_plugin_host::HostLimits::default();
-    if let Some(ms) = services.settings.lock().unwrap().get("limits.plugins.maxDeclaredTimeoutMs").and_then(|v| v.trim().parse::<u64>().ok()).filter(|v| *v > 0) {
+    if let Some(ms) = declared_timeout_cap(services.as_ref()) {
         limits.max_declared_timeout_ms = ms;
     }
     let host = match PluginHost::new(services.clone(), limits) {
         Ok(h) => Arc::new(h),
         Err(e) => {
-            eprintln!("[infantry] plugins off: {e}");
+            infantry_core::ilog!(info, "[infantry] plugins off: {e}");
             return None;
         }
     };
+    for (id, allow) in read_allow(state_dir) {
+        host.set_allow(&id, allow);
+    }
     let mut installed = BTreeMap::new();
     for tier in TIERS {
         let Ok(rd) = std::fs::read_dir(dir.join(tier)) else { continue };
@@ -775,7 +845,7 @@ pub fn start(state_dir: &Path, dir: Option<PathBuf>, bus: EventBus, handle: toki
                 continue;
             }
             if let Err(e) = host.load(&m) {
-                eprintln!("[infantry] plugin {} not loaded: {e}", m.display());
+                infantry_core::ilog!(info, "[infantry] plugin {} not loaded: {e}", m.display());
             }
         }
     }
@@ -823,4 +893,44 @@ pub fn attach(p: &Plugins, c: &Arc<Composed>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod allow_tests {
+    use super::*;
+
+    #[test]
+    fn the_community_tier_is_loaded_with_the_owners_grants_and_never_trusted_for_providers() {
+        assert!(TIERS.contains(&"community"));
+        assert!(!TRUSTED_TIERS.contains(&"community"));
+        let dir = std::env::temp_dir().join(format!("infantry-allow-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(read_allow(&dir).is_empty(), "no file grants nothing");
+        std::fs::write(dir.join(ALLOW_FILE), r#"{"Acme_Hello": {"allow": ["daemon.code", " daemon.tool ", ""]}, "Bad": 3}"#).unwrap();
+        let a = read_allow(&dir);
+        assert_eq!(a["Acme_Hello"], vec!["daemon.code".to_string(), "daemon.tool".to_string()]);
+        assert!(a["Bad"].is_empty());
+        std::fs::write(dir.join(ALLOW_FILE), "not json").unwrap();
+        assert!(read_allow(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod declared_cap_tests {
+    use super::*;
+    use infantry_plugin_host::MemoryServices;
+
+    #[test]
+    fn the_cap_comes_from_the_settings_table_first() {
+        const KEY: &str = "limits.plugins.maxDeclaredTimeoutMs";
+        let s = MemoryServices::new();
+        assert_eq!(declared_timeout_cap(&s), None, "nothing set: the built-in default");
+        s.settings.lock().unwrap().insert(KEY.into(), "20000".into());
+        assert_eq!(declared_timeout_cap(&s), Some(20_000), "plugin-settings.json is the fallback");
+        s.app_settings.lock().unwrap().insert(KEY.into(), "90000".into());
+        assert_eq!(declared_timeout_cap(&s), Some(90_000), "what settings_set stores wins");
+        s.app_settings.lock().unwrap().insert(KEY.into(), "0".into());
+        assert_eq!(declared_timeout_cap(&s), Some(20_000), "0 = unset");
+    }
 }

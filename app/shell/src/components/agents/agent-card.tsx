@@ -2,11 +2,14 @@
 // Copyright (c) SuperiorSoft LLC
 // One agent in the sidebar. Selected = amber border + plaid background, drifting while it works; unselected cards have no background pattern.
 import { memo, useState } from "react";
-import { cn } from "@infantry/ui";
+import { cn, statusPillClass } from "@infantry/ui";
 import type { Agent } from "@/mock/types";
 import { AgentAvatar } from "./agent-avatar";
 import { AgentMenu } from "./agent-menu";
-import { ActivityAgo } from "./activity-ago";
+import { ActivityAgo, useNow } from "./activity-ago";
+import { useStaleRunningMinutes } from "./use-stale-running";
+import { staleRunningMinutes } from "@/daemon/agents";
+import { SubtaskProgress } from "@/components/board/subtask-progress";
 import { ProgressLine, SelectedStripes, Tooltip, TooltipContent, TooltipTrigger } from "@infantry/ui";
 
 const running = (since: number) => {
@@ -36,21 +39,30 @@ function BackgroundTag({ tasks }: { tasks: NonNullable<Agent["backgroundTasks"]>
   );
 }
 
-const chipTone: Record<Agent["status"], string> = {
-  working: "border-info/50 text-info",
-  waiting: "border-border text-muted-foreground",
-  "needs-input": "border-warn/60 text-warn",
-  error: "border-danger/60 text-danger",
-  done: "border-ok/50 text-ok",
-  review: "border-warn/40 text-warn",
-  idle: "border-border text-muted-foreground",
-};
+/** PULSE-BORDER-1: the border pulses while a turn runs (not idle, not "idle · N background");
+ *  a stale turn (CARD-STALE-1) adds its red ring on top, so both show as a red ring around a pulsing border. */
+export function cardStateClasses(working: boolean, stale: boolean): string {
+  return cn(working && "border-pulse", stale && "ring-1 ring-danger/50");
+}
+
+/** AGENT-ACTIVITY-1: the card's timer: the agent's newest activity, from this session or another of its sessions. */
+export function cardActivity(agent: Pick<Agent, "activityAt" | "agentActivity">): { at: number; title: string } {
+  const o = agent.agentActivity;
+  if (!o) return { at: agent.activityAt, title: "Last activity" };
+  const ticket = o.ticketId ? ` on ticket ${o.ticketId}${o.ticketTitle ? ` (${o.ticketTitle})` : ""}` : "";
+  return { at: o.at, title: `Last activity of this agent: session ${o.sessionId}${ticket}` };
+}
 
 /** Memoised: a card re-renders only when its own session (or the selection) changed. */
 export const AgentCard = memo(function AgentCard({ agent, selected, onSelect }: { agent: Agent; selected: boolean; onSelect: (id: string) => void }) {
   const working = agent.status === "working";
   const compact = agent.group === "quiet";
   const [menu, setMenu] = useState(false);
+  // CARD-STALE-1: a Running turn with no new activity past the threshold turns the timer red (the timer's meaning is unchanged).
+  const threshold = useStaleRunningMinutes();
+  const now = useNow(working && threshold > 0);
+  const stale = staleRunningMinutes(agent.status, agent.activityAt, now, threshold);
+  const shown = cardActivity(agent);
   return (
     <div className="group/card relative" onContextMenu={(e) => (e.preventDefault(), setMenu(true))}>
     <button
@@ -62,7 +74,10 @@ export const AgentCard = memo(function AgentCard({ agent, selected, onSelect }: 
         "focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
         selected ? "border-warn" : "border-info/25",
         compact && "border",
+        cardStateClasses(working, stale !== null),
       )}
+      data-stale={stale !== null || undefined}
+      data-working={working || undefined}
     >
       {/* Only the selected card gets the plaid; it animates only while the agent is working. */}
       <SelectedStripes active={selected} animate={working} />
@@ -71,7 +86,11 @@ export const AgentCard = memo(function AgentCard({ agent, selected, onSelect }: 
         <div className="min-w-0 flex-1 space-y-1 overflow-hidden">
           <div className="flex min-w-0 items-baseline justify-between gap-2">
             <span className="min-w-0 truncate text-[15px] font-semibold">{agent.name}</span>
-            <span className="shrink-0 text-xs text-muted-foreground" title="Last activity"><ActivityAgo at={agent.activityAt} />
+            <span
+              className={cn("shrink-0 text-xs", stale !== null ? "font-medium text-danger" : "text-muted-foreground")}
+              title={stale !== null ? `Running ${stale} min without a new turn` : shown.title}
+              data-testid="card-timer"
+            ><ActivityAgo at={stale !== null ? agent.activityAt : shown.at} />
           </span>
           </div>
 
@@ -90,9 +109,11 @@ export const AgentCard = memo(function AgentCard({ agent, selected, onSelect }: 
           )}
           {agent.progress !== undefined && !compact && <ProgressLine value={agent.progress} className="my-1.5" />}
 
+          {agent.ticketRef && <SubtaskProgress ticketId={agent.ticketRef} short className="my-1" />}
+
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 overflow-hidden text-xs">
             <span className={cn("shrink-0 font-medium", agent.roleId === "pm" ? "text-warn" : "text-info")}>{agent.roleId}</span>
-            <span className={cn("shrink-0 rounded-full border px-1.5 text-[10px] leading-4", chipTone[agent.status])}>{agent.status}</span>
+            <span className={cn("shrink-0 rounded-full border px-1.5 text-[10px] leading-4", statusPillClass(agent.status))}>{agent.status}</span>
             {agent.backgroundTasks && <BackgroundTag tasks={agent.backgroundTasks} />}
             <span className="min-w-0 max-w-full truncate font-mono text-[10px] text-muted-foreground">{agent.sessionId}</span>
             {agent.projectName && <span className="min-w-0 max-w-full truncate text-foreground/80">{agent.projectName}</span>}

@@ -33,12 +33,17 @@ pub const BUILTIN_ALIASES: &[(&str, &str)] = &[
     ("progress", "infantry_progress"),
     ("chat_note", "infantry_chat_note"),
     ("chat_image", "infantry_chat_image"),
-    ("session_read", "infantry_session_read"),
     ("session_act", "infantry_session_act"),
-    ("notice_suppress", "infantry_notice_suppress"),
     ("notify", "infantry_notify"),
+    // PARITY-AUDIT-1 #15.
+    ("notification_post", "infantry_notification_post"),
+    ("notify_milestone", "infantry_notify_milestone"),
     ("spawn", "infantry_spawn"),
     ("prompt_answer", "infantry_prompt_answer"),
+    // PARITY-AUDIT-1 #10.
+    ("session_read", "infantry_session_read"),
+    ("emit", "infantry_event_emit"),
+    ("capability_call", CAPABILITY_CALL),
 ];
 
 /// The shipped alias table (short name to tool name), used while the `scripting.aliases` setting is unset. Equal to the default the
@@ -56,7 +61,6 @@ pub const DEFAULT_ALIASES: &[(&str, &str)] = &[
     ("ticket_update", "infantry_ticket_update"),
     ("ticket_create", "infantry_ticket_create"),
     ("board", "infantry_board"),
-    ("emit", "infantry_event_emit"),
     ("secret_render", "infantry_secret_render"),
 ];
 

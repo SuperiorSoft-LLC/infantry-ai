@@ -24,11 +24,14 @@ pub const RELATED_MAX_FILES: usize = 3;
 pub const LEDGER_RUNS: usize = 5;
 pub const LEDGER_COMMENTS: usize = 8;
 
-pub const FINISH_LINE: &str = "WHEN YOU ARE FINISHED: post a done comment (`infantry ticket comment <id> --kind done \"<summary>\"`: \
-the commit sha, what changed, what you tested and did not test, any problem, and a line 'Files read: <paths>'), \
-then run `infantry ticket move <id> done`. The board then starts the next ticket of your lane. Then stop.";
+pub const FINISH_LINE: &str = "WHEN YOU ARE FINISHED: finish with ONE done comment that also completes the ticket \
+(`infantry ticket comment <id> --kind done --complete \"<summary>\"`, MCP: infantry_ticket_comment kind=done complete=true): \
+the commit sha, what changed, what you tested and did not test, any problem, and a line 'Files read: <paths>'. \
+It moves the ticket to done in the same step; no separate move is needed. The board then starts the next ticket of your lane. Then stop. \
+If any item of the ticket is not finished or not proven: do NOT complete; post kind issue listing the finished and unfinished items and what blocks each. A ticket is done only when every item is proven.";
 
-pub const BLOCKED_LINE: &str = "If you are blocked, leave the ticket in_progress and post an issue comment saying what blocks you \
+pub const BLOCKED_LINE: &str = "If you are blocked, leave the ticket in_progress and post an issue comment saying what blocks you, \
+or what is only partly done (the items finished and not finished) \
 (pending is set by the daemon from a blocked_by link; a move there by hand is refused).";
 
 /// A composed brief.
@@ -45,6 +48,8 @@ pub struct BriefInput<'a> {
     pub links: &'a [LinkRow],
     pub runs: &'a [RunRow],
     pub comments: &'a [Comment],
+    /// SUBTASKS-1: the ticket's steps (empty = the plain finish line and the numbered-list fallback).
+    pub subtasks: &'a [crate::subtasks::Subtask],
     pub role: Option<&'a str>,
     pub agent_id: Option<&'a str>,
     pub agent_name: Option<&'a str>,
@@ -52,6 +57,8 @@ pub struct BriefInput<'a> {
     pub report_to: Option<String>,
     /// The ticket's linked-tasks switch, resolved.
     pub include_linked: bool,
+    /// TICKET-FILES: the recorded files of a ticket (the board's `ticket_files` rows); None = ask the host.
+    pub ticket_files: Option<&'a dyn Fn(&str) -> Vec<String>>,
 }
 
 /// The description without its stored RELATED block (the live one replaces it).
@@ -97,7 +104,7 @@ fn linked<'a>(id: &str, links: &'a [LinkRow]) -> Vec<(String, &'a str)> {
 }
 
 /// The live RELATED block: linked tickets first, then the ticket's series, each with its top files.
-pub fn related_block(env: &dyn BoardEnv, row: &TicketRow, rows: &HashMap<String, TicketRow>, links: &[LinkRow]) -> Option<String> {
+pub fn related_block(env: &dyn BoardEnv, row: &TicketRow, rows: &HashMap<String, TicketRow>, links: &[LinkRow], files_of: Option<&dyn Fn(&str) -> Vec<String>>) -> Option<String> {
     if opted_out(&row.description) {
         return None;
     }
@@ -131,7 +138,10 @@ pub fn related_block(env: &dyn BoardEnv, row: &TicketRow, rows: &HashMap<String,
         entries.len()
     )];
     for (r, why) in entries {
-        let files = env.ticket_files(&r.id);
+        let mut files = files_of.map(|f| f(&r.id)).unwrap_or_default();
+        if files.is_empty() {
+            files = env.ticket_files(&r.id);
+        }
         let shown: Vec<&str> = files.iter().take(RELATED_MAX_FILES).map(String::as_str).collect();
         let more = files.len().saturating_sub(shown.len());
         let mut line = format!("- {} \"{}\" [{}] ({why})", r.id, take(&one_line(&r.title), 80), r.status);
@@ -194,7 +204,11 @@ pub fn compose(env: &dyn BoardEnv, input: &BriefInput<'_>) -> Brief {
         team.push_str(&format!("\nYou report to {r} (`infantry send starter \"<message>\"`)."));
     }
     team.push('\n');
-    team.push_str(&FINISH_LINE.replace("<id>", &row.id));
+    // SUBTASKS-1: a ticket with steps closes itself when the last one is done.
+    let finish = if input.subtasks.is_empty() { FINISH_LINE } else { crate::subtasks::FINISH_LINE_SUBTASKS };
+    team.push_str(&finish.replace("<id>", &row.id));
+    team.push('\n');
+    team.push_str(crate::overlap_rule::OVERLAP_LINE);
     sections.push(("team".into(), team));
     if let Some(i) = env.instructions(input.role, input.agent_id, row.project_id.as_deref()).filter(|i| !i.trim().is_empty()) {
         sections.push(("instructions".into(), i));
@@ -213,9 +227,12 @@ pub fn compose(env: &dyn BoardEnv, input: &BriefInput<'_>) -> Brief {
             sections.push((source, text));
         }
     }
-    let related = related_block(env, row, input.rows, input.links);
+    let related = related_block(env, row, input.rows, input.links, input.ticket_files);
     let description = if related.is_some() { strip_related(&row.description) } else { row.description.as_str() };
     sections.push(("ticket".into(), format!("{}\n\n{}", row.title, description)));
+    if !input.subtasks.is_empty() {
+        sections.push(("subtasks".into(), crate::subtasks::brief_section(&row.id, input.subtasks)));
+    }
     // PIPE-BRIEF-1: a ticket with no DONE-report instruction of its own gets the host's standard block.
     if !has_done_report(&row.title, &row.description) {
         if let Some(b) = env.done_report_block(row.project_id.as_deref()).filter(|b| !b.trim().is_empty()) {

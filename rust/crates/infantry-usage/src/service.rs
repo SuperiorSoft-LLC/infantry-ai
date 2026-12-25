@@ -39,7 +39,7 @@ pub struct UsageDeps {
 
 impl UsageDeps {
     pub fn new(state_dir: impl Into<PathBuf>, worker_meters: WorkerMeters) -> Self {
-        UsageDeps { state_dir: state_dir.into(), store: None, worker_meters, limits: None, clock: util::system_clock(), log: Arc::new(|m| eprintln!("{m}")) }
+        UsageDeps { state_dir: state_dir.into(), store: None, worker_meters, limits: None, clock: util::system_clock(), log: Arc::new(|m| infantry_core::ilog!(info, "{m}")) }
     }
 }
 
@@ -62,7 +62,12 @@ pub struct UsageService {
     bus: Arc<Mutex<Option<EventBus>>>,
     /// The job watcher's counters for the meter report (`watch`), set by the composition root.
     watch_counts: std::sync::OnceLock<Arc<dyn Fn() -> Value + Send + Sync>>,
+    /// Credential resolution for data-driven balance descriptors (env + vault + files).
+    creds: Arc<crate::balance::CredentialSources>,
 }
+
+/// The bus event the daemon's `settings_set` emits (`{"key": ...}`).
+pub const SETTINGS_CHANGED_EVENT: &str = "settings.changed";
 
 fn file_in(dir: &Path, name: &str) -> PathBuf {
     dir.join(name)
@@ -74,11 +79,18 @@ impl UsageService {
         let config = UsageConfig::new(store);
         let injected = deps.limits.is_some();
         let limits = deps.limits.unwrap_or_else(|| Arc::new(LimitService::from_env()));
+        let creds = crate::balance::CredentialSources::new(|k| crate::credentials::process_env(k), crate::credentials::user_home());
         // Only the real network sources are gated; an injected (fake) meter is what a test daemon uses for usage.
         if !injected {
             let c = config.clone();
             let default_on = crate::config::default_poll_on(&deps.state_dir, &crate::credentials::process_env);
             limits.set_poll_gate(Arc::new(move || c.poll_enabled(default_on)));
+            // Data-driven `reup_balance` sources from the shipped descriptor file merged with `usage.providers`.
+            let d = config.clone();
+            let http: Arc<dyn crate::limits::LimitHttp> = Arc::new(crate::limits::UreqHttp::new());
+            let cache = Arc::new(crate::balance::LocalSpendCache::default());
+            let src_creds = creds.clone();
+            limits.set_extra_sources(Arc::new(move || crate::balance::sources_from_descriptors(&d.descriptors(), http.clone(), src_creds.clone(), cache.clone())));
         }
         {
             let c = config.clone();
@@ -140,6 +152,7 @@ impl UsageService {
             fit_cache: Mutex::new(None),
             bus,
             watch_counts: std::sync::OnceLock::new(),
+            creds,
         });
         svc
     }
@@ -148,15 +161,26 @@ impl UsageService {
         (self.clock)()
     }
 
+    /// Wire the daemon's vault lookup for descriptor credentials (a secret name -> value).
+    pub fn set_secret_resolver(&self, f: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>) {
+        self.creds.set_secret(f);
+    }
+
+    fn finalize(&self, mut r: UsageReport) -> UsageReport {
+        let now = self.now();
+        crate::balance::finalize_report(&mut r, &self.config.balance_overrides(), now);
+        r
+    }
+
     /// The report from the last live read (never blocks; a stale cache refreshes in the background).
     pub fn report(&self) -> UsageReport {
-        self.pacing.report()
+        self.finalize(self.pacing.report())
     }
 
     /// A fresh live read first (`usage_get` with `force`; inside the manual floor the cache answers). Blocks on HTTP.
     pub fn report_fresh(&self, force: bool) -> UsageReport {
         let l = self.limits.snapshot(force);
-        self.pacing.report_from(&l)
+        self.finalize(self.pacing.report_from(&l))
     }
 
     pub fn set(&self, req: &UsageSet) -> Result<UsageReport, String> {
@@ -266,7 +290,7 @@ impl UsageService {
         }
         let now = self.now();
         let m = meter.trim().to_lowercase();
-        let base = UsageSet { meter: m.clone(), manual_percent: None, manual_resets_at: None, clear_manual: false, override_workers: None, override_until: None, clear_override: false, rule: None };
+        let base = UsageSet { meter: m.clone(), manual_percent: None, manual_resets_at: None, clear_manual: false, override_workers: None, override_until: None, clear_override: false, rule: None, balance_left: None, balance_spent: None, balance_currency: None, balance_until: None, clear_balance: false };
         let v = value.trim().to_lowercase();
         if v == "clear" {
             self.config.apply(&UsageSet { clear_override: true, ..base }, now)?;
@@ -329,6 +353,17 @@ impl UsageService {
 
     // ---- background ----
 
+    /// Pushes a fresh `usage_report` to every client now (no-op before [`UsageService::start_background`]). Call it when a
+    /// ticket worker starts or ends, so a client's "N of M workers running" line follows the start gate's count instead
+    /// of the last limits refresh.
+    pub fn publish_report(&self) {
+        let bus = self.bus.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(b) = bus {
+            let r = self.report();
+            b.publish(self.report_envelope(&r));
+        }
+    }
+
     /// Frames the background work pushes: `usage_report` after every refresh, `limits` alongside it.
     pub fn report_envelope(&self, report: &UsageReport) -> Envelope {
         Envelope::new(frames::USAGE_REPORT, serde_json::to_string(report).unwrap_or_default())
@@ -347,6 +382,22 @@ impl UsageService {
             m.set_on_recorded(Arc::new(move || {
                 b.emit("usage.meter.recorded", Value::Null);
             }));
+        }
+        // PACE-UNIFY-1: a `usage.*` setting written through settings_set reaches the Usage panel at once.
+        {
+            let (me, b, mut rx) = (Arc::downgrade(self), bus.clone(), bus.subscribe_events());
+            let _ = std::thread::Builder::new().name("infantry-usage-settings".into()).spawn(move || loop {
+                match rx.blocking_recv() {
+                    Ok(ev) if ev.name == SETTINGS_CHANGED_EVENT && ev.payload["key"].as_str().is_some_and(|k| k.starts_with("usage.")) => {
+                        let Some(s) = me.upgrade() else { break };
+                        b.publish(s.report_envelope(&s.report()));
+                    }
+                    // A lagged receiver keeps reading; a closed bus (every sender gone) or a dropped service ends it.
+                    Ok(_) if me.strong_count() > 0 => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) if me.strong_count() > 0 => {}
+                    _ => break,
+                }
+            });
         }
         let (me, b) = (Arc::downgrade(self), bus.clone());
         let read_me = me.clone();
@@ -396,5 +447,34 @@ impl UsageService {
         for mut t in self.tickers.lock().unwrap_or_else(|p| p.into_inner()).drain(..) {
             t.stop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::MemoryStore;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_worker_start_pushes_a_report_with_the_running_count() {
+        let dir = std::env::temp_dir().join(format!("infantry-usage-push-{}", std::process::id()));
+        let workers = Arc::new(AtomicUsize::new(0));
+        let w = workers.clone();
+        let mut deps = UsageDeps::new(&dir, Arc::new(move || vec!["claude".to_string(); w.load(Ordering::SeqCst)]));
+        deps.store = Some(Arc::new(MemoryStore::default()));
+        let svc = UsageService::open(deps);
+        svc.publish_report(); // before the bus is known: nothing to push, no panic
+        let bus = EventBus::new(16);
+        let mut rx = bus.subscribe();
+        svc.start_background(bus);
+        workers.store(1, Ordering::SeqCst);
+        svc.publish_report();
+        let env = rx.try_recv().expect("a usage_report is pushed when a worker starts");
+        assert_eq!(env.r#type, frames::USAGE_REPORT);
+        let r: UsageReport = serde_json::from_str(&env.data).unwrap();
+        assert_eq!(r.meters.iter().find(|m| m.meter == "claude").map(|m| m.running), Some(1));
+        svc.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -8,8 +8,8 @@
 //   Sites    `sites_list` (Infantry_Sites' `infantry_sites_list`): hosting servers, read-only
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, Globe, GitPullRequest, Plug, Server } from "lucide-react";
-import { accountProviders, accountState, cardChip, flowView, hubView, NO_PROVIDERS_TEXT, servicePages, shouldOpenApproval, signOutConfirm, type ServicePage, manageUrl, serverStatus, settingKey, shownAnswer, siteDate, SITES_REFRESH_DEFAULT, SITES_REFRESH_KEY, SITES_REFRESH_NODE, startAutoRefresh, reviewQueue, signInBody, signInTracker, signInUri, signOutBody, type AccountProvider, type McpServerView } from "@infantry/client";
-import { AppDialog, Button, Chip, EmptyState, PanelCard, Switch } from "@infantry/ui";
+import { accountProviders, accountState, cardChip, SEPARATE_SIGN_IN_TEXT, flowView, hubView, NO_PROVIDERS_TEXT, servicePages, shouldOpenApproval, signOutConfirm, planNotice, type ServicePage, manageUrl, serverStatus, settingKey, shownAnswer, siteDate, sitesSignIn, SITES_REFRESH_DEFAULT, SITES_REFRESH_KEY, SITES_REFRESH_NODE, startAutoRefresh, reviewQueue, signInBody, signInTracker, signInUri, signOutBody, type AccountProvider, type McpServerView } from "@infantry/client";
+import { Button, Chip, EmptyState, PanelCard, Switch, ConfirmDialog } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
 import { TabPage } from "@/components/tabs/tab-page";
 import { ago, RefusalBanner } from "@/components/knowledge/parts";
@@ -136,8 +136,9 @@ function useRefreshSeconds(): number {
   return typeof v === "number" && v >= 0 ? v : SITES_REFRESH_DEFAULT;
 }
 
-/** Hosting servers: follows the server's state on its own (no create, start, stop or delete here: those are on the website). */
-export function SitesPanel() {
+/** Hosting servers: follows the server's state on its own (no create, start, stop or delete here: those are on the website).
+ * [p] is the provider this page belongs to: its sign-in state is the truth the page shows (the same words as the card). */
+export function SitesPanel({ p }: { p?: AccountProvider }) {
   const store = probeStore("sites_list");
   useQueryOnOpen(store);
   const live = useQuery(store, (s) => s.data);
@@ -162,7 +163,9 @@ export function SitesPanel() {
   }, [store, seconds]);
   const { data, error, stale } = shownAnswer(live, refusal, good?.data ?? null);
   const servers = list(data, "servers");
-  const account = accountState(data);
+  const signIn = sitesSignIn(p?.signIn ?? null, live, refusal);
+  // The sign-in line replaces the plugin's own signed_out / unavailable chip: one state, never two.
+  const account = signIn ? null : accountState(data);
   const url = manageUrl(data);
   const reclaim = siteDate(data?.reclaimableUntil);
   return (
@@ -178,7 +181,29 @@ export function SitesPanel() {
           <RefreshButton store={store} />
         </span>
       </div>
-      {stale && error && (
+      {signIn && (
+        <div className="space-y-1.5 text-[13px]" role="status" aria-label="Sign-in state">
+          <div className="flex items-center gap-2">
+            <Chip tone={signIn.tone}>{signIn.label}</Chip>
+            {signIn.action === "retry" && (
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => {
+                  accountStore().getState().refresh();
+                  store.getState().refresh();
+                }}
+              >
+                Retry
+              </Button>
+            )}
+          </div>
+          {signIn.text && <p className="text-xs text-muted-foreground">{signIn.text}</p>}
+          {/* The page asks for a sign-in: the card's device flow, even when the daemon still lists one (a refused token). */}
+          {signIn.action === "sign_in" && p && <SignIn p={{ ...p, signedIn: false }} />}
+        </div>
+      )}
+      {stale && error && !signIn && (
         <p role="status" className="rounded-lg border border-destructive/40 p-2 text-xs text-destructive">
           Could not refresh: {error}. Showing the list from {good ? ago(good.at) : "earlier"}.
         </p>
@@ -196,7 +221,7 @@ export function SitesPanel() {
             )}
             {reclaim && <p className="text-xs text-muted-foreground">Reclaimable until {reclaim}</p>}
             {servers.length === 0 ? (
-              !account && <EmptyState icon={<Globe className="size-6" />} title={str(data, "message") ?? "No servers"} />
+              !account && !signIn && <EmptyState icon={<Globe className="size-6" />} title={str(data, "message") ?? "No servers"} />
             ) : (
               <ul className="space-y-2">
                 {servers.map((sv, i) => {
@@ -269,12 +294,33 @@ function SignIn({ p }: { p: AccountProvider }) {
           <Chip tone={flow.tone}>{flow.label}</Chip>
           {flow.detail && <p className="text-xs text-muted-foreground">{flow.detail}</p>}
           {flow.code && <p className="font-mono text-base font-semibold tracking-widest">{flow.code}</p>}
+          {flow.pending && p.flow?.verificationUri && (
+            <Button variant="link" size="sm" className="h-auto p-0" onClick={() => void host.openExternal(p.flow!.verificationUri!).catch(() => undefined)}>
+              Open the approval page again
+            </Button>
+          )}
         </div>
       )}
       <Button size="sm" disabled={!!flow?.pending} onClick={start}>
         {flow && !flow.pending ? "Try again" : "Sign in"}
       </Button>
     </div>
+  );
+}
+
+/** A signed-in account without an active plan: says so and links to the provider's plans page. */
+function PlanNotice({ p, boxed }: { p: AccountProvider; boxed?: boolean }) {
+  const notice = planNotice(p);
+  if (!notice) return null;
+  return (
+    <p role="status" className={boxed ? "rounded-lg border p-2 text-xs" : "text-xs text-muted-foreground"}>
+      {notice}{" "}
+      {p.billingUrl && (
+        <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => void host.openExternal(p.billingUrl!).catch(() => undefined)}>
+          See the plans
+        </Button>
+      )}
+    </p>
   );
 }
 
@@ -309,7 +355,9 @@ function ProviderCard({ p, onOpen }: { p: AccountProvider; onOpen: () => void })
           <Chip mono>{p.plan}</Chip>
         </p>
       )}
+      <PlanNotice p={p} />
       {p.error && <p className="text-xs text-destructive">{p.error}</p>}
+      {!p.signedIn && p.signIn === "expired" && <p className="text-xs text-muted-foreground">{SEPARATE_SIGN_IN_TEXT}</p>}
       {p.signedIn ? (
         <Button className="mt-2" size="sm" onClick={onOpen} aria-label={`Open ${p.name}`}>
           Open
@@ -323,8 +371,8 @@ function ProviderCard({ p, onOpen }: { p: AccountProvider; onOpen: () => void })
 }
 
 /** What a dashboard page (a service's `section`) draws. The one place the app names a section. */
-const SECTION_VIEWS: Record<string, () => ReactNode> = {
-  "infantry.sites": () => <SitesPanel />,
+const SECTION_VIEWS: Record<string, (p: AccountProvider) => ReactNode> = {
+  "infantry.sites": (p) => <SitesPanel p={p} />,
 };
 
 /** A connected service's dashboard inside the Services tab: back, name, chip, plan notice, Sign out, a left menu (hidden with one page) and the page. */
@@ -335,8 +383,8 @@ function ServiceDashboard({ p, pages, onBack }: { p: AccountProvider; pages: Ser
   const shown = pages.find((x) => x.id === page) ?? pages[0];
   const chip = cardChip(p);
   const confirm = signOutConfirm(p.name);
-  const notice = p.plan && /past_due|canceled/i.test(p.plan) ? `Your plan is ${p.plan.replace("_", " ")}.` : null;
-  const body = shown ? (SECTION_VIEWS[shown.section]?.() ?? <EmptyState icon={<Server className="size-6" />} title={`${shown.name} has no page in this app`} />) : <EmptyState icon={<Server className="size-6" />} title="This service has no pages yet" />;
+  const notice = planNotice(p);
+  const body = notice ? <EmptyState icon={<Server className="size-6" />} title={notice} /> : shown ? (SECTION_VIEWS[shown.section]?.(p) ?? <EmptyState icon={<Server className="size-6" />} title={`${shown.name} has no page in this app`} />) : <EmptyState icon={<Server className="size-6" />} title="This service has no pages yet" />;
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -346,15 +394,13 @@ function ServiceDashboard({ p, pages, onBack }: { p: AccountProvider; pages: Ser
         <span className="text-sm font-semibold">{p.name}</span>
         <Chip tone={chip.tone}>{chip.label}</Chip>
         {p.plan && <Chip mono>{p.plan}</Chip>}
-        <Button className="ml-auto" size="sm" variant="outline" onClick={() => setConfirming(true)}>
-          Sign out
-        </Button>
+        {p.signedIn && (
+          <Button className="ml-auto" size="sm" variant="outline" onClick={() => setConfirming(true)}>
+            Sign out
+          </Button>
+        )}
       </div>
-      {notice && (
-        <p role="status" className="rounded-lg border p-2 text-xs">
-          {notice}
-        </p>
-      )}
+      {notice && <PlanNotice p={p} boxed />}
       <div className="flex gap-4">
         {pages.length > 1 && (
           <nav aria-label={`${p.name} pages`} className="w-40 shrink-0 space-y-1">
@@ -367,29 +413,20 @@ function ServiceDashboard({ p, pages, onBack }: { p: AccountProvider; pages: Ser
         )}
         <div className="min-w-0 flex-1">{body}</div>
       </div>
-      <AppDialog
+      <ConfirmDialog
         open={confirming}
-        onOpenChange={setConfirming}
+        onCancel={() => setConfirming(false)}
+        onConfirm={() => {
+          setConfirming(false);
+          store.getState().send("account_sign_out", signOutBody(p.id));
+        }}
         title={confirm.title}
         description={confirm.body}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setConfirming(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={() => {
-                setConfirming(false);
-                store.getState().send("account_sign_out", signOutBody(p.id));
-              }}
-            >
-              Sign out
-            </Button>
-          </>
-        }
+        confirmLabel="Sign out"
+        destructive={false}
       >
         <p className="text-sm">{confirm.body}</p>
-      </AppDialog>
+      </ConfirmDialog>
     </div>
   );
 }

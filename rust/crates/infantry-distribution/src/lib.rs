@@ -40,16 +40,13 @@ fn harness_registry() -> harness::HarnessRegistry {
     ])
 }
 
+/// PATHS-ONE-1: the one default state dir (`infantry_core::paths`).
 fn default_state_dir() -> PathBuf {
-    if let Some(l) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        return STATE_SUBDIR.iter().fold(PathBuf::from(l), |p, s| p.join(s));
-    }
-    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".infantry-rust")
+    infantry_core::paths::default_state_dir_here()
 }
 
 fn fail(msg: String) -> ! {
-    eprintln!("[infantry] refusing to start: {msg}");
+    infantry_core::ilog!(error, "[infantry] refusing to start: {msg}");
     std::process::exit(2);
 }
 
@@ -80,9 +77,41 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
     }
     // BOS-7: an app of BattalionOS only when the OS says so (`BATTALION_CONTRACT`); without it nothing below changes.
     let os_env = os_app::OsEnv::from_env(&auth::env).unwrap_or_else(|e| fail(e));
-    let state_dir = arg("--state-dir").or_else(|| auth::env("INFANTRY_STATE_DIR")).map(PathBuf::from).or_else(|| os_env.as_ref().and_then(|o| o.state_dir.clone())).unwrap_or_else(default_state_dir);
+    let explicit_state = arg("--state-dir").or_else(|| auth::env("INFANTRY_STATE_DIR")).map(PathBuf::from);
+    // TESTENV-2: an explicit data folder other than the OS's own is a normal daemon that inherited BATTALION_*.
+    let os_env = os_env.filter(|o| {
+        let applies = os_app::applies_to(o, explicit_state.as_deref());
+        if !applies {
+            infantry_core::ilog!(info, "[infantry] BATTALION_* present but the state dir was given explicitly and is not the OS's: not running as an OS app");
+        }
+        applies
+    });
+    let state_dir = explicit_state.clone().or_else(|| os_env.as_ref().and_then(|o| o.state_dir.clone())).unwrap_or_else(default_state_dir);
+    // 0.9.2: the folder guard and build root need the OS files folder. An installed app is not told it, so it is derived from the
+    // OS's own settings (`fs.root` in os.json, else the OS default folder when it exists). A value already set always wins.
+    if auth::env(infantry_daemon::build_root::OS_ROOT_ENV).is_none() && std::env::var(infantry_daemon::build_root::OS_ROOT_ENV_FROM_OS).map_or(true, |v| v.trim().is_empty()) {
+        if let Some(app_dir) = os_env.as_ref().and_then(|o| o.app_dir.as_deref()) {
+            let user_home = infantry_core::paths::home(&|k| std::env::var(k).ok());
+            if let Some(root) = os_app::derive_files_root(app_dir, &user_home, &|p| std::fs::read_to_string(p).ok(), &|p| p.is_dir()) {
+                infantry_core::ilog!(info, "[infantry] OS files root derived from the OS settings: {}", root.display());
+                std::env::set_var(infantry_daemon::build_root::OS_ROOT_ENV, &root);
+            }
+        }
+    }
+    // 0.9.3: the write wall's wrapper ships in the app's `bin` folder; name it for the runner (an operator's own value wins).
+    if std::env::var_os("INFANTRY_WALL_EXEC").is_none() {
+        if let Some(w) = os_env.as_ref().and_then(|o| o.app_dir.as_deref()).and_then(|a| os_app::wall_wrapper_in(a, &|p| p.is_file())) {
+            infantry_core::ilog!(info, "[infantry] WALL: wrapper found in the app folder: {}", w.display());
+            std::env::set_var("INFANTRY_WALL_EXEC", &w);
+        }
+    }
     if let Err(e) = std::fs::create_dir_all(&state_dir) {
         fail(format!("state dir {}: {e}", state_dir.display()));
+    }
+    // TESTENV-3: an explicit state dir that is not the default one (a test daemon, a second instance) keeps the agents'
+    // folders and the starter projects inside it, never in the real `~/Infantry AI`. An explicit INFANTRY_HOME_ROOT wins.
+    if explicit_state.as_deref().is_some_and(|e| e != default_state_dir()) && auth::env(infantry_daemon::sessions::HOME_ROOT_ENV).is_none() {
+        std::env::set_var(infantry_daemon::sessions::HOME_ROOT_ENV, state_dir.join("home"));
     }
     // DAEMON-LOCK: one live Infantry AI per data folder, program or library alike; taken before any other file of the folder
     // is opened (launch.json included), held until this function returns. A bounded wait covers a holder that is closing.
@@ -98,7 +127,7 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
         match infantry_daemon::phone::migrate_standalone(&state_dir, infantry_daemon::phone::standalone_settings_dir().as_deref(), infantry_daemon::phone::standalone_default_state().as_deref()) {
             Ok(true) => println!("[infantry] phone access carried over from the standalone app"),
             Ok(false) => {}
-            Err(e) => eprintln!("[infantry] phone access was not carried over: {e}"),
+            Err(e) => infantry_core::ilog!(info, "[infantry] phone access was not carried over: {e}"),
         }
     }
     let launch = match &os_env {
@@ -159,9 +188,22 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
     let daemon = Daemon::new(harness, cfg).unwrap_or_else(|e| fail(e));
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap_or_else(|e| fail(e.to_string()));
     // Every unit, registered over the session manager (inside the runtime: units start background tasks).
-    match rt.block_on(async { infantry_daemon::compose::build_with_mode(&daemon, &state_dir, mode) }) {
-        Ok(composed) => register_runner_pool(&composed, &state_dir, mode, &arg, rt.handle().clone()),
-        Err(e) => eprintln!("[infantry] units not composed, serving the sessions frames only: {e}"),
+    let composed = match rt.block_on(async { infantry_daemon::compose::build_with_mode(&daemon, &state_dir, mode) }) {
+        Ok(composed) => {
+            register_runner_pool(&composed, &state_dir, mode, &arg, rt.handle().clone());
+            Some(composed)
+        }
+        Err(e) => {
+            infantry_core::ilog!(info, "[infantry] units not composed, serving the sessions frames only: {e}");
+            None
+        }
+    };
+    // UPDATE-LIVE-1: how long a running turn may go on once the OS asks to get ready for an update (seconds, read each call).
+    if let (Some(os), Some(c)) = (&os_runtime, &composed) {
+        let c = c.clone();
+        let _ = os.turn_grace_ms.set(Arc::new(move || {
+            read_setting(&c, infantry_daemon::os_update::TURN_GRACE_KEY).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).unwrap_or(infantry_daemon::os_update::DEFAULT_TURN_GRACE_SEC) * 1000
+        }));
     }
     let gateway = arg("--legacy-backend").or_else(|| auth::env("INFANTRY_LEGACY_BACKEND")).map(|cmdline| {
         let legacy_port: u16 = match arg("--legacy-port").or_else(|| auth::env("INFANTRY_LEGACY_PORT")) {
@@ -183,6 +225,9 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
         })
         .unwrap_or_else(|e| fail(e))
     });
+    // DAEMON-HANG-1: `health.hangRestart` ends the daemon the graceful way; its supervisor starts it again.
+    daemon.health.hangs.set_restart(Arc::new(|| STOP.notify_one()));
+    let stopping = daemon.clone();
     rt.block_on(async move {
         let (listener, host) = match infantry_daemon::listen::bind_exclusive(host.as_str(), port) {
             Ok(l) => {
@@ -195,7 +240,7 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
             Err(e) if os_runtime.is_some() && !auth::is_loopback_host(&host) => {
                 let why = format!("Phone connections are on, but port {port} is in use ({e}), so Infantry AI started on this computer only. Close what uses the port, then restart the app.");
                 infantry_daemon::phone::write_note(&state_dir, &why);
-                eprintln!("[infantry] {why}");
+                infantry_core::ilog!(info, "[infantry] {why}");
                 let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap_or_else(|e| fail(format!("no loopback port could be bound ({e})")));
                 (l, "127.0.0.1".to_string())
             }
@@ -210,6 +255,22 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
         }
         daemon.health.started(bound, server::BUILD);
         daemon.set_launch(infantry_daemon::harness::launch::LaunchBase::for_daemon(bound, &state_dir, token.as_deref(), &auth::env));
+        // UPDATE-LIVE-1: the first start after a prepared update resumes the agents it cut and says so in one line.
+        let mut resumed: Vec<String> = Vec::new();
+        if os_runtime.is_some() {
+            if let Some(r) = infantry_daemon::os_update::after_restart(&daemon) {
+                resumed = r.sessions.clone();
+                if let Some(c) = &composed {
+                    let body = if r.sessions.is_empty() { String::new() } else { "Every agent continues where it left off; nothing was lost.".to_string() };
+                    c.notice(&r.line(), &body, "update");
+                }
+            }
+        }
+        // PARITY-AUDIT-1 #2: `daemon.started`, once the port is bound (the bundled resume-after-restart hook runs on it);
+        // the sessions the update path already resumed are left out so none is prompted twice.
+        if let Some(c) = &composed {
+            c.bus.emit(infantry_daemon::compose::DAEMON_STARTED, daemon.daemon_started_payload(&resumed));
+        }
         println!("[infantry] listening on ws://{host}:{bound}/ws (health: http://{host}:{bound}/health)");
         println!(
             "{}",
@@ -234,13 +295,21 @@ pub fn run_checked(a: Vec<String>) -> Result<(), String> {
             println!("[infantry] gateway mode: frames no Rust unit owns go to the legacy backend on 127.0.0.1:{}", g.legacy.port);
         }
         if let Err(e) = server::serve_os(listener, app, gateway, os_runtime.clone(), stop).await {
-            eprintln!("[infantry] server stopped: {e}");
+            infantry_core::ilog!(info, "[infantry] server stopped: {e}");
         }
         let _ = std::fs::remove_file(state_dir.join("daemon.port"));
         if let Some(os) = &os_runtime {
             os.clear_ready();
         }
     });
+    // DAEMON-HANG-1: dropping the runtime waits for every blocking task, so one stuck call kept the daemon (and the app
+    // that runs it) from ever returning. The stop waits at most `limits.health.stopBoundSec`, then leaves them.
+    let bound = stopping.health.hangs.stop_bound();
+    let left = stopping.health.hangs.inflight.snapshot();
+    if !left.is_empty() {
+        infantry_core::ilog!(info, "[infantry] stop: {} call(s) still running; waiting at most {} s for them ({})", left.len(), bound.as_secs(), infantry_daemon::hang::STOP_BOUND_KEY);
+    }
+    rt.shutdown_timeout(bound);
     Ok(())
 }
 
@@ -275,12 +344,8 @@ fn register_runner_pool(composed: &Arc<infantry_daemon::compose::Composed>, stat
     let c4 = composed.clone();
     composed.daemon.start_runner_watch(Arc::new(move || read_setting(&c4, "limits.runners.offlineSessionSec").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).filter(|n| *n > 0).unwrap_or(60)));
     pool.start_heartbeat(Arc::new(move || {
-        let ask = infantry_protocol::envelope::Envelope::new("settings", serde_json::json!({"key": infantry_runner_pool::HEARTBEAT_KEY}).to_string());
-        c.request(&ask, true)
-            .ok()
-            .and_then(|r| r.into_iter().next())
-            .and_then(|e| serde_json::from_str::<serde_json::Value>(&e.data).ok())
-            .and_then(|v| v["value"].as_u64().or_else(|| v["value"].as_str().and_then(|s| s.trim().parse().ok())))
+        read_setting(&c, infantry_runner_pool::HEARTBEAT_KEY)
+            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
             .filter(|n| *n > 0)
             .unwrap_or(infantry_runner_pool::DEFAULT_HEARTBEAT_SEC)
     }));
@@ -299,8 +364,9 @@ fn owner_ask(composed: &Arc<infantry_daemon::compose::Composed>) -> impl Fn(&str
     }
 }
 
+/// One setting of this daemon by key (`settings_get`, resolved value; null is None). Every in-process setting read goes here.
 fn read_setting(composed: &Arc<infantry_daemon::compose::Composed>, key: &str) -> Option<serde_json::Value> {
-    let ask = infantry_protocol::envelope::Envelope::new("settings", serde_json::json!({"key": key}).to_string());
+    let ask = infantry_protocol::envelope::Envelope::new(infantry_protocol::frames::SETTINGS_GET, serde_json::json!({"key": key}).to_string());
     let v = composed.request(&ask, true).ok()?.into_iter().next().and_then(|e| serde_json::from_str::<serde_json::Value>(&e.data).ok())?;
     Some(v["value"].clone()).filter(|v| !v.is_null())
 }
@@ -317,9 +383,7 @@ fn plain_allowed(setting: &dyn Fn(&str) -> Option<serde_json::Value>) -> bool {
 /// `runners.advertiseHosts`, then `localhost`.
 fn serve_runner_link(composed: &Arc<infantry_daemon::compose::Composed>, state_dir: &std::path::Path, arg: &dyn Fn(&str) -> Option<String>) {
     let setting = |key: &str| -> Option<serde_json::Value> {
-        let ask = infantry_protocol::envelope::Envelope::new("settings", serde_json::json!({"key": key}).to_string());
-        let v = composed.request(&ask, true).ok()?.into_iter().next().and_then(|e| serde_json::from_str::<serde_json::Value>(&e.data).ok())?;
-        Some(v["value"].clone()).filter(|v| !v.is_null() && v.as_str().map_or(true, |s| !s.trim().is_empty()))
+        read_setting(composed, key).filter(|v| v.as_str().map_or(true, |s| !s.trim().is_empty()))
     };
     let num = |v: Option<serde_json::Value>| v.and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).and_then(|n| u16::try_from(n).ok());
     let env = |k: &str| infantry_daemon::auth::env(k).filter(|s| !s.trim().is_empty());
@@ -346,6 +410,8 @@ fn serve_runner_link(composed: &Arc<infantry_daemon::compose::Composed>, state_d
         allow_harnesses: env("INFANTRY_RUNNER_ALLOW_HARNESSES").unwrap_or_else(|| "*".into()),
         app_version: env!("CARGO_PKG_VERSION").into(),
         allow_plain: plain_allowed(&|k: &str| setting(k)),
+        pair_code_ms: setting("limits.runners.pairCodeMin").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).filter(|m| *m > 0).map_or(infantry_runner_link::agent::PAIR_CODE_MS, |m| m * 60_000),
+        pair_attempts_per_hour: setting("limits.runners.pairAttemptsPerHour").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).filter(|n| *n > 0).map_or(infantry_runner_link::agent::PAIR_ATTEMPTS_PER_HOUR, |n| n as usize),
     };
     // RR-6: this runner's owner decides what it takes of the credentials an orchestrator lends: `runner.acceptCredentials`
     // (default true) and, per harness, keeping its own sign-in (`harness.<id>.authMode=subscription-login`). Read per start.
@@ -396,5 +462,32 @@ impl infantry_runner_pool::CheckLend for CheckLendOver {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod setting_read_tests {
+    use super::read_setting;
+    use std::sync::Arc;
+
+    /// ef60c402: runner-side settings (the orphan grace, the heartbeat) set on this daemon are read back by `read_setting`.
+    #[test]
+    fn runner_settings_are_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let daemon = infantry_daemon::sessions::Daemon::new(Arc::new(infantry_daemon::harness::stub::Stub::default()), infantry_daemon::sessions::Config::new(dir.path().into(), dir.path().into())).unwrap();
+            let c = infantry_daemon::compose::build(&daemon, dir.path()).unwrap();
+            tokio::task::spawn_blocking(move || {
+                for (key, value) in [("limits.runners.orphanGraceSec", 60), (infantry_runner_pool::HEARTBEAT_KEY, 7)] {
+                    assert_eq!(read_setting(&c, key), None, "{key} is unset at first");
+                    let set = infantry_protocol::envelope::Envelope::new(infantry_protocol::frames::SETTINGS_SET, serde_json::json!({"key": key, "value": value}).to_string());
+                    c.request(&set, true).expect("settings_set answers");
+                    assert_eq!(read_setting(&c, key), Some(serde_json::json!(value)), "{key} is read back");
+                }
+            })
+            .await
+            .unwrap();
+        });
     }
 }

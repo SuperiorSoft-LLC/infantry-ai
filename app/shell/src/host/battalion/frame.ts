@@ -5,8 +5,8 @@
 // (`os_window_info`, `os_app_status`, `os_app_health`, `os_close_app_window`, `os_badge`, `os_show_desktop`), the same results. The
 // desktop knows which app this is from the frame that sent the message, never from the message. In a window of its own (the pop out
 // later) the page keeps using the direct commands (`./index.ts`). No Tauri import here.
-import { browserHost, type Host, type HostOs, type LoginWindowHandlers } from "@infantry/client";
-import { appIdOfLabel, badgeCount, endpointOf, type OsAppStatus } from "./os";
+import { bosNotifier, browserHost, type Host, type HostOs, type LoginWindowHandlers } from "@infantry/client";
+import { appIdOfLabel, badgeCount, daemonGetAtOwnAddress, endpointOf, type OsAppStatus } from "./os";
 
 /** The query the OS adds to the page's url in a frame: `?bos-app=<app id>`. It only tells the page it is in the OS; the OS trusts the frame. */
 export const FRAME_FLAG = "bos-app";
@@ -43,7 +43,8 @@ const message = (e: unknown) => (e instanceof Error ? e.message : typeof e === "
 /** An event the desktop sends this frame (BOS-25: the sign-in window reached an address, or ended): `{bos: 1, event, ...}`, from the parent only. */
 export type FrameEventHandler = (event: string, data: Record<string, unknown>) => void;
 
-export function frameCaller(link: FrameLink, timeoutMs = 15_000, onEvent?: FrameEventHandler) {
+/** [prefix] keeps the request ids of two callers on one link apart (each caller answers only its own ids). */
+export function frameCaller(link: FrameLink, timeoutMs = 15_000, onEvent?: FrameEventHandler, prefix = "r") {
   let n = 0;
   const pending = new Map<string, { ok: (v: unknown) => void; fail: (e: Error) => void }>();
   link.listen((data, source) => {
@@ -59,7 +60,7 @@ export function frameCaller(link: FrameLink, timeoutMs = 15_000, onEvent?: Frame
   });
   return <T>(cmd: string, args?: Record<string, unknown>): Promise<T> =>
     new Promise<T>((resolve, reject) => {
-      const id = `r${++n}`;
+      const id = `${prefix}${++n}`;
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error(`${cmd}: the desktop did not answer`));
@@ -86,7 +87,10 @@ function osOf(appId: string, call: ReturnType<typeof frameCaller>): HostOs {
 /** The Host for an OS frame: the page's own socket and fetch, no embedded runner, no frame buttons (the OS draws the window, taskbar and desktop). */
 export function battalionFrameHost(appId: string, link: FrameLink): Host {
   const loginHandlers = new Set<LoginWindowHandlers>();
+  const clickHandlers = new Set<(e: { tag?: unknown; route?: unknown }) => void>();
   const call = frameCaller(link, undefined, (event, data) => {
+    // BOS-NOTIFY-1: the owner clicked a desktop notice of this app (the OS already brought it forward).
+    if (event === "os_notify_click") for (const h of [...clickHandlers]) h(data);
     for (const h of [...loginHandlers]) {
       if (event === "os_login_url" && typeof data.url === "string") h.onUrl(data.url);
       else if (event === "os_login_closed") (loginHandlers.delete(h), h.onClosed());
@@ -96,7 +100,13 @@ export function battalionFrameHost(appId: string, link: FrameLink): Host {
   return {
     ...page,
     kind: "desktop",
+    daemonGet: daemonGetAtOwnAddress(page.daemonGet),
     os: osOf(appId, call),
+    // BOS-NOTIFY-1: OS notifications through the OS (os_notify, a Windows toast for this app); an older OS refuses and the toast stays in-app.
+    notify: bosNotifier(
+      (cmd, args) => call(cmd, args),
+      (fn) => (clickHandlers.add(fn), () => void clickHandlers.delete(fn)),
+    ),
     version: async () => null,
     async endpoint() {
       const st = await call<OsAppStatus>("os_app_status").catch((e) => Promise.reject(new Error(message(e))));

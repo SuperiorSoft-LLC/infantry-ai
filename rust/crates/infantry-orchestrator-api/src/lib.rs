@@ -9,6 +9,7 @@
 //!
 //! Layer rule: agents and harnesses (L3) NEVER import this crate; an agent works with no orchestrator.
 pub mod dto;
+pub mod validate;
 pub mod work;
 
 use std::future::Future;

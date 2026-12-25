@@ -5,7 +5,7 @@
 // shell, and its own settings cards. Filter by all / enabled / faults. Live from the daemon's plugin list.
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Puzzle, RefreshCw, Settings } from "lucide-react";
-import { isFault, type OptionalPlugin, type PluginRow, type PluginUpdate } from "@infantry/client";
+import { isFault, type CatalogRow, type OptionalPlugin, type PluginRow, type PluginUpdate } from "@infantry/client";
 import { Button, Chip, EmptyState, IconButton, Input, Switch, cn } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
 import { TabPage } from "@/components/tabs/tab-page";
@@ -26,7 +26,7 @@ function contributes(p: PluginRow): string[] {
 }
 
 /** APPS-ROOT-1: an optional member of this app that is not installed: the same card, with an Install switch. */
-function OptionalCard({ o, pending }: { o: OptionalPlugin; pending: boolean }) {
+function OptionalCard({ o, pending, onInstall }: { o: OptionalPlugin; pending: boolean; onInstall: (o: OptionalPlugin) => void }) {
   return (
     <article className="flex flex-col gap-3 rounded-lg border bg-card p-4" aria-label={o.displayName}>
       <div className="flex items-start gap-3">
@@ -40,7 +40,7 @@ function OptionalCard({ o, pending }: { o: OptionalPlugin; pending: boolean }) {
             {o.version ? ` · v${o.version}` : ""}
           </p>
         </div>
-        <Switch checked={false} disabled={pending} onCheckedChange={(v) => v && pluginsStore().getState().install(o.id)} aria-label={`Install ${o.displayName}`} />
+        <Switch checked={false} disabled={pending} onCheckedChange={(v) => v && onInstall(o)} aria-label={`Install ${o.displayName}`} />
       </div>
       {o.description && <p className="text-[13px] leading-5 text-muted-foreground">{o.description}</p>}
       <div className="flex flex-wrap items-center gap-2">
@@ -81,7 +81,7 @@ function PluginCard({ p, pending, kind, update, onApprove, onUninstall }: { p: P
         <Chip tone={fault ? "red" : p.status === "loaded" ? "green" : "neutral"}>{pending ? "applying…" : p.status}</Chip>
         {kind && <Chip tone="neutral">{kind}</Chip>}
         {kind === "optional" && (
-          <Button variant="ghost" size="sm" disabled={pending} onClick={() => pluginsStore().getState().uninstall(p.id)} aria-label={`Remove ${name}`}>
+          <Button variant="ghost" size="sm" disabled={pending} onClick={() => onUninstall(p)} aria-label={`Remove ${name}`}>
             Remove
           </Button>
         )}
@@ -113,6 +113,26 @@ function PluginCard({ p, pending, kind, update, onApprove, onUninstall }: { p: P
         </p>
       )}
     </article>
+  );
+}
+
+/** PLUGIN-APPROVE-1: the row the ApprovalDialog shows for an optional member: the catalog's (grants, signature) when Browse lists it, else its own manifest facts. */
+export function optionalRow(o: OptionalPlugin, catalog: CatalogRow[]): CatalogRow {
+  return (
+    catalog.find((c) => c.id === o.id) ?? {
+      id: o.id,
+      displayName: o.displayName,
+      description: o.description,
+      version: o.version,
+      tier: "optional",
+      source: null,
+      installed: false,
+      enabled: false,
+      signed: "",
+      requires: [],
+      license: "",
+      grants: [],
+    }
   );
 }
 
@@ -194,7 +214,7 @@ export function PluginManager() {
             />
           ))}
           {offered.map((o) => (
-            <OptionalCard key={o.id} o={o} pending={pending.includes(o.id)} />
+            <OptionalCard key={o.id} o={o} pending={pending.includes(o.id)} onInstall={(o) => setApproval({ kind: "install", row: optionalRow(o, catalog) })} />
           ))}
         </div>
       )}

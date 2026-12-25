@@ -6,8 +6,9 @@ use infantry_protocol::Envelope;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
-/// Pushes the daemon sends on its own clock (plan meters, limits, the Armory update check): not part of any session scenario.
-pub const AMBIENT: &[&str] = &["usage_report", "usage_meter", "limits", "provider_state", "provider_states", "usage", "armory_updates"];
+/// Pushes the daemon sends on its own clock (plan meters, limits, the Armory update check, the host RAM/CPU line):
+/// not part of any session scenario.
+pub const AMBIENT: &[&str] = &["usage_report", "usage_meter", "limits", "provider_state", "provider_states", "usage", "armory_updates", "host_stats"];
 
 #[derive(Default)]
 pub struct Normalizer {
@@ -135,8 +136,9 @@ impl Normalizer {
             Value::Object(o) => {
                 let mut m = Map::new();
                 for (k, x) in o {
-                    // The Kotlin goldens predate the per-session context limit (ef447eb8): additive Rust fields, not compared.
-                    if matches!(k.as_str(), "contextLimit" | "contextLimitSource" | "contextLimitSupport" | "contextLimitHow") {
+                    // The Kotlin goldens predate the per-session context limit (ef447eb8) and the record's `midTurnInput` (5be0e4c8; Kotlin
+                    // sent it only on `providers` entries): additive Rust fields, not compared.
+                    if matches!(k.as_str(), "contextLimit" | "contextLimitSource" | "contextLimitSupport" | "contextLimitHow" | "midTurnInput") {
                         continue;
                     }
                     m.insert(k.clone(), self.value(k, x));
@@ -147,10 +149,11 @@ impl Normalizer {
         }
     }
 
-    /// `ready` data is `provider=.. contract=.. instance=.. since=.. build=..`; instance, since and build vary per run.
+    /// `ready` data is `provider=.. contract=.. instance=.. since=.. build=..`; contract, instance, since and build vary per build or run.
     fn ready(s: &str) -> String {
         s.split(' ')
             .map(|kv| match kv.split_once('=') {
+                Some(("contract", _)) => "contract=<contract>".to_string(),
                 Some(("instance", _)) => "instance=<id>".to_string(),
                 Some(("since", _)) => "since=<ts>".to_string(),
                 Some(("build", _)) => "build=<build>".to_string(),

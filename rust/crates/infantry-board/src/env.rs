@@ -97,6 +97,23 @@ pub struct WorkerFailed<'a> {
 /// profiles, no sessions, no settings), which is Kotlin's `TicketBoard` with its defaults.
 pub trait BoardEnv: Send + Sync {
     fn now_ms(&self) -> i64;
+    /// ARCHIVE-1: a JSON snapshot of a project, kept on each ticket archived from it (None = none kept).
+    fn project_json(&self, _project_id: &str) -> Option<String> {
+        None
+    }
+    /// OVERLAP-RULE-1: the project's repo folder, searched for the names a new ticket's description backticks (None = no check).
+    fn project_root(&self, _project_id: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+    /// CREATE-ONE-1: whether a project with this id exists (None = no project registry here; nothing is checked).
+    fn project_known(&self, _project_id: &str) -> Option<bool> {
+        None
+    }
+    /// SUBTASKS-1: whether a numbered list in a description becomes subtasks when the ticket is created or started
+    /// (a switch; a real host answers yes).
+    fn convert_numbered_subtasks(&self) -> bool {
+        true
+    }
     fn new_ticket_id(&self) -> String {
         format!("ticket-{}", &uuid::Uuid::new_v4().to_string()[..8])
     }
@@ -135,6 +152,14 @@ pub trait BoardEnv: Send + Sync {
     }
     /// `None` = no context composer (the view carries no `effectiveContext`).
     fn context_settings(&self, _project_id: Option<&str>) -> Option<ContextSettings> {
+        None
+    }
+    /// SESSION-PROJECT-2: the project a new ticket gets when its creator named none (None = leave it without).
+    fn default_ticket_project(&self) -> Option<String> {
+        None
+    }
+    /// SESSION-PROJECT-3: the project of a session (None = unknown session or no project).
+    fn session_project(&self, _session_id: &str) -> Option<String> {
         None
     }
     fn weight_executor(&self, _weight: Option<i32>) -> Option<WeightExecutor> {
@@ -308,7 +333,12 @@ pub trait BoardEnv: Send + Sync {
     fn brief_sections(&self, _project_id: Option<&str>, _role: Option<&str>, _agent_id: Option<&str>, _ticket_id: &str) -> Vec<(String, String)> {
         Vec::new()
     }
-    /// The files a ticket touched (for the RELATED block), most relevant first.
+    /// TICKET-FILES: runs `git <args>` in the project's repository; the stdout bytes on success, None when the host has
+    /// no repository for the project or git failed.
+    fn git(&self, _project_id: Option<&str>, _args: &[&str]) -> Option<Vec<u8>> {
+        None
+    }
+    /// The files a ticket touched (for the RELATED block), most relevant first; the board's own `ticket_files` rows win.
     fn ticket_files(&self, _ticket_id: &str) -> Vec<String> {
         Vec::new()
     }
@@ -339,6 +369,13 @@ pub struct StaticEnv {
     /// Ids handed out in order before falling back to random ones.
     pub ids: Mutex<Vec<String>>,
     pub agents: Vec<BoardAgent>,
+    /// CREATE-ONE-1: the known project ids; None = no registry (nothing is checked).
+    pub projects: Option<Vec<String>>,
+    /// OVERLAP-RULE-1: the repo folder every project reports (None = no stale-fact check).
+    pub repo_root: Option<std::path::PathBuf>,
+    /// SUBTASKS-1: convert a numbered description into subtasks on create and start. Off by default in this test env,
+    /// so the DONE-RULE-1 numbered-list fallback (tickets WITHOUT subtasks) stays testable; a real host answers yes.
+    pub convert_numbered: bool,
     pub sessions_on: bool,
     pub default_provider: Option<String>,
     pub providers: Vec<ProviderFacts>,
@@ -376,6 +413,10 @@ pub struct StaticEnv {
     pub default_role: Option<String>,
     /// The standard DONE-report block (PIPE-BRIEF-1).
     pub done_report: Option<String>,
+    /// The project a ticket created without one gets.
+    pub default_project: Option<String>,
+    /// (session id, project id) of known sessions.
+    pub session_projects: Vec<(String, String)>,
 }
 
 impl StaticEnv {
@@ -389,6 +430,15 @@ impl StaticEnv {
 }
 
 impl BoardEnv for StaticEnv {
+    fn convert_numbered_subtasks(&self) -> bool {
+        self.convert_numbered
+    }
+    fn project_root(&self, _project_id: &str) -> Option<std::path::PathBuf> {
+        self.repo_root.clone()
+    }
+    fn project_known(&self, project_id: &str) -> Option<bool> {
+        self.projects.as_ref().map(|ps| ps.iter().any(|p| p == project_id))
+    }
     fn now_ms(&self) -> i64 {
         match self.fixed_now.load(Ordering::SeqCst) {
             0 => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0),
@@ -413,6 +463,12 @@ impl BoardEnv for StaticEnv {
     }
     fn context_settings(&self, _project_id: Option<&str>) -> Option<ContextSettings> {
         self.context
+    }
+    fn default_ticket_project(&self) -> Option<String> {
+        self.default_project.clone()
+    }
+    fn session_project(&self, session_id: &str) -> Option<String> {
+        self.session_projects.iter().find(|(s, _)| s == session_id).map(|(_, p)| p.clone())
     }
     fn weight_executor(&self, weight: Option<i32>) -> Option<WeightExecutor> {
         let w = weight?;

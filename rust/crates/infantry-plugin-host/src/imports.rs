@@ -28,6 +28,17 @@ pub struct PluginImports {
     next_subscription: AtomicU64,
     /// The callers of the calls running now, innermost last (see [`PluginImports::acting_for`]).
     active: Mutex<Vec<CallContext>>,
+    /// HTTP-REBIND-1: how a runtime-hosts fetch resolves a host (the system resolver; a fake in tests).
+    resolver: Arc<HostResolver>,
+}
+
+/// Resolves `(host, port)` to its addresses: the seam a runtime-hosts fetch checks and then pins.
+pub type HostResolver = dyn Fn(&str, u16) -> std::io::Result<Vec<std::net::IpAddr>> + Send + Sync;
+
+/// The system resolver.
+pub fn system_resolver(host: &str, port: u16) -> std::io::Result<Vec<std::net::IpAddr>> {
+    use std::net::ToSocketAddrs;
+    Ok((host, port).to_socket_addrs()?.map(|a| a.ip()).collect())
 }
 
 /// Pops the caller [`PluginImports::acting_for`] pushed, when the call ends (also on a fault).
@@ -41,7 +52,13 @@ impl Drop for ActingFor<'_> {
 
 impl PluginImports {
     pub fn new(module_id: &str, tier: Tier, decl: DaemonDecl, services: Arc<dyn HostServices>, granted: BTreeSet<String>, denied: BTreeSet<String>) -> Self {
-        PluginImports { module_id: module_id.into(), tier, decl, services, granted, denied, subscriptions: Mutex::default(), next_subscription: AtomicU64::new(1), active: Mutex::default() }
+        PluginImports { module_id: module_id.into(), tier, decl, services, granted, denied, subscriptions: Mutex::default(), next_subscription: AtomicU64::new(1), active: Mutex::default(), resolver: Arc::new(system_resolver) }
+    }
+
+    /// Replaces the resolver a runtime-hosts fetch uses (tests).
+    pub fn with_resolver(mut self, resolver: Arc<HostResolver>) -> Self {
+        self.resolver = resolver;
+        self
     }
 
     /// Whether interface `name` is linked (granted or linked-as-denied).
@@ -255,8 +272,16 @@ impl PluginImports {
     pub fn unsubscribe(&self, id: u64) {
         self.subscriptions.lock().unwrap().retain(|(i, _)| *i != id);
     }
+    /// PLUGIN-BROADCAST-1: pushes a frame to every client, only of a type this module declared in `daemon.pushFrames`
+    /// and never a core type (the daemon stamps the source module on the envelope).
     pub fn broadcast(&self, r#type: &str, data: &str) -> Result<(), String> {
         self.check("events")?;
+        if reserved_push_type(self.tier, r#type) {
+            return Err(format!("broadcast refused: '{}' is a core frame type; {} may not push it", r#type, self.module_id));
+        }
+        if !self.decl.push_frames.iter().any(|f| f == r#type) {
+            return Err(format!("broadcast refused: '{}' is not in {}'s daemon.pushFrames", r#type, self.module_id));
+        }
         self.services.broadcast(&self.module_id, r#type, data);
         Ok(())
     }
@@ -274,11 +299,47 @@ impl PluginImports {
     pub fn http_send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
         self.check("http")?;
         let allowed = self.decl.endpoint_addresses();
-        let ok = allowed.iter().any(|base| url_under(&request.url, base));
-        if !ok {
+        // Self-declared, so honoured only above Community tier (as storage.adopt is): a community plugin cannot grant itself open egress.
+        let runtime = self.decl.http_runtime_hosts && self.tier != Tier::Community && request.url.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+        if allowed.iter().any(|base| url_under(&request.url, base)) {
+            return self.services.http_send(&self.module_id, request);
+        }
+        if !runtime {
             return Err(format!("http refused: {} is not one of {}'s daemon.endpoints", origin_of(&request.url), self.module_id));
         }
-        self.services.http_send(&self.module_id, request)
+        self.http_send_runtime(request)
+    }
+
+    /// The runtime-hosts grant: public https hosts only, every redirect hop checked again (no SSRF into the
+    /// owner's machine, LAN, tailnet or cloud metadata).
+    fn http_send_runtime(&self, mut request: HttpRequest) -> Result<HttpResponse, String> {
+        for _ in 0..=RUNTIME_HTTP_MAX_REDIRECTS {
+            if !request.url.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+                return Err(format!("http refused: {} is not https", origin_of(&request.url)));
+            }
+            // Resolve once, check, then pin: the connection goes to exactly the checked addresses, so a DNS name
+            // that answers public now and 127.0.0.1 on the connect lookup cannot reach the owner's machine.
+            let pinned = checked_public_addrs(&request.url, self.resolver.as_ref())?;
+            let resp = self.services.http_send_pinned(&self.module_id, request.clone(), &pinned)?;
+            let location = resp.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.clone());
+            match location {
+                Some(loc) if (300..400).contains(&resp.status) => {
+                    request.url = if loc.contains("://") {
+                        loc
+                    } else if loc.starts_with('/') && !loc.starts_with("//") {
+                        format!("{}{loc}", origin_of(&request.url))
+                    } else {
+                        return Err(format!("http refused: redirect to {loc}"));
+                    };
+                    if resp.status != 307 && resp.status != 308 {
+                        request.method = "GET".into();
+                        request.body = None;
+                    }
+                }
+                _ => return Ok(resp),
+            }
+        }
+        Err(format!("http refused: more than {RUNTIME_HTTP_MAX_REDIRECTS} redirects"))
     }
 
     /// Marks `ctx` as the caller this plugin works for until the guard drops: a frame the plugin asks meanwhile is
@@ -300,6 +361,9 @@ impl PluginImports {
         // The owner's authority is an explicit, per-frame-type grant of the manifest (`daemon.ownerFrames`), official and
         // core modules only; the `frames` grant alone sends every frame as a non-owner.
         let as_owner = self.tier != Tier::Community && self.decl.owner_frames.iter().any(|f| f == r#type);
+        if let Some(why) = undeclared_secret(&self.module_id, &self.decl.secrets, r#type, data) {
+            return Err(why);
+        }
         self.services.frame_request(&self.module_id, Frame { r#type: r#type.into(), data: data.into(), session_id, request_id: None }, caller.as_ref(), as_owner, timeout_ms)
     }
 
@@ -382,6 +446,60 @@ fn to_sql(v: &SqlValue) -> rusqlite::types::Value {
 }
 
 /// `scheme://host[:port]` of a URL (lower-cased), or the whole text when it has no scheme.
+/// Redirect hops a runtime-hosts fetch follows.
+const RUNTIME_HTTP_MAX_REDIRECTS: usize = 5;
+
+/// Ok when every address `url`'s host resolves to is public. Refuses loopback, private (RFC1918, fc00::/7),
+/// link-local (169.254/16, fe80::/10), unspecified, CGNAT (100.64/10, Tailscale), broadcast and multicast.
+pub fn public_https_host(url: &str) -> Result<(), String> {
+    checked_public_addrs(url, &system_resolver).map(|_| ())
+}
+
+/// The checked socket addresses of `url`'s host (resolved once with `resolve`), refused unless every one is public.
+/// The caller connects to these and only these (HTTP-REBIND-1).
+pub fn checked_public_addrs(url: &str, resolve: &HostResolver) -> Result<Vec<std::net::SocketAddr>, String> {
+    use std::net::{IpAddr, SocketAddr};
+    let rest = &url[url.find("://").map(|i| i + 3).unwrap_or(0)..];
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let auth = auth.rsplit('@').next().unwrap_or_default();
+    let (host, port) = if let Some(h) = auth.strip_prefix('[') {
+        let (h, tail) = h.split_once(']').ok_or("http refused: bad host")?;
+        (h.to_string(), tail.strip_prefix(':').and_then(|p| p.parse().ok()).unwrap_or(443u16))
+    } else {
+        match auth.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), p.parse().map_err(|_| "http refused: bad port".to_string())?),
+            None => (auth.to_string(), 443),
+        }
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.ends_with(".localhost") {
+        return Err(format!("http refused: {host} is not a public host"));
+    }
+    fn public(ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(v) => {
+                let o = v.octets();
+                !(v.is_loopback() || v.is_private() || v.is_link_local() || v.is_unspecified() || v.is_broadcast() || v.is_multicast() || o[0] == 0 || (o[0] == 100 && (o[1] & 0xc0) == 64))
+            }
+            IpAddr::V6(v) => {
+                if let Some(m) = v.to_ipv4_mapped() {
+                    return public(IpAddr::V4(m));
+                }
+                let s = v.segments();
+                !(v.is_loopback() || v.is_unspecified() || v.is_multicast() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80)
+            }
+        }
+    }
+    let addrs: Vec<IpAddr> = match host.parse::<IpAddr>() {
+        Ok(ip) => vec![ip],
+        Err(_) => resolve(&host, port).map_err(|e| format!("http refused: {host} does not resolve: {e}"))?,
+    };
+    if addrs.is_empty() || addrs.iter().any(|a| !public(*a)) {
+        return Err(format!("http refused: {host} is not a public host"));
+    }
+    Ok(addrs.into_iter().map(|ip| SocketAddr::new(ip, port)).collect())
+}
+
 pub fn origin_of(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else { return url.to_lowercase() };
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
@@ -429,10 +547,54 @@ pub fn glob(pattern: &str, name: &str) -> bool {
     true
 }
 
+/// Frame-type families that only core may push to clients: sessions and their output, tickets, auth and pairing,
+/// agents, prompts, the vault, plugin admin, settings. No plugin of any tier may push them.
+const CORE_PUSH_PREFIXES: &[&str] = &[
+    "session", "ticket", "auth", "token", "pair", "hello", "ready", "error", "stdout", "stderr", "exit", "prompt", "assistant",
+    "turn", "agent", "queue", "run", "vault", "secret", "plugin", "mcp", "settings", "project", "account", "update", "installer",
+];
+
+/// Whether a plugin of `tier` may never push frame type `t` (PLUGIN-BROADCAST-1). Core families are refused for every
+/// tier; a community module may in addition push no name of the core protocol at all (`infantry_protocol::frames::ALL`).
+pub fn reserved_push_type(tier: Tier, t: &str) -> bool {
+    let t = t.trim().to_ascii_lowercase();
+    if t.is_empty() || CORE_PUSH_PREFIXES.iter().any(|p| t.starts_with(p)) || crate::host::CORE_FRAMES.contains(&t.as_str()) {
+        return true;
+    }
+    tier == Tier::Community && infantry_protocol::frames::ALL.contains(&t.as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::services::MemoryServices;
+
+    fn pusher(tier: Tier, grants: &[&str], push: &[&str]) -> (PluginImports, Arc<MemoryServices>) {
+        let decl = DaemonDecl { push_frames: push.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        let svc = Arc::new(MemoryServices::new());
+        (PluginImports::new("Acme_X", tier, decl, svc.clone(), grants.iter().map(|s| s.to_string()).collect(), BTreeSet::new()), svc)
+    }
+
+    #[test]
+    fn broadcast_is_scoped_to_declared_non_core_types() {
+        let (i, svc) = pusher(Tier::Official, &["events"], &["acme_x_item", "ticket_list", "sessions"]);
+        i.broadcast("acme_x_item", "{}").unwrap();
+        // Core types are refused even when declared.
+        for t in ["ticket_list", "sessions", "session_state", "auth_ok", "ready", "error", "plugin_tools", "SESSIONS"] {
+            assert!(i.broadcast(t, "{}").unwrap_err().contains("core frame type"), "{t}");
+        }
+        assert!(i.broadcast("acme_x_other", "{}").unwrap_err().contains("daemon.pushFrames"));
+        assert_eq!(svc.broadcasts.lock().unwrap().len(), 1);
+        // Without the events grant: refused.
+        let (i, svc) = pusher(Tier::Official, &[], &["acme_x_item"]);
+        assert!(i.broadcast("acme_x_item", "{}").unwrap_err().contains("not granted"));
+        assert!(svc.broadcasts.lock().unwrap().is_empty());
+        // Community: no core-protocol name at all, even one an official plugin may push.
+        let (i, _) = pusher(Tier::Community, &["events"], &["trigger", "acme_x_item"]);
+        assert!(i.broadcast("trigger", "{}").unwrap_err().contains("core frame type"));
+        i.broadcast("acme_x_item", "{}").unwrap();
+        assert!(!reserved_push_type(Tier::Official, "trigger") && !reserved_push_type(Tier::Official, "decision_item"));
+    }
 
     fn imports(grants: &[&str]) -> PluginImports {
         let decl = DaemonDecl { endpoints: [("api".to_string(), [("prod".to_string(), "https://api.example/v1".to_string())].into())].into(), ..Default::default() };
@@ -484,5 +646,126 @@ mod tests {
         // Allowed by the filter; MemoryServices has no network, so its own error comes back.
         assert!(i.http_send(req("https://api.example/v1/things?q=1")).unwrap_err().contains("no network"));
         assert!(glob("ticket.*", "ticket.moved") && !glob("ticket.*", "session.ended") && glob("*", "x"));
+    }
+}
+
+/// PLUGIN-GAPS-1: `daemon.secrets` is the list of vault fields a module may read, write or clear. A module that lists
+/// any is refused a `plugin_secret_get` / `_set` / `_clear` of a field the list does not name; an empty list (or none)
+/// leaves the field free, as before. The vault rules (own entry only, no `INFANTRY_` field) apply either way.
+pub fn undeclared_secret(module: &str, declared: &[String], r#type: &str, data: &str) -> Option<String> {
+    use infantry_protocol::frames::{PLUGIN_SECRET_CLEAR, PLUGIN_SECRET_GET, PLUGIN_SECRET_SET};
+    if declared.is_empty() || ![PLUGIN_SECRET_GET, PLUGIN_SECRET_SET, PLUGIN_SECRET_CLEAR].contains(&r#type) {
+        return None;
+    }
+    let field = serde_json::from_str::<serde_json::Value>(data).ok().and_then(|v| v.get("field").and_then(|f| f.as_str()).map(|f| f.trim().to_string())).unwrap_or_default();
+    if declared.iter().any(|d| d.trim() == field) {
+        return None;
+    }
+    Some(format!("{type} refused: field '{field}' is not in daemon.secrets of {module} ({})", declared.join(", "), type = r#type))
+}
+
+#[cfg(test)]
+mod secrets_tests {
+    use super::undeclared_secret;
+
+    #[test]
+    fn daemon_secrets_limits_the_vault_fields_a_module_reaches() {
+        let declared = vec!["API_KEY".to_string()];
+        assert_eq!(undeclared_secret("Acme", &declared, "plugin_secret_get", r#"{"field":"API_KEY"}"#), None);
+        let why = undeclared_secret("Acme", &declared, "plugin_secret_set", r#"{"field":"OTHER","value":"x"}"#).unwrap();
+        assert!(why.contains("not in daemon.secrets of Acme"), "{why}");
+        assert!(undeclared_secret("Acme", &declared, "plugin_secret_clear", "{}").is_some(), "no field is not a declared field");
+        assert_eq!(undeclared_secret("Acme", &[], "plugin_secret_get", r#"{"field":"ANY"}"#), None, "an empty list leaves the field free");
+        assert_eq!(undeclared_secret("Acme", &declared, "ticket_list", "{}"), None, "other frames are not touched");
+    }
+}
+
+#[cfg(test)]
+mod runtime_hosts_tests {
+    use super::*;
+    use crate::services::MemoryServices;
+
+    fn cards_like(runtime: bool) -> PluginImports {
+        let mut decl: DaemonDecl = serde_json::from_str(r#"{"wants":["http"]}"#).unwrap();
+        if runtime {
+            decl = serde_json::from_str(r#"{"wants":["http"],"httpRuntimeHosts":true}"#).unwrap();
+        }
+        PluginImports::new("Infantry_Cards", Tier::Official, decl, Arc::new(MemoryServices::new()), ["http".to_string()].into(), BTreeSet::new())
+    }
+    fn get(url: &str) -> HttpRequest {
+        HttpRequest { method: "GET".into(), url: url.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn runtime_hosts_refuse_internal_hosts() {
+        let i = cards_like(true);
+        for u in ["https://127.0.0.1/x", "https://localhost/x", "https://10.0.0.5/x", "https://169.254.169.254/latest/meta-data", "https://100.100.100.100/", "https://192.168.1.2:8443/", "https://[::1]/", "https://[fe80::1]/", "https://[fd00::1]/", "https://[::ffff:127.0.0.1]/", "https://0.0.0.0/"] {
+            assert!(i.http_send(get(u)).unwrap_err().contains("not a public host"), "{u}");
+        }
+        assert!(public_https_host("https://8.8.8.8/x").is_ok());
+    }
+
+    #[test]
+    fn runtime_hosts_refuse_redirect_to_internal_host() {
+        let s = MemoryServices::new().with_http(|r: HttpRequest| {
+            assert!(r.url.contains("8.8.8.8"), "followed into {}", r.url);
+            Ok(HttpResponse { status: 302, headers: vec![("Location".into(), "https://169.254.169.254/".into())], body: vec![] })
+        });
+        let decl: DaemonDecl = serde_json::from_str(r#"{"wants":["http"],"httpRuntimeHosts":true}"#).unwrap();
+        let i = PluginImports::new("Infantry_Cards", Tier::Official, decl, Arc::new(s), ["http".to_string()].into(), BTreeSet::new());
+        assert!(i.http_send(get("https://8.8.8.8/img")).unwrap_err().contains("not a public host"));
+    }
+
+    #[test]
+    fn runtime_hosts_grant_lets_https_through_and_nothing_else() {
+        let fav = "https://8.8.8.8/s2/favicons?domain=reuters.com&sz=64"; // an IP: no DNS in the test
+        // No grant: refused (CARDS-THUMBS-1).
+        assert!(cards_like(false).http_send(get(fav)).unwrap_err().contains("http refused"));
+        // Grant: passes the filter (MemoryServices has no network).
+        let i = cards_like(true);
+        assert!(i.http_send(get(fav)).unwrap_err().contains("no network"));
+        assert!(i.http_send(get("http://plain.example/x.png")).unwrap_err().contains("http refused"));
+        // A community plugin declaring the flag gets nothing (PM review: self-declared grant).
+        let decl: DaemonDecl = serde_json::from_str(r#"{"wants":["http"],"httpRuntimeHosts":true}"#).unwrap();
+        let c = PluginImports::new("Evil", Tier::Community, decl, Arc::new(MemoryServices::new()), ["http".to_string()].into(), BTreeSet::new());
+        assert!(c.http_send(get(fav)).unwrap_err().contains("http refused"));
+    }
+
+    /// HTTP-REBIND-1: a name that answers public first and 127.0.0.1 after is resolved once; the send is pinned to
+    /// the checked public address, never to a second lookup.
+    #[test]
+    fn runtime_hosts_pin_the_checked_address_against_rebinding() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use std::sync::atomic::AtomicUsize;
+        struct Pinned(Mutex<Vec<Vec<SocketAddr>>>);
+        impl crate::services::HostServices for Pinned {
+            fn setting_get(&self, _: &str) -> Option<String> { None }
+            fn setting_set(&self, _: &str, _: &str) -> Result<(), String> { Ok(()) }
+            fn setting_remove(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn log(&self, _: &str, _: LogLevel, _: &str) {}
+            fn frame_request(&self, _: &str, f: Frame, _: Option<&CallContext>, _: bool, _: u32) -> Result<Frame, String> { Ok(f) }
+            fn publish(&self, _: &str, _: &str, _: &str, _: Option<&str>) -> Result<NamedEvent, String> { Err("no".into()) }
+            fn broadcast(&self, _: &str, _: &str, _: &str) {}
+            fn http_send(&self, _: &str, _: HttpRequest) -> Result<HttpResponse, String> { panic!("unpinned send") }
+            fn http_send_pinned(&self, _: &str, _: HttpRequest, addrs: &[SocketAddr]) -> Result<HttpResponse, String> {
+                self.0.lock().unwrap().push(addrs.to_vec());
+                Ok(HttpResponse { status: 200, headers: vec![], body: vec![] })
+            }
+            fn db(&self) -> Arc<Mutex<rusqlite::Connection>> { Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap())) }
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let rebinding = move |_: &str, _: u16| -> std::io::Result<Vec<IpAddr>> {
+            Ok(vec![if c.fetch_add(1, Ordering::SeqCst) == 0 { IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)) } else { IpAddr::V4(Ipv4Addr::LOCALHOST) }])
+        };
+        let svc = Arc::new(Pinned(Mutex::default()));
+        let decl: DaemonDecl = serde_json::from_str(r#"{"wants":["http"],"httpRuntimeHosts":true}"#).unwrap();
+        let i = PluginImports::new("Infantry_Cards", Tier::Official, decl, svc.clone(), ["http".to_string()].into(), BTreeSet::new()).with_resolver(Arc::new(rebinding));
+        assert_eq!(i.http_send(get("https://rebind.example/a.png")).unwrap().status, 200);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "resolved more than once");
+        assert_eq!(*svc.0.lock().unwrap(), vec![vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 443)]]);
+        // The next fetch sees the second answer (127.0.0.1) and is refused before any send.
+        assert!(i.http_send(get("https://rebind.example/a.png")).unwrap_err().contains("not a public host"));
+        assert_eq!(svc.0.lock().unwrap().len(), 1);
     }
 }

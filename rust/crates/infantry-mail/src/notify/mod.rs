@@ -5,6 +5,8 @@
 pub mod approvals;
 pub mod attention;
 pub mod hub;
+pub mod milestones;
+pub mod owner_notices;
 pub mod prompts;
 pub mod push;
 pub mod questions;

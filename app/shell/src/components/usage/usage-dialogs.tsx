@@ -3,7 +3,7 @@
 // The two usage dialogs, in the one AppDialog: type a percent by hand (when the live read is off or wrong), and
 // override the pacing allowance for a while (blank or "none" = no limit).
 import { useEffect, useState } from "react";
-import { meterName, type MeterUsage } from "@infantry/client";
+import { meterName, meterTitle, type MeterUsage } from "@infantry/client";
 import { AppDialog, Button, Input, Label } from "@infantry/ui";
 import { useUsage } from "./use-usage";
 
@@ -63,6 +63,69 @@ export function TypePercentDialog({ meter, open, onClose }: { meter: MeterUsage;
       <form className="space-y-4" onSubmit={(e) => (e.preventDefault(), submit())}>
         <Field id="usage-pct" label="Percent used" value={pct} onChange={setPct} placeholder="e.g. 42" />
         <Field id="usage-reset" label="Minutes until reset" hint="Optional." value={mins} onChange={setMins} />
+        {err && (
+          <p role="alert" className="text-xs text-danger">
+            {err}
+          </p>
+        )}
+      </form>
+    </AppDialog>
+  );
+}
+
+export function BalanceDialog({ meter, open, onClose }: { meter: MeterUsage; open: boolean; onClose: () => void }) {
+  const overrideBalance = useUsage((s) => s.overrideBalance);
+  const clearBalance = useUsage((s) => s.clearBalance);
+  const b = meter.balance;
+  const [left, setLeft] = useState("");
+  const [spent, setSpent] = useState("");
+  const [currency, setCurrency] = useState("");
+  const [hours, setHours] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    if (open) {
+      setLeft(b?.left.amount != null ? String(b.left.amount) : "");
+      setSpent(b?.spent.amount != null ? String(b.spent.amount) : "");
+      setCurrency(b?.currency ?? "");
+      setHours("");
+      setErr(null);
+    }
+  }, [open, b]);
+  const submit = () => {
+    const l = parse(left);
+    const sp = parse(spent);
+    const h = parse(hours);
+    if (l == null || Number.isNaN(l) || l < 0) return setErr("Left must be a non-negative amount.");
+    if (Number.isNaN(sp) || (sp != null && sp < 0)) return setErr("Spent must be a non-negative amount, or blank to keep the source's spent.");
+    if (Number.isNaN(h) || (h != null && h <= 0)) return setErr("Hours must be a positive number, or blank for 2 hours.");
+    if (overrideBalance(meter.meter, l, sp, currency, h ?? undefined)) onClose();
+  };
+  const overrideActive = b?.overrideUntil != null && b.overrideUntil > Date.now();
+  return (
+    <AppDialog
+      open={open}
+      onOpenChange={(o) => !o && onClose()}
+      title={`Override ${meterTitle(meter)} balance`}
+      description="Your figures replace the resolved source until the override ends; clearing it returns to the source chain."
+      footer={
+        <>
+          {overrideActive && (
+            <Button variant="ghost" className="mr-auto" onClick={() => (clearBalance(meter.meter), onClose())}>
+              Clear override
+            </Button>
+          )}
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={submit}>Override</Button>
+        </>
+      }
+    >
+      <form className="space-y-4" onSubmit={(e) => (e.preventDefault(), submit())}>
+        <Field id="bal-left" label="Amount left" value={left} onChange={setLeft} placeholder="e.g. 5.00" />
+        <Field id="bal-spent" label="Amount spent" hint="Optional; blank keeps the source's spent figure." value={spent} onChange={setSpent} placeholder="e.g. 2.00" />
+        <Field id="bal-currency" label="Currency" value={currency} onChange={setCurrency} placeholder="USD" />
+        <Field id="bal-hours" label="For how many hours" hint="Optional; blank = 2 hours." value={hours} onChange={setHours} placeholder="2" />
         {err && (
           <p role="alert" className="text-xs text-danger">
             {err}

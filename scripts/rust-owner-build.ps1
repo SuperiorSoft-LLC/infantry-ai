@@ -23,7 +23,7 @@ $gitRoot = Split-Path (Get-Command git).Source -Parent; while ($gitRoot -and -no
 $gitBash = Join-Path $gitRoot 'bin\bash.exe'
 if (-not (Test-Path $gitBash)) { throw "BUILD REFUSED: Git Bash not found at $gitBash" }
 if ($SkipMsi) {
-    cargo build --profile owner-test --manifest-path (Join-Path $repo 'rust\Cargo.toml') -p infantry-distribution -p infantry-cli -p infantry-migrate
+    cargo build --profile owner-test --manifest-path (Join-Path $repo 'rust\Cargo.toml') -p infantry-distribution -p infantry-cli -p infantry-migrate -p infantry-wall
     cargo build --profile owner-test --features custom-protocol --manifest-path (Join-Path $repo 'app\src-tauri\Cargo.toml')
     $out = Join-Path $env:CARGO_TARGET_DIR 'owner-test'; $tauriExe = 'infantry-tauri.exe'
 } else {
@@ -75,16 +75,21 @@ $text = [Text.Encoding]::Latin1.GetString($bytes)
 if (-not $text.Contains($asset)) { throw "BUILD REFUSED: InfantryAI.exe (infantry-tauri.exe) does not embed the UI ($asset not found); it would load devUrl localhost:1420. Build with --features custom-protocol." }
 # STATIC CHECK: a clean Windows has no VC++ redistributable; every packaged exe must link the CRT statically
 # (repo-root .cargo/config.toml, +crt-static). An exe that imports vcruntime140.dll names it in its import table.
-foreach ($f in $tauriExe,'infantry-daemon.exe','infantry-migrate.exe','infantry.exe') {
+foreach ($f in $tauriExe,'infantry-daemon.exe','infantry-migrate.exe','infantry.exe','infantry-wall-exec.exe') {
     $t = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Join-Path $out $f)))
     if ($t.IndexOf('vcruntime140', [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "BUILD REFUSED: $f imports vcruntime140.dll (dynamic CRT): it will not start on a clean Windows" }
 }
 $dest = Join-Path $DistRoot ("builds\{0}-rust-{1}" -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $sha)
 New-Item -ItemType Directory -Force $dest | Out-Null
 Copy-Item (Join-Path $out $tauriExe) (Join-Path $dest 'InfantryAI.exe')
-foreach ($f in 'infantry-daemon.exe','infantry-migrate.exe','infantry.exe') { Copy-Item (Join-Path $out $f) $dest }
+foreach ($f in 'infantry-daemon.exe','infantry-migrate.exe','infantry.exe','infantry-wall-exec.exe') { Copy-Item (Join-Path $out $f) $dest }
 Copy-Item $stagedPlugins $dest -Recurse
-Set-Content (Join-Path $dest 'start.cmd') "@echo off`r`nrem Rust app, default port 18990, own state dir (%LOCALAPPDATA%\SuperiorSoft\InfantryAI-Rust)`r`nset INFANTRY_PORT=18990`r`nset INFANTRY_PLUGINS_DIR=%~dp0plugins`r`nstart `"`" `"%~dp0InfantryAI.exe`""
+# PATH-SCOPE-5: the folder guard's OS files root is handed to the daemon by its launcher, never guessed. Taken from the
+# environment of this build (INFANTRY_OS_FILES_ROOT, else BATTALION_FILES_ROOT); with neither, start.cmd sets nothing and the
+# daemon reports the root as unset.
+$osRoot = if ($env:INFANTRY_OS_FILES_ROOT) { $env:INFANTRY_OS_FILES_ROOT } else { $env:BATTALION_FILES_ROOT }
+$osRootLine = if ($osRoot) { "set INFANTRY_OS_FILES_ROOT=$osRoot`r`n" } else { '' }
+Set-Content (Join-Path $dest 'start.cmd') "@echo off`r`nrem Rust app, default port 18990, own state dir (%LOCALAPPDATA%\SuperiorSoft\InfantryAI-Rust)`r`nset INFANTRY_PORT=18990`r`nset INFANTRY_PLUGINS_DIR=%~dp0plugins`r`n$osRootLinestart `"`" `"%~dp0InfantryAI.exe`""
 if ($SwitchScriptFrom) { Copy-Item $SwitchScriptFrom (Join-Path $dest 'switch-to-rust.ps1') }
 
 if (-not $SkipMsi) {

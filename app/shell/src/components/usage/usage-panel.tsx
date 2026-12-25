@@ -2,9 +2,10 @@
 // Copyright (c) SuperiorSoft LLC
 // Usage tab: the pacing rule, then one card per plan account (live from the daemon's usage_report).
 import { useEffect, useState } from "react";
-import { Gauge, RefreshCw, X } from "lucide-react";
+import { Gauge, RefreshCw } from "lucide-react";
 import { meterName, ruleLine, unmeteredHarnesses, updatedLine, whyUnavailable } from "@infantry/client";
-import { EmptyState, IconButton, PanelCard, SectionLabel, cn } from "@infantry/ui";
+import { EmptyState, IconButton, PanelCard, RefusalBanner, SectionLabel, cn } from "@infantry/ui";
+import { BalanceCard } from "./balance-card";
 import { PacingCard } from "./pacing-card";
 import { daemonNote } from "@/daemon/daemon";
 import { useLauncher } from "@/components/dialogs/new-agent-dialog";
@@ -40,9 +41,9 @@ export function UsageMeters({ grid }: { grid?: boolean }) {
     return <EmptyState icon={<Gauge className="size-5" />} title="No plan accounts" hint="No live usage source answered and no ticket worker is running." />;
   return (
     <div className={grid ? "grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3" : "space-y-3"}>
-      {report.meters.map((m) => (
-        <PacingCard key={m.meter} m={m} now={now} />
-      ))}
+      {report.meters.map((m) =>
+        m.balance ? <BalanceCard key={m.meter} m={m} now={now} /> : <PacingCard key={m.meter} m={m} now={now} />,
+      )}
       {unmetered.map((h) => {
         const why = whyUnavailable(h);
         return (
@@ -61,15 +62,7 @@ export function UsageMeters({ grid }: { grid?: boolean }) {
 export function UsageRefusal() {
   const refusal = useUsage((s) => s.refusal);
   const clear = useUsage((s) => s.clearRefusal);
-  if (!refusal) return null;
-  return (
-    <p role="alert" className="flex items-start justify-between gap-2 rounded-md border border-danger/50 bg-danger/10 px-2 py-1.5 text-xs text-danger">
-      <span>{refusal}</span>
-      <IconButton label="Dismiss" size="icon-xs" variant="ghost" onClick={clear}>
-        <X />
-      </IconButton>
-    </p>
-  );
+  return <RefusalBanner className="mb-0" text={refusal} onDismiss={clear} />;
 }
 
 export function RefreshUsage() {

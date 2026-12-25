@@ -99,14 +99,14 @@ impl Legacy {
         while !self.stop.load(Ordering::SeqCst) {
             let started = Instant::now();
             match self.start_once() {
-                Ok(code) => eprintln!("[infantry] legacy backend exited ({code}) after {} s", started.elapsed().as_secs()),
-                Err(e) => eprintln!("[infantry] legacy backend could not start: {e}"),
+                Ok(code) => infantry_core::ilog!(info, "[infantry] legacy backend exited ({code}) after {} s", started.elapsed().as_secs()),
+                Err(e) => infantry_core::ilog!(warn, "[infantry] legacy backend could not start: {e}"),
             }
             if self.stop.load(Ordering::SeqCst) {
                 break;
             }
             backoff = if started.elapsed() >= HEALTHY_RUN { BACKOFF_START } else { backoff };
-            eprintln!("[infantry] restarting the legacy backend in {} ms", backoff.as_millis());
+            infantry_core::ilog!(info, "[infantry] restarting the legacy backend in {} ms", backoff.as_millis());
             let until = Instant::now() + backoff;
             while Instant::now() < until && !self.stop.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(100));
@@ -152,14 +152,14 @@ impl Legacy {
         infantry_proc::NoWindow::no_window(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", self.command[0]))?;
         if let Err(e) = job.assign(child.id()) {
-            eprintln!("[infantry] legacy backend not in a job object ({e}): it may outlive a crashed gateway");
+            infantry_core::ilog!(info, "[infantry] legacy backend not in a job object ({e}): it may outlive a crashed gateway");
         }
         *self.pid.lock().unwrap() = Some(child.id());
         *self.job.lock().unwrap() = Some(job);
         if self.stop.load(Ordering::SeqCst) {
             self.kill();
         }
-        eprintln!("[infantry] legacy backend started (pid {}) on 127.0.0.1:{}", child.id(), self.port);
+        infantry_core::ilog!(info, "[infantry] legacy backend started (pid {}) on 127.0.0.1:{}", child.id(), self.port);
         let pipes: Vec<Box<dyn std::io::Read + Send>> = [
             child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
             child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
@@ -170,7 +170,7 @@ impl Legacy {
         for p in pipes {
             std::thread::spawn(move || {
                 for line in BufReader::new(p).lines().map_while(Result::ok) {
-                    eprintln!("[legacy] {line}");
+                    infantry_core::ilog!(info, "[legacy] {line}");
                 }
             });
         }

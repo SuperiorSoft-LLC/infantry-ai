@@ -4,8 +4,8 @@
 
 use serde_json::{json, Value};
 
-/// The contract the sessions frames here are recorded against (the Kotlin fixtures say `contract=1.155.0`).
-pub const CONTRACT: &str = "1.155.0";
+/// The contract this daemon reports (ready frame, /health): the one source in `infantry-protocol`, same as the CLI.
+pub const CONTRACT: &str = infantry_protocol::CONTRACT_VERSION;
 
 pub const READY: &str = "ready";
 pub const POLICY: &str = "policy";
@@ -27,8 +27,12 @@ pub const SESSION_DELETE: &str = "session_delete";
 pub const PROMPT_ACK: &str = "prompt_ack";
 pub const REPLAY_REQUEST: &str = "replay_request";
 pub const REPLAY_GAP: &str = "replay_gap";
+/// ANDROID-REPLAY-1: ends every `replay_request` answer: `{fromSequence, toSequence, hasMore}` (no sequence of its own).
+pub const REPLAY_DONE: &str = "replay_done";
 pub const AGENT_LIST: &str = "agent_list";
 pub const AGENTS: &str = "agents";
+/// AGENT-ACTIVITY-1: one agent profile, pushed when its last activity moves (a session of it was removed).
+pub const AGENT: &str = "agent";
 pub const PROJECT_LIST: &str = "project_list";
 pub const PROJECTS: &str = "projects";
 pub const PROJECT_GET: &str = "project_get";
@@ -104,6 +108,18 @@ pub fn status_write(write: &str) -> String {
     json!({"state": "BUSY", "detail": "", "write": w}).to_string()
 }
 
+/// The agent's to-do list (the chat's to-do box): `{"state":"BUSY","detail":"","todos":[...]}`; [todos] is the wire array.
+pub fn status_todos(todos: &str) -> String {
+    let t: Value = serde_json::from_str(todos).unwrap_or(Value::Array(vec![]));
+    json!({"state": "BUSY", "detail": "", "todos": t}).to_string()
+}
+
+/// Context compaction began (true) or ended (false), with the session's current [state]:
+/// `{"state":"BUSY","detail":"","compacting":true}`.
+pub fn status_compacting(state: &str, on: bool) -> String {
+    json!({"state": state, "detail": "", "compacting": on}).to_string()
+}
+
 /// The run activity (`thinking`, `finished`, `idle`) beside the session state.
 pub fn status_run(state: &str, activity: &str, started_at: i64, turn_started_at: i64) -> String {
     json!({
@@ -139,6 +155,12 @@ mod write_tests {
 
     #[test]
     fn a_write_status_carries_the_file_write_object() {
+        let c: Value = serde_json::from_str(&status_compacting("BUSY", true)).unwrap();
+        assert_eq!(c["compacting"], true);
+        assert_eq!(serde_json::from_str::<Value>(&status_compacting("IDLE", false)).unwrap()["compacting"], false);
+        let t: Value = serde_json::from_str(&status_todos(r#"[{"text":"a","status":"pending"}]"#)).unwrap();
+        assert_eq!(t["todos"][0]["text"], "a");
+        assert_eq!(t["state"], "BUSY");
         let s: Value = serde_json::from_str(&status_write(r#"{"path":"a.rs","edits":[{"oldText":"x","newText":"y"}]}"#)).unwrap();
         assert_eq!(s["state"], "BUSY");
         assert_eq!(s["write"]["path"], "a.rs");
@@ -158,5 +180,15 @@ mod write_tests {
         let w = infantry_harness::writes::file_writes(name, input, infantry_harness::writes::WRITE_MAX_BYTES);
         assert_eq!(w[0]["path"], "a.rs");
         assert_eq!(w[0]["edits"][0]["oldText"], "x");
+    }
+}
+
+#[cfg(test)]
+mod contract_version_tests {
+    /// CONTRACT-VER-1: the daemon must report the same contract as the CLI built from the same tree.
+    #[test]
+    fn daemon_contract_is_the_protocol_contract() {
+        assert_eq!(super::CONTRACT, infantry_protocol::CONTRACT_VERSION);
+        assert!(super::ready("stub", "i", "b").contains(&format!(" contract={} ", infantry_protocol::CONTRACT_VERSION)));
     }
 }

@@ -99,6 +99,31 @@ dto! {
     }
 }
 dto! {
+    /// One figure of a re-up balance (spent or left): the amount and which source supplied it.
+    pub struct BalanceFigure {
+        pub amount: Option<f64>,
+        pub source: String,
+        #[serde(default)] pub reason: Option<String>,
+    }
+}
+dto! {
+    /// A re-up / prepaid balance meter (descriptor serviceKind `reup_balance`). Omitted from plan-window meters.
+    pub struct ReupBalance {
+        pub kind: String,
+        #[serde(default)] pub label: Option<String>,
+        #[serde(default)] pub currency: Option<String>,
+        pub left: BalanceFigure,
+        pub spent: BalanceFigure,
+        #[serde(default)] pub granted: Option<f64>,
+        #[serde(default)] pub topped_up: Option<f64>,
+        #[serde(default)] pub period: Option<String>,
+        #[serde(default)] pub resets_at: Option<i64>,
+        pub observed_at: i64,
+        #[serde(default)] pub stale: bool,
+        #[serde(default)] pub override_until: Option<i64>,
+    }
+}
+dto! {
     /// Answer element of the `limits` frame (token-free).
     pub struct ProviderLimits {
         pub provider: String,
@@ -108,13 +133,14 @@ dto! {
         pub observed_at: i64,
         #[serde(default)] pub stale: bool,
         #[serde(default)] pub retry_at: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub balance: Option<ReupBalance>,
     }
 }
 impl ProviderLimits {
     pub fn unknown(provider: &str, now: i64, reason: &str) -> Self {
         ProviderLimits {
             provider: provider.into(), status: "unknown".into(), windows: vec![], reason: Some(reason.into()),
-            observed_at: now, stale: false, retry_at: None,
+            observed_at: now, stale: false, retry_at: None, balance: None,
         }
     }
 }
@@ -191,6 +217,7 @@ dto! {
         #[serde(default)] pub updated_at: Option<i64>,
         #[serde(default)] pub projected_percent: Option<f64>,
         #[serde(default)] pub reasoning: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub balance: Option<ReupBalance>,
     }
 }
 dto! { pub struct UsageReport { pub meters: Vec<MeterUsage>, pub rule: PacingRule, pub observed_at: i64 } }
@@ -208,5 +235,10 @@ dto! {
         #[serde(default)]
         #[ts(type = "unknown | null")]
         pub rule: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub balance_left: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub balance_spent: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub balance_currency: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub balance_until: Option<i64>,
+        #[serde(default, skip_serializing_if = "crate::skip::is_false")] pub clear_balance: bool,
     }
 }

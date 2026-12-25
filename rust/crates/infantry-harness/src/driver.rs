@@ -278,7 +278,15 @@ impl HarnessDriver {
                 Err(e) => self.pending.push_back(HarnessEvent::Warning(format!("could not stage {}: {e}", asset.name))),
             }
         }
-        let plan = self.harness.launch(&req).map_err(DriverError::Launch)?;
+        let mut plan = self.harness.launch(&req).map_err(DriverError::Launch)?;
+        if let Some(p) = req.program.as_ref() {
+            plan.spec.program = p.clone();
+        }
+        // WALL-1 / WALL-OFF-1: the OS wall is on only for a session the owner turned it on for (`wall` in the scope): then the
+        // session's whole process tree may write only the allowed folders. Any other session starts exactly as without a wall.
+        if let Some(scope) = req.path_scope.as_ref().filter(|s| s.wall) {
+            plan.spec.wall = wall_folders(&scope.allowed, req.hooks.as_ref().map(|h| h.events_file.as_str()));
+        }
         let pty = plan.spec.pty.is_some();
         let program = plan.spec.program.clone();
         let handle = self.runner.spawn(plan.spec).await.map_err(|e| DriverError::Runner(format!("{program}: {e}")))?;
@@ -401,6 +409,9 @@ impl HarnessDriver {
         }
         self.deliver_outbound().await;
         if exited {
+            // The CLI is gone and the runner releases its process tree: its background tasks end with it.
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+            self.pending.extend(self.tracker.drain(now, "its CLI exited").into_iter().map(HarnessEvent::Background));
             self.drop_live().await;
             if self.turn_active && !out.iter().any(|e| matches!(e, HarnessEvent::TurnEnded { .. })) {
                 out.push(HarnessEvent::TurnEnded {
@@ -416,7 +427,8 @@ impl HarnessDriver {
     /// Bookkeeping over a batch: the resume token, the turn state, interrupts reported as such.
     fn account(&mut self, mut out: Vec<HarnessEvent>) -> Vec<HarnessEvent> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-        let changes: Vec<HarnessEvent> = out.iter().flat_map(|e| self.tracker.observe(e, now)).map(HarnessEvent::Background).collect();
+        let mut changes: Vec<HarnessEvent> = out.iter().flat_map(|e| self.tracker.observe(e, now)).map(HarnessEvent::Background).collect();
+        changes.extend(self.tracker.expire(now).into_iter().map(HarnessEvent::Background));
         out.extend(changes);
         for e in out.iter_mut() {
             match e {
@@ -479,6 +491,14 @@ impl HarnessDriver {
         self.deliver_outbound().await;
     }
 
+    /// The host's answer to [`HarnessEvent::PathApprovalRequested`] [id].
+    pub async fn answer_path(&mut self, id: &str, choice: crate::PathChoice) {
+        if let Some(live) = self.live.as_mut() {
+            live.translator.answer_path(id, choice);
+        }
+        self.deliver_outbound().await;
+    }
+
     /// The host's answers to [`HarnessEvent::QuestionAsked`] [id].
     pub async fn answer_questions(&mut self, id: &str, answers: Vec<crate::HarnessAnswer>) {
         if let Some(live) = self.live.as_mut() {
@@ -515,6 +535,8 @@ impl HarnessDriver {
             let _ = self.runner.release(&live.id).await; // kills (tree) a process still running
         }
         self.hook_calls.clear();
+        // A task of the released process cannot end later: a fresh process starts with an empty tracker.
+        self.tracker = Default::default();
     }
 
     /// Ends the session: its process (killed) and hook channel.
@@ -552,5 +574,33 @@ impl HarnessDriver {
                 return Err(DriverError::Timeout);
             }
         }
+    }
+}
+
+/// WALL-5: the folders the wall lets a session write. The session's own hook command appends turn boundaries to the
+/// events file the daemon tails (`<runner scratch>/hooks/<token>.events`); that folder is outside every folder an owner
+/// allows, so under the wall the append was refused, no turn ever ended, the chat feed stayed dark and no prompt was taken
+/// (0.9.3). The hooks folder (only it, never the whole scratch) is allowed with the rest.
+pub fn wall_folders(allowed: &[String], events_file: Option<&str>) -> Vec<String> {
+    let mut v = allowed.to_vec();
+    if let Some(dir) = events_file.and_then(|f| std::path::Path::new(f).parent()).map(|d| d.to_string_lossy().into_owned()) {
+        let norm = |x: &str| x.replace('\\', "/").to_lowercase();
+        if !dir.is_empty() && !v.iter().any(|a| norm(a) == norm(&dir)) {
+            v.push(dir);
+        }
+    }
+    v
+}
+
+#[cfg(test)]
+mod wall5_tests {
+    use super::wall_folders;
+    #[test]
+    fn the_hooks_folder_is_allowed_with_the_wall() {
+        let w = wall_folders(&["C:/os/files".to_string()], Some("C:/state/runner/hooks/abc.events"));
+        assert_eq!(w, vec!["C:/os/files".to_string(), "C:/state/runner/hooks".to_string()]);
+        assert_eq!(wall_folders(&["C:/os/files".to_string()], None), vec!["C:/os/files".to_string()]);
+        let again = wall_folders(&w, Some("C:\\state\\runner\\hooks\\abc.events"));
+        assert_eq!(again, w, "no duplicate");
     }
 }

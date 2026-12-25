@@ -12,12 +12,14 @@
 //! (`plugin_tools` / `plugin_tool_call`) over one tool catalog.
 
 mod adapters;
+pub use adapters::DAEMON_STARTED;
 pub mod remote_ws;
 mod agent_frames;
 mod agent_registry;
 mod agent_tools;
 pub mod armory;
 mod harness_frames;
+mod cli_locations;
 mod harness_install;
 pub mod host_frames;
 pub mod installer;
@@ -29,12 +31,15 @@ pub mod ui_bundles;
 mod needs_input;
 mod notify_kinds;
 mod prompter;
+pub mod wall_state;
+mod legacy_seed;
 mod config;
 mod settings;
 pub mod scope;
 mod tools;
 mod watch;
 pub mod worktree_sweep;
+mod worktree_root;
 
 use crate::sessions::{Daemon, FrameUnits};
 use crate::wire;
@@ -43,6 +48,7 @@ use infantry_core::db::Db;
 use infantry_core::frames::{Envelope, FrameCtx, FrameUnit, Refusal, Registry};
 use infantry_core::bus::EventBus;
 use infantry_mail::mail::mailbox::Mailbox;
+use infantry_mail::mail::mailbox::MailLimits;
 use infantry_mail::mail::router::{IncomingVerdict, MailRouter, RouterConfig};
 use infantry_mail::mail::store::JsonMailStore;
 use infantry_mail::notify::approvals::ApprovalRules;
@@ -71,7 +77,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use tools::{Tools, PLUGIN_TOOL_CALL};
+pub use tools::{Tools, COMMUNICATION_TOOLS, PLUGIN_TOOL_CALL};
 
 /// Core bus capacity (frames + named events buffered per subscriber).
 pub const BUS_CAPACITY: usize = 4096;
@@ -121,6 +127,9 @@ pub struct Composed {
     pub remote_host: Arc<dyn infantry_runner_source::remote::RemoteHost>,
     /// The account hub; `account_token` is answered from it for a consumer plugin.
     pub account: Arc<crate::account::Account>,
+    /// The notification hub (the owner's notices and toasts).
+    pub hub: Arc<NotificationHub>,
+    pub milestones: Arc<infantry_mail::notify::milestones::MilestoneStore>,
     next_conn: AtomicU64,
 }
 
@@ -129,7 +138,7 @@ fn clock() -> Arc<dyn Fn() -> i64 + Send + Sync> {
 }
 
 fn log_line(m: &str) {
-    eprintln!("[infantry] {m}");
+    infantry_core::ilog!(info, "[infantry] {m}");
 }
 
 /// `<dir>` of a project (its `directory`), when it names one.
@@ -144,6 +153,36 @@ fn plugins_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(d));
     }
     crate::own_files::package_dir().map(|p| p.join("plugins"))
+}
+
+/// PLUGIN-AGENTS-1: the module.json `roles` of every installed, enabled module (any half, official or core tier).
+fn module_roles(plugins_dir: &Option<PathBuf>, disabled: &plugins::Disabled) -> Vec<infantry_knowledge::roles::ModuleRoles> {
+    host_frames::scan_modules(plugins_dir)
+        .into_iter()
+        .filter(|m| plugins::TIERS.contains(&m.tier.as_str()) && !disabled.contains(&m.id))
+        .map(|m| {
+            let roles = m.manifest.get("roles").cloned().and_then(|r| serde_json::from_value(r).ok()).unwrap_or_default();
+            infantry_knowledge::roles::ModuleRoles { id: m.id, dir: Some(m.dir), roles }
+        })
+        .collect()
+}
+
+/// Seeds and marks the module roles; with [bus], every client then gets the new role list and bindings (the same `roles` and
+/// `role_bindings` frames `role_list` / `role_binding_list` answer), so New agent shows or drops a plugin's agents live.
+fn sync_module_roles(knowledge: &infantry_knowledge::Knowledge, plugins_dir: &Option<PathBuf>, disabled: &plugins::Disabled, bus: Option<&EventBus>) {
+    let (written, problems) = knowledge.sync_module_roles(&module_roles(plugins_dir, disabled));
+    if !written.is_empty() {
+        log_line(&format!("plugin roles seeded: {}", written.join(", ")));
+    }
+    for p in problems {
+        log_line(&format!("plugin role skipped: {p}"));
+    }
+    if let Some(bus) = bus {
+        bus.publish(Envelope::new(infantry_protocol::frames::ROLES, serde_json::to_string(&knowledge.roles_with_avatars()).unwrap_or_default()));
+        if let Ok(b) = knowledge.library.role_binding_list() {
+            bus.publish(Envelope::new(infantry_protocol::frames::ROLE_BINDINGS, serde_json::to_string(&b).unwrap_or_default()));
+        }
+    }
 }
 
 /// PM-ROLE-1: the role catalog file of every module that declares one (`module.json` `roleCatalog`, a path inside the
@@ -176,8 +215,26 @@ fn role_policy_files(plugins_dir: &Option<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// Builds every unit over `daemon` and attaches them to it. Call inside the tokio runtime.
+/// CHAT-IMG-2: an https image for the chat, at most `max` bytes, with a bounded wait.
+fn fetch_image(url: &str, max: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(20)).redirects(3).build();
+    let r = agent.get(url).call().map_err(|e| e.to_string())?;
+    let mut b = Vec::new();
+    r.into_reader().take(max as u64 + 1).read_to_end(&mut b).map_err(|e| e.to_string())?;
+    if b.len() > max {
+        return Err(format!("over the {} MB limit", max / (1024 * 1024)));
+    }
+    Ok(b)
+}
+
 pub fn build(daemon: &Arc<Daemon>, state_dir: &Path) -> Result<Arc<Composed>, String> {
     build_with_mode(daemon, state_dir, crate::mode::Mode::Both)
+}
+
+/// The mail limits as the settings hold them now (app scope): a number, or text with one in it; unset = the default.
+fn mail_limits(settings: &settings::SettingsUnit) -> MailLimits {
+    MailLimits::of(|k| settings.app(k).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))))
 }
 
 /// [`build`] for a deployment mode: a runner daemon keeps the orchestration units only to refuse their frames.
@@ -213,6 +270,11 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             Some(r.worktree_path.clone().filter(|p| !p.trim().is_empty()).unwrap_or(r.working_dir))
         });
     }
+    // PATH-SCOPE-4: new ticket worktrees are cut under the worktree root (setting, else under the OS files root).
+    {
+        let s = settings::SettingsUnit { db: db.clone() };
+        projects.branches.set_root(Arc::new(move || worktree_root::live(&s)));
+    }
     // The worktree registry lives in memory: rebuild it from the persisted sessions (Kotlin's startup reconcile), or
     // the hello `worktrees` frame lists nothing after a restart or a migration.
     projects.worktrees.reconcile(&daemon.records().iter().filter_map(adapters::worktree_ref).collect::<Vec<_>>());
@@ -228,7 +290,15 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
                 .map(|r| infantry_usage::pacing::meter_for(&r.provider, r.model.as_deref()))
                 .collect()
         });
-        let svc = UsageService::open(UsageDeps::new(state_dir, meters));
+        let store: Arc<dyn infantry_usage::config::UsageStore> = Arc::new(settings::UsageSettingsStore(settings::SettingsUnit { db: db.clone() }));
+        // PACE-UNIFY-1: the old private file's keys move into settings once (the file is kept).
+        let moved = infantry_usage::config::migrate_file(&state_dir.join("usage-settings.json"), store.as_ref());
+        if !moved.is_empty() {
+            infantry_core::ilog!(info, "usage: copied {} from usage-settings.json into settings", moved.join(", "));
+        }
+        let mut deps = UsageDeps::new(state_dir, meters);
+        deps.store = Some(store);
+        let svc = UsageService::open(deps);
         // The Stats "Job watcher" line: the mail crate's watcher counters on the meter report.
         svc.set_watch_counts(Arc::new(|| infantry_mail::mail::watch_meter::WATCH_METER.counts()));
         svc
@@ -237,6 +307,8 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     // ---- the board + its work half -------------------------------------------------------------------------
     let env = Arc::new(adapters::DaemonBoardEnv::new(daemon.clone(), projects.clone(), state_dir, usage.clone(), db.clone()));
     let board = Arc::new(TicketBoard::new(db.clone(), env.clone()));
+    daemon.set_project_lookup(Arc::new(adapters::ProjectRuleLookup { board: board.clone(), projects: projects.clone() }));
+    adapters::assign_missing_ticket_projects(&board, &projects);
     // RR-7: a remote runner's workspace is made by the runners plugin (set on the daemon at the composition root).
     let workspaces = Arc::new(adapters::DaemonWorkspaces { projects: projects.clone(), repo: repo.clone(), daemon: daemon.clone() });
     let launcher = Arc::new(adapters::DaemonLauncher { daemon: daemon.clone(), handle: handle.clone(), worktrees: projects.worktrees.clone(), projects: projects.clone(), repo: repo.clone() });
@@ -251,15 +323,37 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         },
     });
     let dispatcher = Dispatcher::new(board.clone(), workspaces, launcher, bus.clone());
+    {
+        let bus = bus.clone();
+        board.spawn_auto_archive(move |e| {
+            bus.publish(e);
+        });
+    }
     let orchestrator = Arc::new(LocalOrchestrator::with_dispatcher(dispatcher.clone(), bus.clone()));
 
     // ---- mail + notifications -------------------------------------------------------------------------------
-    let mailbox = Arc::new(Mailbox::new(Arc::new(JsonMailStore::in_state_dir(state_dir))));
+    let mailbox = {
+        // INFANTRY-MAIL-1: read on every send, so a change applies at once.
+        use infantry_mail::mail::mailbox::now_ms;
+        let s = settings::SettingsUnit { db: db.clone() };
+        let limits = move || mail_limits(&s);
+        Arc::new(Mailbox::with(Arc::new(JsonMailStore::in_state_dir(state_dir)), Arc::new(limits), Arc::new(now_ms), Arc::new(|| uuid::Uuid::new_v4().to_string())))
+    };
     mailbox.load();
-    let dir = Arc::new(adapters::Directory { daemon: daemon.clone(), projects: projects.clone() });
+    let ticket_starter: Arc<dyn Fn(&str) -> Option<String> + Send + Sync> = {
+        let b = board.clone();
+        Arc::new(move |t: &str| b.started_by_of(t))
+    };
+    let dir = Arc::new(adapters::Directory { daemon: daemon.clone(), projects: projects.clone(), ticket_starter: ticket_starter.clone() });
     let turns = Arc::new(adapters::Turns { daemon: daemon.clone(), handle: handle.clone() });
     let mail = Arc::new(MailRouter::new(mailbox, dir, turns, Arc::new(RouterConfig::default)));
     MailUnit::attach_bus(&mail, bus.clone());
+    {
+        let h = handle.clone();
+        mail.run_in_background(move |job| {
+            h.spawn_blocking(job);
+        });
+    }
 
     let attention = Arc::new(AttentionStore::new(db.clone(), clock()).map_err(|e| format!("attention: {e}"))?);
     {
@@ -273,12 +367,6 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         OwnerQuestions::new(db.clone(), Arc::new(adapters::Questions { daemon: daemon.clone(), handle: handle.clone() }), Arc::new(QuestionLimits::default), clock())
             .map_err(|e| format!("questions: {e}"))?,
     );
-    {
-        let b = bus.clone();
-        questions.set_sink(move |q| {
-            b.publish(Envelope::new(infantry_protocol::frames::QUESTION, serde_json::to_string(q).unwrap_or_default()));
-        });
-    }
     let asker_of: infantry_mail::notify::units::AskerOf = {
         let d = daemon.clone();
         Arc::new(move |sid: &str| match d.record(sid) {
@@ -300,10 +388,50 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             b.publish(e);
         });
     }
+    // WALL-3: walled sessions run Git Bash from a private msys copy under the OS root (the wrapper makes it, once, and again
+    // when Git changes), so a walled bash starts while an unwalled one is open. An operator's own env value wins.
+    if std::env::var_os(infantry_wall::MSYS_DIR_ENV).is_none() {
+        if let Some(d) = crate::build_root::wall_msys_dir(crate::build_root::os_files_root().as_deref()) {
+            std::env::set_var(infantry_wall::MSYS_DIR_ENV, d);
+        }
+    }
+    match crate::build_root::os_files_root() {
+        Some(r) => infantry_core::ilog!(info, "[infantry] PATH-SCOPE-5: OS files root = {r}"),
+        None => infantry_core::ilog!(warn, "[infantry] PATH-SCOPE-5: OS files root is NOT set ({} / {}): the folder guard allows only the owner's paths.allowed; nothing is guessed", crate::build_root::OS_ROOT_ENV, crate::build_root::OS_ROOT_ENV_FROM_OS),
+    }
+    legacy_seed::seed(&settings::SettingsUnit { db: db.clone() }, state_dir, !projects.store.list().is_empty());
+    let who_daemon = Arc::downgrade(&daemon);
+    // WALL-OFF-1: the wall log sits under the OS folder; the book of what each chat labelled survives a daemon restart.
+    let wall_log = wall_state::WallLog::new(wall_state::log_dir(crate::build_root::os_files_root().as_deref(), state_dir));
+    let wall_book = Arc::new(wall_state::WallBook::new(Some(state_dir.join("wall-book.json"))));
     daemon.set_prompter(Arc::new(prompter::SessionPrompter {
+        who: Arc::new(move |s| who_daemon.upgrade().and_then(|d| d.record(s)).map(|r| (r.role, r.ticket_id)).unwrap_or_default()),
+        state_dir: state_dir.to_path_buf(),
         prompts: prompts.clone(),
         settings: settings::SettingsUnit { db: db.clone() },
+        wall: {
+            let restart_daemon = Arc::downgrade(&daemon);
+            prompter::WallParts {
+                book: wall_book.clone(),
+                log: wall_log.clone(),
+                restart: Arc::new(move |s: &str| {
+                    if let Some(d) = restart_daemon.upgrade() {
+                        let _ = d.restart(s, true);
+                    }
+                }),
+            }
+        },
         handle: handle.clone(),
+        roots: {
+            // PATH-SCOPE-5: the OS files root (the launcher sets it) and the worktree root. A project folder is allowed only
+            // inside them; one outside needs the owner's `paths.legacyProjectFolders` switch (or a `paths.allowed` entry).
+            let (projects, s) = (projects.clone(), settings::SettingsUnit { db: db.clone() });
+            Arc::new(move || {
+                let legacy = s.app(prompter::LEGACY_PROJECTS_KEY).is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"));
+                let dirs: Vec<String> = if legacy { projects.store.list().into_iter().map(|p| p.directory).collect() } else { Vec::new() };
+                worktree_root::guard_roots(crate::build_root::os_files_root().as_deref(), worktree_root::live(&s).as_deref(), &dirs, legacy)
+            })
+        },
     }));
     // NEEDS-INPUT-1: the `session.needs_input` / `session.input_answered` hook events and the PM routing of a card.
     needs_input::wire(&prompts, &daemon, &db, &env, &bus);
@@ -340,11 +468,114 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             b.publish(Envelope::new(infantry_mail::notify::push::NOTIFY_PUSH, serde_json::to_string(m).unwrap_or_default()));
         });
     }
-    let hub = Arc::new(NotificationHub::new(Arc::new(NotificationSettings::default)));
+    // NOTIFY-ONE-1: the hub reads its settings on every post (the `notifications.*` keys, `notify.quietHours`,
+    // `notify.enabled`) and the same clock and minute of the day as the owner-notice service, so quiet hours hold.
+    let hub_settings = {
+        let s = settings::SettingsUnit { db: db.clone() };
+        move || NotificationSettings::of(|k| s.app(k).filter(|v| !v.is_null()).map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())))
+    };
+    let hub = Arc::new(NotificationHub::with(Arc::new(hub_settings), clock(), Arc::new(|| Some(adapters::minute_of_day()))));
     {
         let b = bus.clone();
         hub.set_broadcast(move |ty, data| {
             b.publish(Envelope::new(ty, data));
+        });
+    }
+    // Each question change is a `question` frame. ASK-GLOBAL-1: an open question is also an owner notice on the bus
+    // (toast + OS notification, sticky until resolved), and its resolution dismisses that notice on every client.
+    {
+        let (b, h, d) = (bus.clone(), hub.clone(), daemon.clone());
+        questions.set_sink(move |q| {
+            b.publish(Envelope::new(infantry_protocol::frames::QUESTION, serde_json::to_string(q).unwrap_or_default()));
+            let ticket = d.record(&q.session_id).and_then(|r| r.ticket_id);
+            match infantry_mail::notify::questions::question_notice(q, ticket.as_deref()) {
+                Some(n) => {
+                    h.post(n, infantry_mail::notify::questions::NOTICE_SOURCE);
+                }
+                None => h.dismissed(&infantry_mail::notify::questions::notice_id(&q.id)),
+            }
+        });
+    }
+    // ASK-GLOBAL-1: mail is the owner's channel. A new mail to the owner is a notice (toast + OS notification); reading it
+    // dismisses the notice on every client; unread owner mail and open questions older than `notifications.escalateAfterMin`
+    // are escalated once as an urgent notice, so nothing aimed at the owner ends silently.
+    {
+        use infantry_mail::mail::unit::{MAIL_CHANGED_EVENT, MAIL_SENT_EVENT};
+        use infantry_mail::notify::owner_notices as on;
+        let (h, d, mut rx) = (hub.clone(), daemon.clone(), bus.subscribe_events());
+        handle.spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(e) if e.name == MAIL_SENT_EVENT || e.name == MAIL_CHANGED_EVENT => {
+                        let Ok(m) = serde_json::from_value::<infantry_mail::mail::message::Message>(e.payload) else { continue };
+                        if e.name == MAIL_SENT_EVENT {
+                            // A session sender is named by its agent (else role), not its id.
+                            let label = d.record(&m.from).and_then(|r| r.agent_id.or(r.role));
+                            if let Some(n) = on::mail_notice(&m, label.as_deref()) {
+                                h.post(n, on::MAIL_SOURCE);
+                            }
+                        } else if m.read() && infantry_mail::mail::message::is_owner_address(&m.to) {
+                            h.dismissed(&on::mail_notice_id(&m.id));
+                        }
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        let (h, m, q, s, now, d) = (hub.clone(), mail.clone(), questions.clone(), settings::SettingsUnit { db: db.clone() }, clock(), daemon.clone());
+        handle.spawn(async move {
+            let mut escalated = std::collections::HashSet::new();
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(on::ESCALATE_CHECK_MS));
+            loop {
+                tick.tick().await;
+                let after_min = s.app(on::ESCALATE_AFTER_MIN_KEY).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))).unwrap_or(on::DEFAULT_ESCALATE_AFTER_MIN);
+                let mail: Vec<_> = m.mailbox().all().into_iter().filter(|x| infantry_mail::mail::message::is_owner_address(&x.to)).collect();
+                let label = |from: &str| d.record(from).and_then(|r| r.agent_id.or(r.role));
+                for n in on::overdue(&mail, &q.list(), now(), after_min * 60_000, &mut escalated, &label) {
+                    h.post(n, "escalation");
+                }
+            }
+        });
+    }
+    // PARITY-AUDIT-1 #15: a ticket marked with `infantry_notify_milestone` posts ONE milestone notice when it enters done.
+    let milestones = Arc::new(infantry_mail::notify::milestones::MilestoneStore::new(db.clone()).map_err(|e| format!("milestones: {e}"))?);
+    {
+        let (m, h, mut rx) = (milestones.clone(), hub.clone(), bus.subscribe_events());
+        handle.spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(e) if e.name == "ticket.done" => {
+                        let id = e.payload["ticketId"].as_str().unwrap_or_default().to_string();
+                        if m.take(&id).is_some() {
+                            h.post(milestone_notice(&id, e.payload["projectId"].as_str()), "milestone");
+                        }
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+
+    // BOARD-CHECKOUT-1: a ticket entering done may let the queue reach a checkout; a fired checkout is an owner notice
+    // (source `checkout`: the app plays `notify.checkoutSound` for it).
+    {
+        let (d, h, mut rx) = (dispatcher.clone(), hub.clone(), bus.subscribe_events());
+        handle.spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(e) if e.name == infantry_board::dispatch::CHECKOUT_EVENT => {
+                        h.post(checkout_notice(&e.payload), "checkout");
+                    }
+                    Ok(e) if e.name == "ticket.done" || (e.name == "ticket.moved" && e.payload["to"] == "done") => {
+                        let (d, p) = (d.clone(), e.payload["projectId"].as_str().map(str::to_string));
+                        let _ = tokio::task::spawn_blocking(move || d.checkouts_reached(p.as_deref())).await;
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => break,
+                }
+            }
         });
     }
 
@@ -358,6 +589,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         bundle
     };
     let knowledge = Arc::new(infantry_knowledge::Knowledge::open_with_roles(db.clone(), state_dir, Arc::new(adapters::KnowledgePorts { daemon: daemon.clone() }), role_bundle));
+    knowledge.attach_bus(bus.clone()); // ROLES-PUSH-1: MCP role edits reach the UI like the frames do
     {
         let roles = knowledge.roles.clone();
         daemon.set_role_brief(Arc::new(move |id: &str| roles.role(id).filter(|r| !r.disabled).map(|r| r.persona)));
@@ -403,6 +635,14 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             })
         }));
     }
+    {
+        // PARITY-AUDIT-1 #28: the start allowlists (app settings; empty = everything allowed).
+        let allow_settings = settings::SettingsUnit { db: db.clone() };
+        daemon.set_start_allow(Arc::new(move || {
+            let p = |k| crate::start_allow::patterns(allow_settings.app(k).as_ref());
+            (p(crate::start_allow::MODELS_KEY), p(crate::start_allow::ROLES_KEY))
+        }));
+    }
     let vault_projects = projects.clone();
     // The harness keys and sign-ins (api key, subscription token) live in the vault; the closures reach the credentials
     // once they exist (they need the vault's keystore).
@@ -435,9 +675,23 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         let _ = creds_cell.set(c.clone());
         let for_sessions = c.clone();
         daemon.set_provider_env(Arc::new(move |provider| for_sessions.session_env(provider)));
+        // HARNESS-OVERRIDE-USE-1: a session starts the CLI the owner saved with cli_location_set, when one is saved.
+        let overrides = cli_locations::DbOverrides(db.clone());
+        daemon.set_cli_override(Arc::new(move |id| overrides.get(id)));
         // The default context limit of a session with no pin: `limits.session.defaultContextTokens`, scoped role > project > app.
         let ctx_settings = settings::SettingsUnit { db: db.clone() };
         daemon.set_context_default(Arc::new(move |project, role| settings::default_context_limit(&ctx_settings, project, role)));
+        // BUILD-ROOT-1: `paths.buildRoot` (else <OS files root>/Dev/work/build-root); read per start.
+        let build_settings = settings::SettingsUnit { db: db.clone() };
+        daemon.set_build_root(Arc::new(move || {
+            let set = build_settings.app(crate::build_root::SETTING_KEY).and_then(|v| v.as_str().map(String::from));
+            crate::build_root::resolve_root(set.as_deref(), crate::build_root::os_files_root().as_deref())
+        }));
+        // BUILD-ROOT-2: the manifest of every build-root folder this daemon makes; cleanup deletes only what it lists.
+        match crate::build_manifest::Manifest::open(db.clone()) {
+            Ok(m) => daemon.set_build_manifest(Arc::new(m)),
+            Err(why) => infantry_core::ilog!(warn, "[infantry] build manifest unavailable, build folders are NOT cleaned up: {why}"),
+        }
         // RR-6: what a start on a remote runner lends (the harness key, project secrets, a git token).
         let lender = crate::lender::Lender {
             setting: Arc::new({
@@ -453,6 +707,14 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         daemon.set_lender(Arc::new(lender));
         c
     };
+    // USAGE-PREPAID-1: descriptor credential locations named `secret` resolve through the same vault the
+    // harness provider keys use (the env/file locations are read by infantry-usage itself).
+    {
+        let ks = vault.keystore().clone();
+        usage.set_secret_resolver(Arc::new(move |name: &str| {
+            ks.resolve(name, None).ok().flatten().and_then(|f| f.get(infantry_vault::keystore::VALUE_FIELD).cloned())
+        }));
+    }
 
     // ---- the MCP registry: owned + plugin servers, grants, per-session plans (walled by default) ------------
     let mcp = {
@@ -481,9 +743,43 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
                 .read(|c| c.query_row("SELECT value FROM settings WHERE key = ?1", [k], |r| r.get::<_, String>(0)).map(Some).or_else(|e| match e { rusqlite::Error::QueryReturnedNoRows => Ok(None), e => Err(e) }))
                 .ok()
                 .flatten();
-            raw.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v.as_str().map(String::from))
+            // A text or a number (`account.cacheSeconds` may be stored as either).
+            raw.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v.as_str().map(String::from).or_else(|| v.as_f64().map(|n| n.to_string())))
         })
     };
+    // A refused refresh (invalid_grant) forgets the sign-in and says so: "Signed out of X" with a Sign in action.
+    let account = {
+        let hub = hub.clone();
+        account.with_notice(move |n| {
+            hub.post(
+                infantry_mail::notify::hub::Notification {
+                    title: n.title.clone(),
+                    body: n.body.clone(),
+                    level: infantry_mail::notify::hub::NotificationLevel::Warning,
+                    dedupe_key: Some(n.dedupe_key.clone()),
+                    actions: vec![infantry_mail::notify::hub::NotificationAction { id: n.action_id.clone(), label: "Sign in".into() }],
+                    ..Default::default()
+                },
+                "account",
+            );
+        })
+    };
+    {
+        // The notice's Sign in action starts a new device sign-in; the Account panel shows its code from account_status.
+        let (a, bus) = (account.clone(), bus.clone());
+        hub.on_action("account", move |e| {
+            let Some(provider) = e.action_id.strip_prefix("account.sign_in.") else { return };
+            let done_bus = bus.clone();
+            match crate::account::Account::sign_in_and_poll(&a, Some(provider), move |s| { done_bus.publish(Envelope::new(crate::account::frames::STATUS, s.to_string())); }) {
+                Ok(_) => {
+                    if let Ok(s) = a.status(Some(provider), false) {
+                        bus.publish(Envelope::new(crate::account::frames::STATUS, s.to_string()));
+                    }
+                }
+                Err(why) => log_line(&format!("account: the Sign in action failed: {why}")),
+            }
+        });
+    }
 
     // ---- pods: DAGs of unattended sessions; open pods from the last run are INTERRUPTED -------------------
     let pods = crate::pods::Pods::new(db.clone(), Arc::new(adapters::PodSessions { daemon: daemon.clone(), bus: bus.clone() }));
@@ -528,6 +824,10 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             wake_gate: env.wake_gate(),
             settings: settings::SettingsUnit { db: db.clone() },
             prompts: prompts.clone(),
+            questions: questions.clone(),
+            asker_of: asker_of.clone(),
+            hub: hub.clone(),
+            milestones: milestones.clone(),
         }));
     }
     tools.set_knowledge(knowledge.clone());
@@ -598,6 +898,15 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         let p = projects.clone();
         Arc::new(ExecTools::new(script_config.clone(), Arc::new(move |id: &str| project_dir(&p, id)), Some(bus.clone()), Arc::new(log_line)))
     };
+    {
+        // PARITY-AUDIT-1 #10: an exec job's `progress` reports land on the calling session's card.
+        let d = Arc::downgrade(&daemon);
+        exec.set_progress_sink(Arc::new(move |sid: &str, report: serde_json::Value| {
+            if let Some(d) = d.upgrade() {
+                let _ = d.apply_progress(sid, &report);
+            }
+        }));
+    }
     timeline::wire(&run_log, &bus);
     daemon.observe(Arc::new(timeline::WakeObserver { run_log: run_log.clone() }));
     let timeline_unit = timeline::TimelineUnit { run_log: run_log.clone() };
@@ -614,6 +923,20 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             script_config.clone(),
             Arc::new(|| now_ms() as u64),
         )
+        .with_starter_of({
+            // CHAT-IMG-4: the session that spawned the caller, else the session that started its ticket (a board start).
+            let (d, t) = (daemon.clone(), ticket_starter.clone());
+            Arc::new(move |s: &str| adapters::starter_of(&d, t.as_ref(), s))
+        })
+        .with_projectless(
+            {
+                let d = daemon.clone();
+                Arc::new(move |s: &str| d.record(s).is_some_and(|r| r.project_id.as_deref().is_none_or(|p| p.trim().is_empty())))
+            },
+            state_dir.join("uploads"),
+        )
+        .with_fetch(Arc::new(fetch_image))
+        .with_denied(vec![state_dir.to_path_buf()])
     };
     let manager = Arc::new(infantry_scripting::manage::ScriptManager {
         library: library.clone(),
@@ -677,8 +1000,38 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     let bundled_dir = install_config.bundled.clone();
     let plugin_sources = Arc::new(sources::SourceStore::load(state_dir));
     plugin_sources.set_max_bytes(sources::limit_of(settings::SettingsUnit { db: db.clone() }.app(sources::MAX_FILE_BYTES_KEY)));
+    // PLUGIN-SRC-1: the sources a host starts with come from a data file the release stages beside the plugins
+    // (core names none). A clone can take a while, so it runs off the boot path; the list shows it once added.
+    // SRC-SEED-1: in OS-app mode the plugins dir is `<state>/plugins-installed` (modules only), so the file is also
+    // looked for in the bundled folder the package ships.
+    if let Some(defaults) = sources::defaults_file(std::env::var_os(sources::DEFAULTS_ENV).map(PathBuf::from), &[plugins_dir(), bundled_dir.clone()]) {
+        let store = plugin_sources.clone();
+        std::thread::spawn(move || {
+            for line in store.seed_defaults(&defaults) {
+                log_line(&format!("default plugin source {line}"));
+            }
+        });
+    }
     let plugin_set = plugins::start(state_dir, plugins_dir(), bus.clone(), handle.clone(), disabled.clone(), plugins::InstallSeam { config: install_config, boot: boot.clone(), late: late.clone(), sources: plugin_sources.clone(), signers: Arc::new(sources::Signers::load(state_dir)) });
     let plugin_host = plugin_set.as_ref().map(|p| p.host.clone());
+    // PLUGIN-AGENTS-1: the roles the enabled modules declare become agents now, and again after every enable, disable,
+    // install or uninstall (`modules.changed`); a removed module's roles read disabled and leave New agent.
+    sync_module_roles(&knowledge, &plugins_dir(), &disabled, None);
+    {
+        let (k, d, b, mut rx) = (knowledge.clone(), disabled.clone(), bus.clone(), bus.subscribe_events());
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(e) if e.name == plugins::MODULES_CHANGED => {
+                        let (k, d, b) = (k.clone(), d.clone(), b.clone());
+                        let _ = tokio::task::spawn_blocking(move || sync_module_roles(&k, &plugins_dir(), &d, Some(&b))).await;
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+    }
     let bundles = Arc::new(ui_bundles::UiBundles { plugins_dir: plugins_dir(), plugins: plugin_host.clone(), disabled });
     tools.set_plugins(plugin_host.clone());
     // The core steps are done; the installer step is done once the bootstrap plugin is (plugins::start loaded it, or
@@ -703,7 +1056,12 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     {
         let s = sweep.clone();
         *worktrees_unit.stale.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(move || s.report_json()));
+        let c = sweep.clone();
+        *worktrees_unit.cleanup.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(move |dry| c.cleanup_json(dry)));
+        let sp = sweep.clone();
+        *worktrees_unit.space.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(move || sp.space_json()));
     }
+    tools.set_worktree_sweep(sweep.clone());
     if mode.has_board() {
         sweep.clone().spawn();
     }
@@ -726,6 +1084,15 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         }));
     }
     armory.clone().spawn();
+    // DAEMON-HANG-1: the hang watchdog reads its limits from the settings and raises a hang as an error notice.
+    {
+        let settings = settings::SettingsUnit { db: db.clone() };
+        daemon.health.hangs.set_settings(Arc::new(move |k: &str| settings.app(k)));
+        let hub = hub.clone();
+        daemon.health.hangs.set_notice(Arc::new(move |title, body| {
+            hub.post(infantry_mail::notify::hub::Notification { title: title.into(), body: body.into(), level: infantry_mail::notify::hub::NotificationLevel::Error, ..Default::default() }, "health");
+        }));
+    }
     let mut units: Vec<Arc<dyn FrameUnit>> = vec![
         Arc::new(projects_unit),
         Arc::new(git_unit),
@@ -734,14 +1101,15 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         Arc::new(UsageUnit::new(usage.clone())),
         board_side(Arc::new(MailUnit::new(mail.clone()))),
         Arc::new(AttentionUnit::new(attention.clone())),
-        Arc::new(NotificationsUnit::new(hub)),
+        Arc::new(NotificationsUnit::new(hub.clone())),
         Arc::new(NotifyUnit::new(notify)),
         Arc::new(PromptsUnit::new(prompts.clone(), Some(rules))),
         Arc::new(QuestionsUnit::new(questions.clone(), asker_of)),
         Arc::new(requests_unit),
         Arc::new(tools::ToolsUnit { tools: tools.clone() }),
         Arc::new(crate::run::RunUnit { runs: runs.clone() }),
-        Arc::new(settings::SettingsUnit { db: db.clone() }),
+        Arc::new(config::CheckedSettingsUnit { settings: settings::SettingsUnit { db: db.clone() }, plugins_dir: plugins_dir() }),
+        Arc::new(wall_state::WallUnit { settings: settings::SettingsUnit { db: db.clone() }, log: wall_log.clone() }),
         Arc::new(config::ConfigUnit { settings: settings::SettingsUnit { db: db.clone() }, plugins_dir: plugins_dir() }),
         Arc::new(notify_kinds::NotifyKindsUnit { settings: settings::SettingsUnit { db: db.clone() }, gate: env.wake_gate(), kinds: env.notice_kinds() }),
         armory.clone(),
@@ -774,7 +1142,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         },
     ))));
     let harness_list = harness_frames::HarnessFrames::new(daemon.clone(), creds.clone());
-    units.push(harness_install::HarnessInstall::new(state_dir, {
+    let harness_install = harness_install::HarnessInstall::new(state_dir, {
         let h = harness_list.clone();
         Arc::new(move || h.rebuild_now())
     }, {
@@ -783,7 +1151,15 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         Arc::new(move || {
             b.publish(Envelope::new(infantry_protocol::frames::HARNESS_INSTALL_RESULT, serde_json::json!({ "done": true }).to_string()));
         })
-    }));
+    });
+    tools.set_harness_install(harness_install.clone());
+    // Ticket cb8e3048: a local start of a harness whose CLI is gone or broken is refused with a pointer to Repair.
+    daemon.set_cli_problem({
+        let h = Arc::downgrade(&harness_install);
+        Arc::new(move |id| h.upgrade().and_then(|h| h.launch_problem(id)))
+    });
+    units.push(cli_locations::CliLocations::new(db.clone(), harness_install.clone()));
+    units.push(harness_install);
     units.push(harness_list);
     units.push(Arc::new(host_frames::HostFrames {
         daemon: daemon.clone(),
@@ -824,6 +1200,8 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         wake_gate: env.wake_gate(),
         remote_host,
         account: account.clone(),
+        hub: hub.clone(),
+        milestones: milestones.clone(),
         next_conn: AtomicU64::new(1),
     });
     if let Some(p) = &plugin_set {
@@ -832,7 +1210,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
 
     // ---- session life -> usage, mail wakes, the done protocol ----------------------------------------------
     daemon.observe(Arc::new(adapters::WorkObserver { dispatcher, usage: usage.clone(), mail: mail.clone(), handle: handle.clone() }));
-    daemon.observe(Arc::new(adapters::RunEvents { bus: bus.clone() }));
+    daemon.observe(Arc::new(adapters::RunEvents::new(bus.clone())));
     daemon.observe(Arc::new(adapters::RequestOrphans { requests: os_requests.clone() }));
     // OS-ASK-QUEUE-6: inside BattalionOS the OS owns the owner's queue; the request is forwarded there (one pop-up) and the answer
     // is polled back to the asking session. Outside it, or against an OS without `ask.*`, the daemon's own queue is used.
@@ -849,9 +1227,46 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
         });
     }
 
+    // PARITY-AUDIT-1 #2: `mail.sent` for every mail sent.
+    {
+        let b = bus.clone();
+        mail.on_sent(move |m| {
+            b.emit(adapters::MAIL_SENT, adapters::mail_sent_payload(m));
+        });
+    }
+
     // ---- RUST-SESS-2: the watchdog (never fails a session) and the done-worker reaper -----------------------
     daemon.start_watchdog(Arc::new(watch::Ports { daemon: daemon.clone(), mail: mail.clone(), attention: attention.clone(), settings: settings::SettingsUnit { db: db.clone() }, prompts: prompts.clone(), bus: bus.clone(), ticket_status: Some({ let b = board.clone(); Arc::new(move |t: &str| b.get(t).ok().map(|t| t.status)) }) }), crate::sessions::WatchConfig::default());
     watch::spawn_reaper(daemon.clone(), c.projects.clone(), board.clone(), settings::SettingsUnit { db: db.clone() }, &bus);
+
+    // ---- MAIL-OWNER-2: the owner's work-block summary and alert mails ---------------------------------------------
+    {
+        let (b, b2, d, d2, sdb, dir) = (board.clone(), board.clone(), daemon.clone(), daemon.clone(), db.clone(), state_dir.to_path_buf());
+        let sdb2 = db.clone();
+        let om = infantry_board::owner_mail::OwnerMail::new(infantry_board::owner_mail::Ports {
+            mail: mail.clone(),
+            settings: Arc::new(move |k: &str| settings::SettingsUnit { db: sdb2.clone() }.app(k)),
+            stalled_event: watch::SESSION_STALLED,
+            disk_setting: crate::health::MIN_DISK_SETTING,
+            tickets: Arc::new(move || b.list(None, None).unwrap_or_default()),
+            done_comment: Arc::new(move |id: &str| infantry_board::owner_mail::done_comment(&b2, id)),
+            workers: Arc::new(move || {
+                d.records()
+                    .into_iter()
+                    .filter(|r| !adapters::ended(r))
+                    .filter_map(|r| Some(infantry_board::owner_mail::WorkerRow { ticket_id: r.ticket_id.clone()?, project_id: r.project_id.clone()? }))
+                    .collect()
+            }),
+            session_seen: Arc::new(move |sid: &str| d2.record(sid).map(|r| (adapters::ended(&r), r.last_event_at.unwrap_or(r.last_heartbeat)))),
+            disk: Arc::new(move || {
+                let min = settings::SettingsUnit { db: sdb.clone() }.app(crate::health::MIN_DISK_SETTING).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).unwrap_or(crate::health::DEFAULT_MIN_DISK_MB);
+                crate::health::free_disk_mb(&dir).map(|f| (f, min))
+            }),
+            now: now_ms,
+            minute_of_day: adapters::minute_of_day,
+        });
+        infantry_board::owner_mail::spawn(om, &bus);
+    }
 
     // ---- background: bus -> clients, hooks, timers, usage, mail tick, exec ticker -------------------------
     {
@@ -875,6 +1290,30 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
             loop {
                 t.tick().await;
                 b.emit(CLOCK_TICK, serde_json::json!({ "at": now_ms() }));
+            }
+        });
+    }
+    {
+        // STATUS-LINE-1: the footer's RAM / agents CPU line; the interval is re-read each tick (0 = off, checked every 5 s).
+        let (r, st) = (runs.clone(), settings::SettingsUnit { db: db.clone() });
+        tokio::spawn(async move {
+            let mut cpu = crate::run::host_stats::CpuSampler::default();
+            loop {
+                let secs = st.app(crate::run::host_stats::INTERVAL_SETTING).and_then(|v| v.as_u64()).unwrap_or(crate::run::host_stats::INTERVAL_DEFAULT_SECS);
+                tokio::time::sleep(Duration::from_secs(if secs == 0 { 5 } else { secs.min(3600) })).await;
+                // ROGUE-PROC-1: the rogue age limit and the opt-in auto-reap (both 0 = off, the default).
+                let (after, auto) = (st.app("limits.processes.rogueAfterMinutes").and_then(|v| v.as_u64()).unwrap_or(0), st.app("limits.processes.autoReapMinutes").and_then(|v| v.as_u64()).unwrap_or(0));
+                let r2 = r.clone();
+                let _ = tokio::task::spawn_blocking(move || r2.auto_tick(after, auto)).await;
+                if secs > 0 {
+                    let r = r.clone();
+                    cpu = tokio::task::spawn_blocking(move || {
+                        r.publish_host_stats(&mut cpu);
+                        cpu
+                    })
+                    .await
+                    .unwrap_or_default();
+                }
             }
         });
     }
@@ -904,6 +1343,34 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
 }
 
 /// The `health` frame over this composition: plugin statuses, hooks, harnesses and a call's session or project paths.
+/// PARITY-AUDIT-1 #15: the notice a milestone ticket posts when it enters done.
+pub(crate) fn milestone_notice(ticket_id: &str, project_id: Option<&str>) -> infantry_mail::notify::hub::Notification {
+    infantry_mail::notify::hub::Notification {
+        title: "Milestone reached".into(),
+        body: format!("{ticket_id} is done"),
+        level: infantry_mail::notify::hub::NotificationLevel::Success,
+        dedupe_key: Some(format!("milestone:{ticket_id}")),
+        ticket_id: Some(ticket_id.into()),
+        project_id: project_id.map(str::to_string),
+        ..Default::default()
+    }
+}
+
+/// BOARD-CHECKOUT-1: the owner notice of a fired checkout (`board.checkout` payload).
+pub(crate) fn checkout_notice(p: &serde_json::Value) -> infantry_mail::notify::hub::Notification {
+    let id = p["ticketId"].as_str().unwrap_or_default();
+    let done = p["doneSince"].as_u64().unwrap_or(0);
+    infantry_mail::notify::hub::Notification {
+        title: format!("Checkpoint reached: {}", p["title"].as_str().unwrap_or(id)),
+        body: format!("{done} ticket{} done since the previous checkpoint", if done == 1 { "" } else { "s" }),
+        level: infantry_mail::notify::hub::NotificationLevel::Success,
+        dedupe_key: Some(format!("checkout:{id}")),
+        ticket_id: Some(id.into()),
+        project_id: p["projectId"].as_str().map(str::to_string),
+        ..Default::default()
+    }
+}
+
 fn health_unit(
     daemon: &Arc<Daemon>,
     projects: &Arc<Projects>,
@@ -948,6 +1415,11 @@ fn health_unit(
 }
 
 impl Composed {
+    /// One notice to the owner (an info toast and a row in the notifications), from `source`.
+    pub fn notice(&self, title: &str, body: &str, source: &str) {
+        self.hub.post(infantry_mail::notify::hub::Notification { title: title.into(), body: body.into(), ..Default::default() }, source);
+    }
+
     /// The unit that owns `env`'s frame: the registry's, else the one of a plugin installed after start.
     fn serve(&self, env: &Envelope, ctx: &FrameCtx) -> Option<Result<Vec<Envelope>, Refusal>> {
         self.registry.dispatch(env, ctx).or_else(|| self.late.owner(&env.r#type).map(|u| u.handle(env, ctx)))
@@ -981,6 +1453,14 @@ impl Composed {
 impl FrameUnits for Composed {
     fn owns(&self, ty: &str) -> bool {
         self.registry.owner(ty).is_some() || self.late.owner(ty).is_some()
+    }
+
+    fn frame_provider(&self, ty: &str) -> Option<String> {
+        host_frames::frame_provider(&plugins_dir(), ty)
+    }
+
+    fn setting(&self, key: &str) -> Option<serde_json::Value> {
+        settings::SettingsUnit { db: self.db.clone() }.app(key)
     }
 
     fn handle(&self, env: Envelope, owner: bool) -> Vec<String> {
@@ -1027,5 +1507,34 @@ struct KeystoreSink(Arc<infantry_vault::keystore::Keystore>);
 impl SecretSink for KeystoreSink {
     fn store(&self, name: &str, project: Option<&str>, value: &str) -> Result<(), String> {
         self.0.set_field(name, infantry_vault::keystore::VALUE_FIELD, value, project).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod checkout_notice_tests {
+    use super::checkout_notice;
+    use infantry_mail::notify::hub::NotificationLevel;
+    use serde_json::json;
+
+    // BOARD-CHECKOUT-2: a fired checkout (the `board.checkout` payload the board emits) becomes the owner notice
+    // "Checkpoint reached: <title>" carrying the done-since count.
+    #[test]
+    fn fired_checkout_posts_the_reached_notice_with_the_done_since_count() {
+        let p = json!({ "ticketId": "ticket-c1", "projectId": "project-1", "title": "Ship 0.9", "doneSince": 3, "trigger": "done" });
+        let n = checkout_notice(&p);
+        assert_eq!(n.title, "Checkpoint reached: Ship 0.9");
+        assert_eq!(n.body, "3 tickets done since the previous checkpoint");
+        assert_eq!(n.level, NotificationLevel::Success);
+        assert_eq!(n.ticket_id.as_deref(), Some("ticket-c1"));
+        assert_eq!(n.project_id.as_deref(), Some("project-1"));
+        assert_eq!(n.dedupe_key.as_deref(), Some("checkout:ticket-c1"));
+    }
+
+    #[test]
+    fn one_done_reads_singular_and_a_missing_title_falls_back_to_the_id() {
+        let n = checkout_notice(&json!({ "ticketId": "ticket-c2", "doneSince": 1 }));
+        assert_eq!(n.title, "Checkpoint reached: ticket-c2");
+        assert_eq!(n.body, "1 ticket done since the previous checkpoint");
+        assert_eq!(n.project_id, None);
     }
 }

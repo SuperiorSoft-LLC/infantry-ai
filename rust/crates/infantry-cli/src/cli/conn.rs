@@ -461,6 +461,41 @@ impl FrameStream {
         Err(ConnError::Failed(last_error.unwrap_or_else(|| format!("daemon at {} did not answer {what} within {timeout_ms}ms", self.ep.target.url))))
     }
 
+    /// Sends [env] with a request id and waits for the frame of [answers] that carries the same id. INFANTRY-MAIL-1: the
+    /// daemon answers a slow frame after the quick ones behind it (HOP-1), so a fence sent behind [env] can come back first,
+    /// and the answer was then reported missing at once, as a timeout. Never re-sent after a drop: the drop and the timeout
+    /// are reported with [doubt]. A daemon that echoes no request ids is asked with [fence] (`request_last_of`).
+    pub fn request_own(&mut self, env: &Envelope, answers: &[&str], fence: (&Envelope, &str), what: &str, doubt: &str) -> Result<Envelope, ConnError> {
+        if !self.ready_contract().is_some_and(|c| contract_at_least(&c, REQUEST_ID_CONTRACT)) {
+            return self.request_last_of(env, answers, fence.0, fence.1, what, doubt);
+        }
+        let mut sent = env.clone();
+        sent.request_id = Some(uuid::Uuid::new_v4().to_string());
+        self.send(&sent)?;
+        let sent_at = self.generation;
+        let timeout = self.answer_timeout_ms();
+        let deadline = Instant::now() + Duration::from_millis(timeout);
+        while Instant::now() < deadline {
+            let frame = self.next(POLL_WINDOW_MS)?;
+            if self.generation != sent_at {
+                return Err(ConnError::Failed(format!(
+                    "the connection dropped before the daemon answered {what}, so it is unknown whether it was applied. {doubt}"
+                )));
+            }
+            let Some(frame) = frame.filter(|f| f.request_id == sent.request_id) else { continue };
+            if frame.kind == "error" {
+                return Err(ConnError::Failed(if frame.data.trim().is_empty() { format!("{what} failed") } else { frame.data }));
+            }
+            if answers.contains(&frame.kind.as_str()) {
+                return Ok(frame);
+            }
+        }
+        Err(ConnError::Failed(format!(
+            "daemon at {} did not answer {what} within {timeout}ms, so it is unknown whether it was applied. {doubt}",
+            self.ep.target.url
+        )))
+    }
+
     /// `requestLastOf`: send [env] then [fence]; the LAST frame of [answers] before the fence's [fence_type] answer.
     /// Never re-sent after a drop: the drop is reported with [drop_warning].
     pub fn request_last_of(
@@ -599,5 +634,60 @@ mod tests {
         assert!(contract_at_least("infantry/1.87", "1.87.0"));
         assert!(!contract_at_least("1.86.9", "1.87.0"));
         assert!(!contract_at_least("x", "1.87.0"));
+    }
+
+    /// A daemon for one connection: it says `ready`, reads the request, and sends what `answer` makes of its request id.
+    fn daemon(answer: impl FnOnce(Option<String>) -> Vec<(u64, Envelope)> + Send + 'static) -> FrameStream {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/ws", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut ws = tungstenite::accept(l.accept().unwrap().0).unwrap();
+            ws.send(Message::Text(Envelope::new("ready", "instance=t contract=infantry/1.157.0").encode())).unwrap();
+            let Ok(Message::Text(t)) = ws.read() else { panic!("no request") };
+            for (wait, e) in answer(Envelope::decode(&t).unwrap().request_id) {
+                std::thread::sleep(Duration::from_millis(wait));
+                ws.send(Message::Text(e.encode())).unwrap();
+            }
+            let _ = ws.read();
+        });
+        let target = Target { url, token: None, token_source: String::new(), answer_timeout_ms: 1_500, connect_timeout_ms: 5_000, session_id: None };
+        FrameStream::open(&Endpoint { target, owner_token: None }, Box::new(|_| {})).unwrap()
+    }
+
+    fn send_mail(s: &mut FrameStream) -> Result<Envelope, ConnError> {
+        let fence = Envelope::new("mail_outbox", "w");
+        s.request_own(&Envelope::new("mail_send", "{}"), &["mail", "mail_refused"], (&fence, "mails"), "mail_send", "CHECK FIRST")
+    }
+
+    /// INFANTRY-MAIL-1: quick frames, and the `mail` push of somebody else's mail, come before the slow answer.
+    #[test]
+    fn the_answer_to_a_mail_is_found_behind_quicker_frames() {
+        let mut s = daemon(|id| {
+            let mut refused = Envelope::new("mail_refused", r#"{"reason":"Not sent: mail reached you while you worked."}"#);
+            refused.request_id = id;
+            vec![(0, Envelope::new("mail", r#"{"id":"somebody-elses"}"#)), (0, Envelope::new("mails", "[]")), (300, refused)]
+        });
+        let a = send_mail(&mut s).unwrap();
+        assert_eq!(a.kind, "mail_refused", "{}", a.data);
+        assert!(a.data.contains("mail reached you"));
+    }
+
+    #[test]
+    fn a_daemon_that_never_answers_is_reported_after_the_whole_wait() {
+        let mut s = daemon(|_| vec![(0, Envelope::new("mails", "[]"))]);
+        let t = Instant::now();
+        let e = send_mail(&mut s).unwrap_err().message();
+        assert!(t.elapsed() >= Duration::from_millis(1_400), "gave up after {:?}", t.elapsed());
+        assert!(e.contains("did not answer mail_send within 1500ms") && e.ends_with("CHECK FIRST"), "{e}");
+    }
+
+    #[test]
+    fn an_error_to_the_mail_is_its_answer() {
+        let mut s = daemon(|id| {
+            let mut e = Envelope::new("error", "no such thing");
+            e.request_id = id;
+            vec![(0, Envelope::new("error", "somebody else's")), (0, e)]
+        });
+        assert_eq!(send_mail(&mut s).unwrap_err().message(), "no such thing");
     }
 }

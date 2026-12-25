@@ -79,7 +79,8 @@ pub fn mcp_args(plan: &infantry_harness::McpPlan) -> Vec<String> {
 /// [`ApprovalMode::Deny`] (read-only).
 pub fn approval_args(mode: ApprovalMode) -> Vec<String> {
     match mode {
-        ApprovalMode::Deny | ApprovalMode::Ask => vec!["-c".into(), "sandbox_mode=\"read-only\"".into()],
+        // PLAN-MODE-1: codex has no plan agent; its read-only sandbox is the native hold.
+        ApprovalMode::Deny | ApprovalMode::Ask | ApprovalMode::Plan => vec!["-c".into(), "sandbox_mode=\"read-only\"".into()],
         ApprovalMode::AllowEdits => vec!["-c".into(), "sandbox_mode=\"workspace-write\"".into()],
         ApprovalMode::AllowAll => vec!["--dangerously-bypass-approvals-and-sandbox".into()],
     }
@@ -104,7 +105,7 @@ impl Harness for CodexHarness {
             resume: true,
             usage: true,
             model_selection: true,
-            approval_modes: vec![ApprovalMode::Deny, ApprovalMode::AllowEdits, ApprovalMode::AllowAll],
+            approval_modes: vec![ApprovalMode::Deny, ApprovalMode::AllowEdits, ApprovalMode::AllowAll, ApprovalMode::Plan],
         }
     }
 
@@ -113,6 +114,19 @@ impl Harness for CodexHarness {
         let Some(home) = Self::codex_home(probe) else { return Vec::new() };
         let Some(text) = probe.read_to_string(&home.join("models_cache.json")) else { return Vec::new() };
         parse_models_cache(&text)
+    }
+
+    /// PROVIDERS-2: an OpenAI API key (codex reads OPENAI_API_KEY), or the ChatGPT sign-in (`codex login`).
+    fn credential(&self) -> Option<infantry_harness::Credential> {
+        Some(infantry_harness::Credential {
+            env: "OPENAI_API_KEY".into(),
+            label: "Codex (OpenAI)".into(),
+            help: "Create an API key at platform.openai.com. Only needed when you choose API key; with a ChatGPT plan you sign in instead.".into(),
+            auth_modes: vec![infantry_harness::AUTH_API_KEY.into(), infantry_harness::AUTH_SUBSCRIPTION.into()],
+            login_argv: vec![self.program.clone(), "login".into()],
+            logout_argv: vec![self.program.clone(), "logout".into()],
+            ..Default::default()
+        })
     }
 
     fn sign_in_problem(&self, probe: &dyn Probe) -> Option<String> {
@@ -320,5 +334,17 @@ impl Translator for CodexTranslator {
             TranslatorInput::Exited { code } => self.exited(Some(code)),
             _ => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod plan_mode {
+    use super::*;
+
+    /// PLAN-MODE-1: codex has no plan agent; plan mode runs it in its read-only sandbox, never with a bypass.
+    #[test]
+    fn plan_mode_runs_codex_in_its_read_only_sandbox() {
+        assert_eq!(approval_args(ApprovalMode::Plan), vec!["-c".to_string(), "sandbox_mode=\"read-only\"".to_string()]);
+        assert!(CodexHarness::default().capabilities().approval_modes.contains(&ApprovalMode::Plan));
     }
 }

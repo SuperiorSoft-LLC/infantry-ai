@@ -25,4 +25,4 @@ pub mod tools;
 pub mod unit;
 
 pub use brief::{BriefInput, Briefs, KnowledgeSource};
-pub use unit::{DaemonPorts, Knowledge, LibraryUnit, NoPorts, RolesUnit};
+pub use unit::{DaemonPorts, Knowledge, LibraryUnit, NoPorts, RoleWrite, RoleWritten, RolesUnit};

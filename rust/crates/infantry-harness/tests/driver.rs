@@ -200,6 +200,23 @@ async fn per_turn_harness_resumes_with_the_captured_token() {
 }
 
 #[tokio::test]
+async fn a_saved_program_replaces_the_planned_one_and_keeps_the_arguments() {
+    let runner = Arc::new(ScriptRunner::default());
+    runner.scripts.lock().unwrap().extend([(vec!["{\"t\":\"done\"}
+"], Some(0)), (vec!["{\"t\":\"done\"}
+"], Some(0))]);
+    let mut req = base();
+    req.program = Some("/opt/mine/toy-cli".into());
+    let mut d = HarnessDriver::new(Arc::new(ToyHarness { delivery: TurnDelivery::SpawnPerTurn }), runner.clone(), req);
+    d.run_turn("hi", Duration::from_secs(5), Duration::from_millis(20), |_| {}).await.unwrap();
+    let mut plain = HarnessDriver::new(Arc::new(ToyHarness { delivery: TurnDelivery::SpawnPerTurn }), runner.clone(), base());
+    plain.run_turn("hi", Duration::from_secs(5), Duration::from_millis(20), |_| {}).await.unwrap();
+    let specs = runner.spawned.lock().unwrap();
+    assert_eq!((specs[0].program.as_str(), specs[0].args.clone()), ("/opt/mine/toy-cli", vec!["run".to_string()]));
+    assert_ne!(specs[1].program, "/opt/mine/toy-cli");
+}
+
+#[tokio::test]
 async fn a_process_that_dies_mid_turn_ends_the_turn_failed() {
     let runner = Arc::new(ScriptRunner::default());
     runner.scripts.lock().unwrap().push((vec!["{\"t\":\"text\",\"v\":\"partial\"}\n"], Some(3)));
@@ -240,4 +257,22 @@ async fn persistent_harness_spawns_once_and_sends_turns_as_outbound() {
     assert!(runner.spawned.lock().unwrap()[0].args == vec!["run"]);
     assert_eq!(d.start_turn("x").await, Ok(()));
     assert_eq!(d.start_turn("y").await, Err(DriverError::Busy));
+}
+
+#[tokio::test]
+async fn the_wall_on_for_a_session_hands_the_allowed_folders_to_the_runner_and_off_hands_none() {
+    // WALL-1: paths.guard.enabled on = the process tree runs inside the OS wall for the allowed folders; off = no wall.
+    let runner = Arc::new(ScriptRunner::default());
+    runner.scripts.lock().unwrap().extend([(vec!["{\"t\":\"done\"}\n"], Some(0)), (vec!["{\"t\":\"done\"}\n"], Some(0))]);
+    let mut on = base();
+    on.path_scope = Some(PathScopeSpec { enabled: true, wall: true, allowed: vec!["C:/os/files".into(), "C:/os/tmp".into()] });
+    let mut d = HarnessDriver::new(Arc::new(ToyHarness { delivery: TurnDelivery::SpawnPerTurn }), runner.clone(), on);
+    d.run_turn("hi", Duration::from_secs(5), Duration::from_millis(20), |_| {}).await.unwrap();
+    let mut off = base();
+    off.path_scope = Some(PathScopeSpec { enabled: true, wall: false, allowed: vec!["C:/os/files".into()] });
+    let mut d = HarnessDriver::new(Arc::new(ToyHarness { delivery: TurnDelivery::SpawnPerTurn }), runner.clone(), off);
+    d.run_turn("hi", Duration::from_secs(5), Duration::from_millis(20), |_| {}).await.unwrap();
+    let specs = runner.spawned.lock().unwrap();
+    assert_eq!(specs[0].wall, vec!["C:/os/files".to_string(), "C:/os/tmp".to_string()]);
+    assert!(specs[1].wall.is_empty(), "wall off for this session (guard on): no wall, no wrapper");
 }

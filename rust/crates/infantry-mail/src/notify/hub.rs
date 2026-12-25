@@ -126,6 +126,12 @@ pub struct NotificationSettings {
     pub history_max: usize,
     pub title_max_chars: usize,
     pub body_max_chars: usize,
+    /// `notifications.osDesktop` (default on): the pushed frame names the `os` channel so the desktop app raises an
+    /// OS notification for it; off = the frame never names `os` (in-app toast only).
+    pub os_desktop: bool,
+    /// NOTIFY-ONE-1: `notify.enabled` (default on), the same switch the owner-notice service obeys. Off = a notice is
+    /// kept in the history but neither pushed nor shown.
+    pub enabled: bool,
 }
 
 impl Default for NotificationSettings {
@@ -135,12 +141,18 @@ impl Default for NotificationSettings {
             routes.insert(l, vec![IN_APP.to_string()]);
         }
         routes.insert(NotificationLevel::Urgent, vec![IN_APP.to_string(), OS.to_string()]);
-        NotificationSettings { routes, presenters: HashMap::new(), quiet_hours: String::new(), dedupe_window_sec: 600, history_max: 100, title_max_chars: 200, body_max_chars: 4000 }
+        NotificationSettings { routes, presenters: HashMap::new(), quiet_hours: String::new(), dedupe_window_sec: 600, history_max: 100, title_max_chars: 200, body_max_chars: 4000, os_desktop: true, enabled: true }
     }
 }
 
+/// NOTIFY-ONE-1: the one quiet-hours key (shared with the owner-notice service), and the older name read as a fallback.
+pub const QUIET_HOURS_KEY: &str = "notify.quietHours";
+pub const QUIET_HOURS_ALIAS: &str = "notifications.quietHours";
+pub const ENABLED_KEY: &str = "notify.enabled";
+
 impl NotificationSettings {
-    /// From `notifications.*` keys (`route.<level>` = comma list, `presenter.<channel>`, `quietHours`, ...).
+    /// From `notifications.*` keys (`route.<level>` = comma list, `presenter.<channel>`, ...). NOTIFY-ONE-1: quiet hours
+    /// are the one key `notify.quietHours` (`notifications.quietHours` is read when it is unset), and `notify.enabled`.
     pub fn of(get: impl Fn(&str) -> Option<String>) -> Self {
         let mut s = Self::default();
         for l in [NotificationLevel::Info, NotificationLevel::Success, NotificationLevel::Warning, NotificationLevel::Error, NotificationLevel::Urgent] {
@@ -153,12 +165,18 @@ impl NotificationSettings {
                 s.presenters.insert(c.into(), v);
             }
         }
-        if let Some(q) = get("notifications.quietHours") {
+        if let Some(q) = get(QUIET_HOURS_KEY).or_else(|| get(QUIET_HOURS_ALIAS)) {
             s.quiet_hours = q;
+        }
+        if let Some(v) = get(ENABLED_KEY) {
+            s.enabled = !matches!(v.trim().trim_matches('"').to_ascii_lowercase().as_str(), "false" | "off" | "0" | "no");
         }
         let num = |k: &str| get(k).and_then(|v| v.trim().parse::<i64>().ok());
         if let Some(n) = num("notifications.dedupeWindowSec") {
             s.dedupe_window_sec = n.max(0);
+        }
+        if let Some(v) = get("notifications.osDesktop") {
+            s.os_desktop = !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "off" | "0" | "no");
         }
         if let Some(n) = num("notifications.historyMax") {
             s.history_max = n.clamp(1, 10_000) as usize;
@@ -282,6 +300,9 @@ impl NotificationHub {
         if n.level != NotificationLevel::Urgent && cfg.quiet((self.minute_of_day)()) {
             channels.retain(|c| c == IN_APP);
         }
+        if !cfg.enabled {
+            return n.id;
+        }
         for c in &channels {
             if c == IN_APP {
                 continue;
@@ -294,7 +315,10 @@ impl NotificationHub {
             }
         }
         if channels.iter().any(|c| c == IN_APP) {
-            self.push(NOTIFICATION_PUSH, serde_json::to_string(&n).unwrap_or_default());
+            // The frame carries the channels it was routed to, so a desktop client raises an OS notification for `os`.
+            let mut f = n.clone();
+            f.channels = channels.iter().filter(|c| cfg.os_desktop || c.as_str() != OS).cloned().collect();
+            self.push(NOTIFICATION_PUSH, serde_json::to_string(&f).unwrap_or_default());
         }
         n.id
     }
@@ -349,6 +373,39 @@ mod tests {
         }
     }
 
+    /// What the owner receives for one notice of every level: (in-app pushes, OS presentations).
+    fn received(settings: NotificationSettings, minute: Option<u32>) -> (usize, usize) {
+        let hub = NotificationHub::with(Arc::new(move || settings.clone()), Arc::new(|| 1_000), Arc::new(move || minute));
+        let pushes = Arc::new(AtomicUsize::new(0));
+        let p = pushes.clone();
+        hub.set_broadcast(move |_, _| {
+            p.fetch_add(1, Ordering::SeqCst);
+        });
+        let os = Arc::new(Os(AtomicUsize::new(0)));
+        hub.present("os", OS, os.clone());
+        for l in ["info", "success", "warning", "error", "urgent"] {
+            hub.post(Notification { title: l.into(), level: NotificationLevel::of(l), ..Default::default() }, "agent");
+        }
+        (pushes.load(Ordering::SeqCst), os.0.load(Ordering::SeqCst))
+    }
+
+    /// NOTIFY-ONE-1: counted before and after. With no setting stored, the live settings deliver exactly what the
+    /// built-in defaults delivered (no MORE notices); `notify.quietHours` (or the older `notifications.quietHours`)
+    /// holds every non-urgent OS notice; `notify.enabled=false` sends none.
+    #[test]
+    fn live_settings_deliver_no_more_than_before_and_quiet_hours_hold() {
+        let keys = |m: &'static [(&'static str, &'static str)]| NotificationSettings::of(move |k| m.iter().find(|(x, _)| *x == k).map(|(_, v)| v.to_string()));
+        let before = received(NotificationSettings::default(), Some(23 * 60));
+        assert_eq!(before, (5, 1), "today: five in-app pushes, the urgent one also on the OS");
+        assert_eq!(received(keys(&[]), Some(23 * 60)), before, "no setting: the same count as before");
+        let quiet = keys(&[("notify.quietHours", "22:00-07:00"), ("notifications.route.info", "inApp,os")]);
+        assert_eq!(received(quiet.clone(), Some(23 * 60)), (5, 1), "quiet hours hold the routed info OS notice; urgent still goes");
+        assert_eq!(received(quiet, Some(12 * 60)), (5, 2), "outside quiet hours the route the setting names applies");
+        assert_eq!(keys(&[("notifications.quietHours", "01:00-02:00")]).quiet_hours, "01:00-02:00", "the older key is read when the one key is unset");
+        assert_eq!(keys(&[("notify.quietHours", "03:00-04:00"), ("notifications.quietHours", "01:00-02:00")]).quiet_hours, "03:00-04:00", "the one key wins");
+        assert_eq!(received(keys(&[("notify.enabled", "false")]), None), (0, 0), "notify.enabled=false: nothing pushed or shown");
+    }
+
     #[test]
     fn posts_dedupes_routes_and_quiet_hours() {
         let hub = NotificationHub::with(Arc::new(|| NotificationSettings { quiet_hours: "22:00-07:00".into(), ..Default::default() }), Arc::new(|| 1_000), Arc::new(|| Some(23 * 60)));
@@ -371,5 +428,22 @@ mod tests {
         hub.post(Notification { title: "fire".into(), level: NotificationLevel::Urgent, ..Default::default() }, "");
         assert_eq!(os.0.load(Ordering::SeqCst), 1);
         assert_eq!(parse_quiet_hours("7:5-8:00"), Some((425, 480)));
+    }
+
+    #[test]
+    fn the_pushed_frame_names_os_unless_os_desktop_is_off() {
+        for (on, want) in [(true, true), (false, false)] {
+            let hub = NotificationHub::with(Arc::new(move || NotificationSettings { os_desktop: on, ..Default::default() }), Arc::new(|| 1_000), Arc::new(|| None));
+            let pushed = Arc::new(Mutex::new(Vec::<String>::new()));
+            let p = pushed.clone();
+            hub.set_broadcast(move |_, d| p.lock().unwrap().push(d));
+            hub.post(Notification { title: "needs you".into(), level: NotificationLevel::Urgent, ..Default::default() }, "");
+            hub.post(Notification { title: "fyi".into(), ..Default::default() }, "");
+            let got = pushed.lock().unwrap().clone();
+            let n0: Notification = serde_json::from_str(&got[0]).unwrap();
+            let n1: Notification = serde_json::from_str(&got[1]).unwrap();
+            assert_eq!(n0.channels.iter().any(|c| c == OS), want);
+            assert!(!n1.channels.iter().any(|c| c == OS));
+        }
     }
 }

@@ -42,7 +42,7 @@ impl JsonSessionStore {
                 .into_iter()
                 .filter_map(|r| {
                     let id = r["id"].as_str().unwrap_or("?").to_string();
-                    serde_json::from_value::<SessionRecord>(r).map_err(|e| eprintln!("[infantry] session {id} not loaded: {e}")).ok()
+                    serde_json::from_value::<SessionRecord>(r).map_err(|e| infantry_core::ilog!(info, "[infantry] session {id} not loaded: {e}")).ok()
                 })
                 .collect::<Vec<_>>())
         });

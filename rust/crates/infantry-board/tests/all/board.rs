@@ -4,6 +4,7 @@
 use crate::common;
 
 use common::*;
+use infantry_board::env::StaticEnv;
 use infantry_board::BoardUnit;
 use infantry_core::frames::{FrameCtx, FrameUnit};
 use infantry_orchestrator_api::{OrchError, Orchestrator, TicketListQuery, TicketMove};
@@ -126,4 +127,52 @@ fn the_unit_pushes_and_answers_like_kotlin() {
     assert!(d.is_none());
     let pushed = rx.try_recv().unwrap();
     assert_eq!(pushed.r#type, "tickets");
+}
+
+/// CREATE-ONE-1: a UI-created ticket (the `ticket_save` frame) records its creator, and an unknown project is refused
+/// by the one create path (the MCP tool, the CLI and Lua go through Board::create too).
+#[test]
+fn frame_create_records_the_creator_and_unknown_projects_are_refused() {
+    let f = fixture("create-one", StaticEnv { projects: Some(vec!["p-1".into()]), ..kotlin_daemon_env() });
+    let unit = BoardUnit::new(f.board.clone());
+    let a = unit_call(&unit, &f.bus, "ticket_save", r#"{"title":"Mine","projectId":"p-1"}"#, Some("r1")).unwrap().unwrap();
+    let t: serde_json::Value = serde_json::from_str(&a.data).unwrap();
+    let meta = f.board.comment_store().unwrap().meta(t["id"].as_str().unwrap()).unwrap().expect("creator recorded");
+    assert_eq!(meta.created_by, "owner");
+    let e = unit_call(&unit, &f.bus, "ticket_save", r#"{"title":"Typo","projectId":"p-2"}"#, Some("r2")).unwrap_err();
+    assert!(e.contains("unknown project 'p-2'"), "{e}");
+    let by = infantry_orchestrator_api::dto::CommentAuthor::owner();
+    let e = f.board.create(serde_json::from_str(r#"{"title":"Typo","projectId":"nope"}"#).unwrap(), &by, None, &|_| {}).unwrap_err();
+    assert!(matches!(e, OrchError::Refused(_)), "{e:?}");
+    assert_eq!(f.board.list(None, None).unwrap().len(), 1, "a refused create writes nothing");
+}
+
+/// SESSION-PROJECT-2: a ticket created without a project gets the env's default one; an explicit one wins; an edit keeps it.
+#[test]
+fn a_ticket_without_a_project_gets_the_default_one() {
+    let env = infantry_board::env::StaticEnv { default_project: Some("pdef".into()), ..kotlin_daemon_env() };
+    let f = fixture("defproj", env);
+    let a = save(&f.orch, r#"{"title":"no project"}"#);
+    assert_eq!(a.ticket.project_id.as_deref(), Some("pdef"));
+    let b = save(&f.orch, r#"{"title":"explicit","projectId":"px"}"#);
+    assert_eq!(b.ticket.project_id.as_deref(), Some("px"));
+    let c = save(&f.orch, &format!(r#"{{"id":"{}","title":"edited"}}"#, a.ticket.id));
+    assert_eq!(c.ticket.project_id.as_deref(), Some("pdef"));
+}
+
+/// OVERLAP-RULE-1: a create appends "exists at <file:line>" / a warning for the names the description backticks, and
+/// the default start brief carries the overlap rule.
+#[test]
+fn create_appends_stale_fact_lines_and_the_brief_carries_the_overlap_rule() {
+    let repo = std::env::temp_dir().join(format!("ahq-facts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/x.rs"), "// one\nfn real_fn() {}\n").unwrap();
+    let f = fixture("facts", StaticEnv { repo_root: Some(repo.clone()), ..kotlin_daemon_env() });
+    let by = infantry_orchestrator_api::dto::CommentAuthor::owner();
+    let a = f.board.create(serde_json::from_str(r#"{"title":"T","projectId":"p-1","description":"Change `real_fn` and `ghost_fn`."}"#).unwrap(), &by, None, &|_| {}).unwrap();
+    let d = &a.ticket.description;
+    assert!(d.contains("`real_fn` exists at src/x.rs:2") && d.contains("WARNING") && d.contains("`ghost_fn`"), "{d}");
+    let _ = std::fs::remove_dir_all(&repo);
+    assert!(infantry_board::brief::FINISH_LINE.len() > 0 && infantry_board::overlap_rule::OVERLAP_LINE.contains("CONTINUE"));
 }

@@ -30,6 +30,11 @@ export function writePref(key: string, value: Pref): void {
   globalThis.dispatchEvent?.(new Event(EVENT));
 }
 
+/** Calls [listener] when a preference changes in this window or (a `storage` event) in another one. */
+export function subscribePreferences(listener: () => void): () => void {
+  return subscribe(listener);
+}
+
 function subscribe(listener: () => void): () => void {
   globalThis.addEventListener?.(EVENT, listener);
   globalThis.addEventListener?.("storage", listener);

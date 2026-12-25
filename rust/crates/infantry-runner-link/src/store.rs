@@ -60,7 +60,7 @@ struct State {
 }
 
 /// RR-8: reads the JSON state file `file`. A missing file is `None`; an UNREADABLE one (not JSON of this shape) is moved to
-/// `<file>.unreadable` (a loud line on stderr names it) and is `None`: it is never silently reset in place, so what was in it
+/// `<file>.unreadable` (a loud error line in the log names it) and is `None`: it is never silently reset in place, so what was in it
 /// can still be recovered.
 pub(crate) fn read_or_set_aside<T: serde::de::DeserializeOwned>(file: &Path) -> Option<T> {
     let text = std::fs::read_to_string(file).ok()?;
@@ -70,8 +70,8 @@ pub(crate) fn read_or_set_aside<T: serde::de::DeserializeOwned>(file: &Path) -> 
             let aside = PathBuf::from(format!("{}.unreadable", file.display()));
             let _ = std::fs::remove_file(&aside);
             match std::fs::rename(file, &aside) {
-                Ok(()) => eprintln!("[infantry] {} is unreadable ({e}); set aside as {}", file.display(), aside.display()),
-                Err(re) => eprintln!("[infantry] {} is unreadable ({e}) and could not be set aside ({re})", file.display()),
+                Ok(()) => infantry_core::ilog!(error, "[infantry] {} is unreadable ({e}); set aside as {}", file.display(), aside.display()),
+                Err(re) => infantry_core::ilog!(error, "[infantry] {} is unreadable ({e}) and could not be set aside ({re})", file.display()),
             }
             None
         }
@@ -191,6 +191,23 @@ impl LinkStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LOG-ONE-1: a runner error goes through ilog!, so it reaches the log file sink the binary installs.
+    #[test]
+    fn an_unreadable_state_file_reaches_the_log_sink() {
+        let dir = std::env::temp_dir().join(format!("runner-log-one-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("infantry-ai.log");
+        infantry_core::log::to_file(&log, 1 << 20, 1).unwrap();
+        let state = dir.join("link.json");
+        std::fs::write(&state, "not json").unwrap();
+        assert!(read_or_set_aside::<serde_json::Value>(&state).is_none());
+        infantry_core::log::no_file();
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("ERROR") && text.contains("is unreadable"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn credential_is_checked_by_hash() {

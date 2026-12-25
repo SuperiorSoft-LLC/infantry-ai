@@ -165,6 +165,7 @@ impl ClaudeHarness {
             timeout_sec: self.hook_timeout_sec,
             watch_url: hooks::watch_url(&req.env),
             policy_matcher: policy::Policy::from_env(&req.env).map(|p| p.matcher()),
+            path_guard: req.path_scope.as_ref().is_some_and(|s| s.enabled),
         });
         a.extend(["--settings".into(), hooks::settings(wiring.as_ref(), req.approval == ApprovalMode::AllowAll)]);
         if req.mcp.delivered().next().is_some() {
@@ -190,6 +191,7 @@ pub fn permission_mode(a: ApprovalMode) -> &'static str {
         ApprovalMode::Ask => "default",
         ApprovalMode::AllowEdits => "acceptEdits",
         ApprovalMode::AllowAll => "bypassPermissions",
+        ApprovalMode::Plan => "plan",
     }
 }
 
@@ -266,6 +268,11 @@ impl Harness for ClaudeHarness {
         ID
     }
 
+    /// The interactive CLI takes a pasted message mid-turn; headless runs one process per turn and cannot.
+    fn mid_turn_input(&self) -> bool {
+        self.mode == Mode::Interactive
+    }
+
     fn capabilities(&self) -> Capabilities {
         let interactive = self.mode == Mode::Interactive;
         Capabilities {
@@ -277,7 +284,7 @@ impl Harness for ClaudeHarness {
             resume: true,
             usage: true,
             model_selection: true,
-            approval_modes: vec![ApprovalMode::Deny, ApprovalMode::Ask, ApprovalMode::AllowEdits, ApprovalMode::AllowAll],
+            approval_modes: vec![ApprovalMode::Deny, ApprovalMode::Ask, ApprovalMode::AllowEdits, ApprovalMode::AllowAll, ApprovalMode::Plan],
         }
     }
 
@@ -367,7 +374,7 @@ impl Harness for ClaudeHarness {
                 Ok(LaunchPlan {
                     spec,
                     stdin: Some(prompt.as_bytes().to_vec()),
-                    translator: Box::new(headless::Headless::new(req.approval).with_policy(policy::Policy::from_env(&req.env))),
+                    translator: Box::new(headless::Headless::new(req.approval).with_policy(policy::Policy::from_env(&req.env)).with_path_scope(req.path_scope.as_ref(), &req.cwd.to_string_lossy())),
                     tail: Vec::new(),
                 })
             }
@@ -387,10 +394,21 @@ impl Harness for ClaudeHarness {
                 Ok(LaunchPlan {
                     spec: spec.pty(self.pty),
                     stdin: None,
-                    translator: Box::new(interactive::Interactive::new(&session_id, req.approval, self.timings).with_policy(policy::Policy::from_env(&req.env))),
+                    translator: Box::new(interactive::Interactive::new(&session_id, req.approval, self.timings).with_policy(policy::Policy::from_env(&req.env)).with_path_scope(req.path_scope.as_ref(), &req.cwd.to_string_lossy())),
                     tail,
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod mid_turn_tests {
+    use super::*;
+
+    #[test]
+    fn only_interactive_claude_takes_input_mid_turn() {
+        assert!(ClaudeHarness::default().mid_turn_input());
+        assert!(!ClaudeHarness::default().headless().mid_turn_input());
     }
 }

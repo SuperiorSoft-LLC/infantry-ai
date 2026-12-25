@@ -15,6 +15,8 @@ pub const WATCH_FILE: &str = "infantry_watch_file";
 pub const DAEMON_UNREACHABLE: &str =
     "Infantry AI daemon is not reachable. Start it with `infantry daemon` (or check --url / --port), then retry.";
 const LOCAL_FILES_KEY: &str = "localFiles";
+/// A descriptor's paragraph for the MCP server instructions (AR-6); stripped from `tools/list`.
+const INSTRUCTIONS_KEY: &str = "instructions";
 const LOCAL_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 const DETAIL_DESCRIPTION: &str =
     "How much to send back: ack (tiny), summary (compact), full. Default: the tool's own, or setting limits.mcp.defaultDetail.";
@@ -182,6 +184,7 @@ pub struct Narrowing {
     pub client_key: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct Tools {
     target: Target,
     err: fn(&str),
@@ -193,6 +196,8 @@ pub struct Tools {
     local_files: HashMap<String, Vec<String>>,
     verbose_tools: HashSet<String>,
     own_detail_tools: HashSet<String>,
+    /// The instruction paragraphs the daemon's tools contribute, in list order, deduplicated.
+    pub instructions: Vec<String>,
     plugin_names: Option<HashSet<String>>,
     pub daemon_answered: bool,
 }
@@ -217,6 +222,7 @@ impl Tools {
             local_files: HashMap::new(),
             verbose_tools: HashSet::new(),
             own_detail_tools: HashSet::new(),
+            instructions: Vec::new(),
             plugin_names: None,
             daemon_answered: true,
         }
@@ -261,11 +267,12 @@ impl Tools {
     /// `McpPluginTools.descriptors`.
     fn descriptors(&mut self, stream: &mut FrameStream) -> Result<Vec<Value>, FrameError> {
         let answer =
-            stream.request("plugin_tools", "", "plugin_tools", "plugin_tools", true, self.target.answer_timeout_ms)?;
+            stream.request("plugin_tools", &self.list_request(), "plugin_tools", "plugin_tools", true, self.target.answer_timeout_ms)?;
         let parsed: Value = serde_json::from_str(&answer.data).map_err(|e| FrameError::Failed(e.to_string()))?;
         let Value::Array(all) = parsed else { return Ok(Vec::new()) };
         self.timeouts.clear();
         self.local_files.clear();
+        self.instructions.clear();
         let mut out = Vec::new();
         for d in all {
             let Value::Object(mut d) = d else { continue };
@@ -290,7 +297,12 @@ impl Tools {
                     }
                 }
             }
-            for k in ["module", "action", "timeoutMs", LOCAL_FILES_KEY] {
+            if let Some(p) = content_or_null(d.get(INSTRUCTIONS_KEY)) {
+                if !self.instructions.contains(&p) {
+                    self.instructions.push(p);
+                }
+            }
+            for k in ["module", "action", "timeoutMs", LOCAL_FILES_KEY, INSTRUCTIONS_KEY] {
                 d.shift_remove(k);
             }
             with_detail(&mut d);
@@ -301,14 +313,49 @@ impl Tools {
 
     /// `McpTools.call`: connects first (an unreachable daemon is a tool error), then runs the tool.
     pub fn call(&mut self, name: &str, arguments: Map<String, Value>) -> ToolResult {
+        self.call_with(name, arguments, &|_| {})
+    }
+
+    /// [call], handing `opened` a clone of the call's socket once it is open so another thread can cut the call short.
+    pub fn call_with(&mut self, name: &str, arguments: Map<String, Value>, opened: &dyn Fn(Option<std::net::TcpStream>)) -> ToolResult {
+        // PLAN-MODE-1: the two tools the bridge serves itself change something, so they ask the daemon about plan mode first.
+        if name == crate::localrepo::MCP_NAME || name == crate::personalapp::MCP_NAME {
+            if let Some(refused) = self.plan_refusal(name) {
+                return refused;
+            }
+        }
+        if name == crate::localrepo::MCP_NAME {
+            return app_publish(&self.cwd, &arguments);
+        }
+        if name == crate::personalapp::MCP_NAME {
+            return app_install_personal(&self.cwd, &arguments);
+        }
+        if name == crate::appaction::MCP_NAME {
+            return app_action(&arguments);
+        }
         let mut stream = match self.connect() {
-            Ok(s) => s,
+            Ok(s) => {
+                opened(s.abort_handle());
+                s
+            }
             Err(FrameError::AuthRefused(m)) => return ToolResult::error(m),
             Err(_) => return ToolResult::error(DAEMON_UNREACHABLE),
         };
         let result = if name == WATCH_FILE { Ok(self.watch_file(&arguments)) } else { self.plugin_call(&mut stream, name, arguments) };
         stream.close();
         result.unwrap_or_else(|e| ToolResult::error(format!("{name} failed: {}", e.message())))
+    }
+
+    /// PLAN-MODE-1: the refusal for a local tool when this bridge's session is in plan mode (read from the daemon's
+    /// `sessions`). No session or no daemon answer = not refused, as these tools ran before.
+    fn plan_refusal(&mut self, name: &str) -> Option<ToolResult> {
+        let sid = (self.getenv)("INFANTRY_SESSION_ID").map(|s| s.trim().to_string()).filter(|s| !s.is_empty())?;
+        let mut stream = self.connect().ok()?;
+        let answer = stream.request("sessions", "", "sessions", "sessions", true, 10_000);
+        stream.close();
+        let list: Value = serde_json::from_str(&answer.ok()?.data).ok()?;
+        let plan = list.as_array()?.iter().any(|r| r["id"].as_str() == Some(sid.as_str()) && r["planMode"].as_bool() == Some(true));
+        plan.then(|| ToolResult::error(format!("{name} refused: plan mode: ask the owner to approve")))
     }
 
     /// `McpPluginTools.call`: the bridge's own `detail` / `maxChars` arguments, then the relay.
@@ -341,6 +388,22 @@ impl Tools {
             Some(m) => ToolResult { text: capped(&result.text, m), is_error: result.is_error },
             None => result,
         })
+    }
+
+    /// AR-8: the `plugin_tools` payload: empty for a client with no session (the owner's), else `{client: {sessionId, role}}`
+    /// so the daemon lists only the tools the agent's role enables.
+    fn list_request(&self) -> String {
+        let c = self.client();
+        if !c.contains_key("sessionId") {
+            return String::new();
+        }
+        let mut who = Map::new();
+        for k in ["sessionId", "role"] {
+            if let Some(v) = c.get(k) {
+                who.insert(k.into(), v.clone());
+            }
+        }
+        serde_json::json!({ "client": who }).to_string()
     }
 
     fn client(&self) -> Map<String, Value> {
@@ -475,6 +538,77 @@ fn with_detail(d: &mut Map<String, Value>) {
     max_chars.insert("description".into(), Value::String(MAX_CHARS_DESCRIPTION.into()));
     props.insert("detail".into(), detail);
     props.insert("maxChars".into(), Value::Object(max_chars));
+}
+
+/// LOCAL-REPO-1: `infantry_app_publish`, served by the bridge itself (local files, no daemon).
+fn app_publish(cwd: &Path, a: &Map<String, Value>) -> ToolResult {
+    let Some(dir) = content_or_null(a.get("dir")) else { return ToolResult::error("dir is required") };
+    let env = |k: &str| std::env::var(k).ok();
+    let home = match crate::localrepo::os_home(None, &env) {
+        Ok(h) => h,
+        Err(e) => return ToolResult::error(e),
+    };
+    let dir = resolve(cwd, &dir);
+    let repo = content_or_null(a.get("repo")).unwrap_or_else(|| crate::localrepo::DEFAULT_REPO.into());
+    let channel = content_or_null(a.get("channel")).unwrap_or_else(|| crate::localrepo::DEFAULT_CHANNEL.into());
+    let notes = content_or_null(a.get("notes"));
+    let args = crate::localrepo::PublishArgs { dir: &dir, repo: &repo, channel: &channel, platform: None, notes: notes.as_deref(), home: &home };
+    match crate::localrepo::publish(&args) {
+        Ok(p) => ToolResult { text: crate::localrepo::summary(&p), is_error: false },
+        Err(e) => ToolResult::error(e),
+    }
+}
+
+/// PERSONAL-APPS-1: `infantry_app_install_personal`, served by the bridge itself: a request into the OS inbox, then its answer.
+fn app_install_personal(cwd: &Path, a: &Map<String, Value>) -> ToolResult {
+    let env = |k: &str| std::env::var(k).ok();
+    let home = match crate::localrepo::os_home(None, &env) {
+        Ok(h) => h,
+        Err(e) => return ToolResult::error(e),
+    };
+    let wait = a.get("waitSec").and_then(Value::as_f64).filter(|w| *w >= 0.0);
+    let rid = match content_or_null(a.get("requestId")) {
+        Some(r) if crate::personalapp::valid_rid(&r) => r,
+        Some(_) => return ToolResult::error("requestId is not a request id"),
+        None => {
+            let Some(folder) = content_or_null(a.get("folder")) else { return ToolResult::error("folder (or requestId) is required") };
+            let agent = content_or_null(a.get("agent")).or_else(|| env("INFANTRY_ROLE").filter(|r| !r.trim().is_empty())).unwrap_or_else(|| "an agent".into());
+            match crate::personalapp::request(&home, &resolve(cwd, &folder), &agent) {
+                Ok(r) => r,
+                Err(e) => return ToolResult::error(e),
+            }
+        }
+    };
+    let v = crate::personalapp::answer(&home, &rid, std::time::Duration::from_secs_f64(wait.unwrap_or(10.0)), wait.is_none());
+    let bad = matches!(v.get("state").and_then(Value::as_str), Some("refused" | "failed"));
+    ToolResult { text: crate::personalapp::summary(&v), is_error: bad }
+}
+
+/// CAL-AGENT-1: `infantry_app_action`, served by the bridge itself: an action request into the OS inbox, then its answer.
+fn app_action(a: &Map<String, Value>) -> ToolResult {
+    let env = |k: &str| std::env::var(k).ok();
+    let home = match crate::localrepo::os_home(None, &env) {
+        Ok(h) => h,
+        Err(e) => return ToolResult::error(e),
+    };
+    let wait = a.get("waitSec").and_then(Value::as_f64).filter(|w| *w >= 0.0).unwrap_or(30.0);
+    let rid = match content_or_null(a.get("requestId")) {
+        Some(r) if crate::personalapp::valid_rid(&r) => r,
+        Some(_) => return ToolResult::error("requestId is not a request id"),
+        None => {
+            let (Some(app), Some(action)) = (content_or_null(a.get("app")), content_or_null(a.get("action"))) else {
+                return ToolResult::error("app and action (or requestId) are required");
+            };
+            let agent = content_or_null(a.get("agent")).or_else(|| env("INFANTRY_ROLE").filter(|r| !r.trim().is_empty())).unwrap_or_else(|| "an agent".into());
+            match crate::appaction::request(&home, &app, &action, a.get("args").filter(|v| !v.is_null()), &agent) {
+                Ok(r) => r,
+                Err(e) => return ToolResult::error(e),
+            }
+        }
+    };
+    let v = crate::personalapp::answer(&home, &rid, std::time::Duration::from_secs_f64(wait), false);
+    let bad = matches!(v.get("state").and_then(Value::as_str), Some("refused" | "failed"));
+    ToolResult { text: crate::appaction::summary(&v), is_error: bad }
 }
 
 #[cfg(test)]

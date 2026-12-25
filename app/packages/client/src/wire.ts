@@ -2,7 +2,7 @@
 // Copyright (c) SuperiorSoft LLC
 // The daemon wire, hand-written to match the Kotlin DTOs (superiorSoftLibrary/infantryUiCore/.../protocol/WireProtocol.kt and
 // infantryProtocol). Only what this client reads is typed; unknown keys are ignored, as the Kotlin decoder does.
-// ts-rs generates these from the Rust daemon later (docs/rust-port/PLAN.md).
+// ts-rs generates these from the Rust daemon later (docs/archive/rust-port/PLAN.md).
 
 /** Who caused a turn. Absent = the owner (the UI). */
 export type MessageOrigin =
@@ -46,6 +46,8 @@ export const Frame = {
   REASONING: "reasoning",
   REPLAY_REQUEST: "replay_request",
   REPLAY_GAP: "replay_gap",
+  /** ANDROID-REPLAY-1: ends a history answer: `{fromSequence, toSequence, hasMore}`. */
+  REPLAY_DONE: "replay_done",
   USAGE: "usage",
   AGENT_LIST: "agent_list",
   AGENTS: "agents",
@@ -53,6 +55,9 @@ export const Frame = {
   TICKET_LIST: "ticket_list",
   TICKET_GET: "ticket_get",
   TICKETS: "tickets",
+  SUBTASK_LIST: "subtask_list",
+  SUBTASK_ACT: "subtask_act",
+  SUBTASKS: "subtasks",
   TICKET: "ticket",
   PROJECT_LIST: "project_list",
   PROJECTS: "projects",
@@ -119,13 +124,23 @@ export interface RunActivity {
   lastEventAt: number;
 }
 
+/** One line of an agent's to-do list (`status` frame `todos`). */
+export interface TodoItem {
+  text: string;
+  /** `pending`, `in_progress` or `completed` (other words draw as pending). */
+  status: string;
+  activeText?: string | null;
+}
+
 export interface StatusPayload {
   state: SessionState;
   detail?: string;
   tool?: string | null;
   activity?: string | null;
   write?: FileWrite | null;
-  todos?: { text: string; status: string; activeText?: string | null }[] | null;
+  todos?: TodoItem[] | null;
+  /** PARITY-AUDIT-1 #18: the CLI is compacting its context (true), or finished (false); absent = unchanged. */
+  compacting?: boolean | null;
   runActivity?: RunActivity | null;
 }
 
@@ -161,6 +176,15 @@ export interface AgentProfile {
   provider?: string | null;
   model?: string | null;
   projectId?: string | null;
+  /** AGENT-ACTIVITY-1: the agent's newest turn across all its sessions, kept by the daemon after a session is removed. */
+  lastActivity?: AgentLastActivity | null;
+}
+
+/** AGENT-ACTIVITY-1: when an agent last worked (epoch ms), in which session, on which ticket. */
+export interface AgentLastActivity {
+  at: number;
+  sessionId: string;
+  ticketId?: string | null;
 }
 
 export interface TicketSummary {
@@ -240,10 +264,15 @@ export function holdOf(r: Pick<SessionRecord, "state" | "waiting">): "needs-inpu
   return r.waiting ? "waiting" : null;
 }
 
-/** Sessions of the selected project. A session with no projectId is global (e.g. the Assistant) and always shows; no selected project shows all. */
+/** Sessions of the selected project only (SESSION-PROJECT-1: a session belongs to the project it was started in); no selected project shows all. */
 export function inProject<T extends { record: Pick<SessionRecord, "projectId"> }>(items: T[], projectId: string | null | undefined): T[] {
   if (!projectId) return items;
-  return items.filter((v) => !v.record.projectId || v.record.projectId === projectId);
+  return items.filter((v) => v.record.projectId === projectId);
+}
+
+/** Sessions that belong to no project: the sidebar's "No project" group. */
+export function withoutProject<T extends { record: Pick<SessionRecord, "projectId"> }>(items: T[]): T[] {
+  return items.filter((v) => !v.record.projectId);
 }
 
 /** The installation-wide Assistant (`record.global`): the one session the daemon makes for the Assistant box, or null until it has. */

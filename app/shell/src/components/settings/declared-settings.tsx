@@ -6,7 +6,7 @@
 import { useEffect, useMemo } from "react";
 import { Search, X } from "lucide-react";
 import { byTab, declLabel, searchGroups, type ConfigGroup, type SlotFill } from "@infantry/client";
-import { Button, EmptyState, Input } from "@infantry/ui";
+import { Button, EmptyState, Input, RefusalBanner } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
 import { usePlugins } from "@/plugins/use-plugins";
 import { PluginSlot, useSlotFills } from "@/plugins/web-plugins";
@@ -14,6 +14,7 @@ import { useUi } from "@/state/ui-state";
 import { usePluginSettingsDialog } from "@/components/plugins/plugin-settings-dialog";
 import { ConfigCard } from "./config-card";
 import { NotificationsCard } from "./notifications-card";
+import { WORKTREES_TAB, WorktreeCleanupCard } from "./worktree-cleanup-card";
 import { settingsStore, useSettings } from "./use-settings";
 
 /** RUST-UI-11: a plugin's settings live in its cog on the Plugins tab; this maps each such node to its plugin. */
@@ -74,14 +75,7 @@ export function DeclaredSettings({ tab, query }: { tab: string | null; query: st
   const empty = !loaded ? (link === "open" ? "Loading settings…" : "Waiting for the daemon…") : query.trim() ? `No setting matches “${query.trim()}”.` : "No plugin declares settings here.";
   return (
     <div className="space-y-2">
-      {refusal && (
-        <div role="alert" className="flex items-start justify-between gap-2 rounded-lg border border-danger/60 bg-danger/10 p-2 text-xs text-danger">
-          <span>{refusal}</span>
-          <Button variant="ghost" size="icon" className="size-5" aria-label="Dismiss" onClick={() => settingsStore().getState().clearRefusal()}>
-            <X className="size-3" />
-          </Button>
-        </div>
-      )}
+      <RefusalBanner className="mb-0" text={refusal} onDismiss={() => settingsStore().getState().clearRefusal()} />
       {pointers.map((o) => (
         <div key={o.id} className="flex items-center justify-between gap-2 rounded-lg border bg-card p-3 text-xs">
           <span className="text-muted-foreground">
@@ -94,6 +88,7 @@ export function DeclaredSettings({ tab, query }: { tab: string | null; query: st
       ))}
       {shown.length === 0 && (pointers.length > 0 || cards.length > 0) ? null : shown.length === 0 ? <EmptyState icon={<Search className="size-5" />} title={empty} /> : shown.map((g) => <ConfigCard key={`${g.node}/${g.group}`} group={g} />)}
       {tab === NOTIFICATIONS_TAB && !query.trim() && <NotificationsCard />}
+      {tab === WORKTREES_TAB && !query.trim() && <WorktreeCleanupCard />}
       <PluginSlot fills={cards} frame="card" />
     </div>
   );

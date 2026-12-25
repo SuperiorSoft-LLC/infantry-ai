@@ -198,6 +198,8 @@ macro_rules! session_record {
         impl From<SessionRecordRaw> for SessionRecord {
             fn from(r: SessionRecordRaw) -> Self {
                 let mut rec = SessionRecord { $($f: r.$f,)* };
+                // OWNER-SESSION-GUARD-1: the Assistant is the owner's own, and a listing says so.
+                rec.owner_owned |= rec.global;
                 if r.turn_active == Some(false) && rec.state == SessionState::Busy {
                     rec.state = SessionState::Idle;
                 }
@@ -244,6 +246,9 @@ session_record! {
     #[serde(default, skip_serializing_if = "Option::is_none")] effort_support: Option<String>,
     #[serde(default)] agent_id: Option<String>,
     #[serde(default)] role: Option<String>,
+    /// SESSION-NAME-1: how this session shows on its card and in lists (e.g. "PM - releases"); the role is unchanged.
+    /// Absent = the role name.
+    #[serde(default, skip_serializing_if = "Option::is_none")] display_name: Option<String>,
     #[serde(default)] ticket_id: Option<String>,
     #[serde(default)] context_sources: Vec<ContextSource>,
     #[serde(default)] project_id: Option<String>,
@@ -268,6 +273,12 @@ session_record! {
     #[serde(default, skip_serializing_if = "Option::is_none")] run_phase: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] spawner_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")] global: bool,
+    /// OWNER-SESSION-GUARD-1: the owner's own session. No agent or script may remove, kill, restart, prompt or act on it
+    /// (reading it and mail to it stay open). The Assistant (`global`) always counts as owner-owned: see [`SessionRecord::owner_owned`].
+    #[serde(default, skip_serializing_if = "is_false")] owner_owned: bool,
+    /// PLAN-MODE-1: the session is in plan mode: it reads and answers only, and every mutating tool call is refused until the
+    /// owner switches it back (`session_mode`). Absent = normal.
+    #[serde(default, skip_serializing_if = "is_false")] plan_mode: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")] progress: Option<SessionProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")] waiting: Option<SessionWaiting>,
     #[serde(default, skip_serializing_if = "Option::is_none")] mcp: Option<String>,
@@ -277,9 +288,17 @@ session_record! {
     /// RUST-MIGRATE-1 (additive, Rust daemon only): the other app that is running this session right now (a session
     /// migrated from the Kotlin app that is live there). Computed per listing, never stored; a turn is refused while set.
     #[serde(default, skip_serializing_if = "Option::is_none")] held_by: Option<String>,
+    /// PARITY-AUDIT-1 #17 (additive): the session's harness can take a forced queued message into a running turn
+    /// (Kotlin `midTurnInput` / `forcesMidTurn`). Set when the session's harness opens; absent = unknown (clients keep
+    /// "Send now" enabled, as before); false = `queue_force` mid-turn is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")] mid_turn_input: Option<bool>,
 }
 
 impl SessionRecord {
+    /// OWNER-SESSION-GUARD-1: the owner's own session (flagged, or the Assistant): agents and scripts may not control it.
+    pub fn is_owner_owned(&self) -> bool {
+        self.owner_owned || self.global
+    }
     /// STARTING, BUSY or WAITING_INPUT.
     pub fn is_busy(&self) -> bool {
         matches!(self.state, SessionState::Starting | SessionState::Busy | SessionState::WaitingInput)
@@ -306,10 +325,8 @@ impl Serialize for SessionRecord {
             #[serde(rename = "turnActive")]
             turn_active: bool,
         }
-        let mut rec = self.clone();
-        if (rec.background_work.is_some() || !rec.bg_jobs.is_empty() || !rec.background_tasks.is_empty()) && rec.state == SessionState::Idle {
-            rec.state = SessionState::Busy;
-        }
-        Out { base: &rec, live: self.live(), turn_active: self.is_busy() }.serialize(s)
+        // STUCK-RUNNING-1: background work never turns an idle record BUSY on the wire; the card shows Running
+        // only while a turn runs, and lists the background tasks beside it.
+        Out { base: self, live: self.live(), turn_active: self.is_busy() }.serialize(s)
     }
 }

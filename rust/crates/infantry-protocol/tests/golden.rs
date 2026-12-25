@@ -59,11 +59,12 @@ fn session_record_computed_fields_and_never_defaults() {
 }
 
 #[test]
-fn idle_session_with_background_work_reads_busy() {
+fn idle_session_with_background_work_stays_idle() {
     let json = r#"{"id":"s","provider":"p","workingDir":"w","spawnedAt":1,"lastHeartbeat":2,"state":"IDLE","backgroundWork":{"pid":5,"label":"x","startedAt":3,"count":1}}"#;
     let r: SessionRecord = serde_json::from_str(json).unwrap();
     let v: serde_json::Value = serde_json::to_value(&r).unwrap();
-    assert_eq!(v["state"], "BUSY");
+    assert_eq!(v["state"], "IDLE");
+    assert_eq!(v["turnActive"], false);
     assert_eq!(v["backgroundWork"]["count"], 1);
 }
 
@@ -132,7 +133,7 @@ fn progress_omits_never_defaults() {
 #[test]
 fn frame_table() {
     let all = frames::ALL;
-    assert_eq!(all.len(), 298, "298 frame names");
+    assert_eq!(all.len(), 314, "314 frame names (311 + SUBTASKS-1: subtask_list, subtask_act, subtasks)");
     let mut sorted = all.to_vec();
     sorted.sort();
     sorted.dedup();
@@ -147,11 +148,11 @@ fn frame_table() {
     assert_eq!(frames::CORRELATED_REQUESTS.len(), 12);
 }
 
-/// Every frame named in the Kotlin CONTRACT.md has a constant, and every constant is documented there
+/// Every frame named in CONTRACT.md (this crate's wire contract text) has a constant, and every constant is documented there
 /// (the Kotlin `ContractFrameDocTest` has the same short allow-list of undocumented frames).
 #[test]
 fn contract_md_and_constants_agree() {
-    let doc = include_str!("../../../../superiorSoftLibrary/infantry/CONTRACT.md");
+    let doc = include_str!("../CONTRACT.md");
     const UNDOCUMENTED: [&str; 5] = ["session_mcp_reconnect", "mcp_declare", "waiting", "health", "secret_login"];
     for f in frames::ALL {
         if UNDOCUMENTED.contains(f) {

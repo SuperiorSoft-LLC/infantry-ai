@@ -6,8 +6,10 @@
 //! Frames and limits are the Kotlin `Infantry_Run` plugin's (contract 1.33 / 1.108 / 1.134): `command_list|save|delete`,
 //! `run_start|stop|list|attach|resize|input`, `run`, `run_bytes`, `run_finished`, `processes`, `processes_reap`.
 
+pub mod host_stats;
 pub mod mem;
 pub mod prep;
+pub mod proctable;
 pub mod tools;
 
 use crate::sessions::{now_ms, Daemon};
@@ -299,6 +301,12 @@ pub struct RunManager {
     project_dir: Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>,
     daemon: Arc<Daemon>,
     ext: OnceLock<prep::Extras>,
+    /// ROGUE-PROC-1: descendants once seen under a tracked pid (so an orphan stays attributed).
+    seen: Mutex<std::collections::HashMap<u32, proctable::Seen>>,
+    /// `limits.processes.rogueAfterMinutes` (0 = off): a descendant running longer is rogue.
+    rogue_after_min: std::sync::atomic::AtomicU64,
+    /// `limits.processes.autoReapMinutes` (0 = off, the default): reap rogues older than this on each tick.
+    auto_reap_min: std::sync::atomic::AtomicU64,
 }
 
 fn env_of(ty: &str, data: String) -> Envelope {
@@ -323,6 +331,14 @@ fn command_for(argv: &[String], cwd: PathBuf, env: Vec<(String, String)>) -> pty
 /// process is never rogue by idleness (Kotlin `ProcessWatch.rogueReason`).
 fn rogue_reason(s: &infantry_protocol::session::SessionRecord) -> Option<String> {
     (s.is_process_alive && s.state == infantry_protocol::session::SessionState::Exited).then(|| "session ended (EXITED)".to_string())
+}
+
+/// Average CPU % over a process's life (its CPU time over its age, across all cores); None when either is unknown.
+fn cpu_avg(pid: i64, started_ms: Option<i64>) -> Option<f64> {
+    let age = now_ms() - started_ms?;
+    let cpu = mem::cpu_time_ms(u32::try_from(pid).ok()?)? as f64;
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
+    (age > 0).then(|| (cpu * 100.0 / age as f64 / cores * 10.0).round() / 10.0)
 }
 
 /// Splits a shell line into argv (quotes and backslash-escaped quotes respected), for the tools' `command`.
@@ -370,6 +386,9 @@ impl RunManager {
             project_dir,
             daemon,
             ext: OnceLock::new(),
+            seen: Mutex::new(Default::default()),
+            rogue_after_min: Default::default(),
+            auto_reap_min: Default::default(),
         })
     }
 
@@ -451,6 +470,38 @@ impl RunManager {
     /// `run_start`: the command in a new pseudo-terminal; the `run` record (also pushed).
     pub fn start(self: &Arc<Self>, command_id: &str, branch: Option<String>) -> Result<Value, String> {
         let cmd = self.commands.get(command_id).ok_or_else(|| format!("no saved command '{command_id}'"))?;
+        self.start_spec(cmd, branch)
+    }
+
+    /// SECRETS-3: `run_start {"argv", "cwd"?, "secrets"?, "project"?}`: an unsaved command (`infantry run --secret`).
+    /// The daemon spawns it and injects the secret fields; no value ever goes back to the caller.
+    pub fn start_inline(self: &Arc<Self>, argv: Vec<String>, cwd: Option<String>, secrets: Vec<String>, project: Option<String>) -> Result<Value, String> {
+        if argv.first().is_none_or(|a| a.trim().is_empty()) {
+            return Err("an inline run needs argv (the command words)".into());
+        }
+        let cwd = cwd.filter(|c| !c.trim().is_empty());
+        if cwd.as_deref().is_some_and(|c| !Path::new(c).is_absolute()) {
+            return Err("an inline run's cwd must be an absolute folder".into());
+        }
+        let name: String = argv.join(" ").chars().take(80).collect();
+        let cmd = CommandSpec {
+            id: "inline".into(),
+            name,
+            cwd,
+            argv,
+            grace_millis: default_grace(),
+            secrets: dedup(secrets),
+            project,
+            rooted: true,
+            renders: Vec::new(),
+            detached: false,
+            branch: false,
+        };
+        self.start_spec(cmd, None)
+    }
+
+    fn start_spec(self: &Arc<Self>, cmd: CommandSpec, branch: Option<String>) -> Result<Value, String> {
+        let command_id = cmd.id.as_str();
         let root = self.command_root(&cmd).ok_or_else(|| match &cmd.project {
             Some(p) => format!("project '{p}' has no folder registered; set the project folder first"),
             None => "the command belongs to no project".to_string(),
@@ -477,6 +528,11 @@ impl RunManager {
         if !cwd.is_dir() {
             self.undo_preview(&preview);
             return Err(format!("{} is not a folder", cwd.display()));
+        }
+        // PATH-SCOPE-4: a process starts only in an allowed folder.
+        if let Err(e) = self.daemon.spawn_check(&cwd) {
+            self.undo_preview(&preview);
+            return Err(format!("run refused: {e}"));
         }
         let (mut env, files) = self.secrets_for(&cmd, &cwd).inspect_err(|_| self.undo_preview(&preview))?;
         // WORK-ENV-1: a run's temp and build output go inside the OS folder, like a session's.
@@ -696,19 +752,84 @@ impl RunManager {
                 let reason = rogue_reason(&s);
                 out.push(json!({
                     "pid": pid, "command": cmd, "sessionId": s.id, "startedAt": s.last_turn_at, "memoryMb": u32::try_from(pid).ok().and_then(mem::process_mb),
-                    "rogue": reason.is_some(), "reason": reason, "inferred": false, "cpuPercent": null, "stuck": null,
+                    "rogue": reason.is_some(), "reason": reason, "inferred": false, "cpuPercent": cpu_avg(pid, s.child_started_at), "stuck": null,
+                    "kind": "agent", "ticketId": s.ticket_id, "ageMs": s.child_started_at.map(|t| now_ms() - t),
                 }));
             }
         }
+        for d in self.descendants() {
+            let p = &d.proc;
+            out.push(json!({
+                "pid": p.pid, "command": p.name, "sessionId": d.session, "ticketId": d.ticket, "startedAt": p.created_ms, "ageMs": p.created_ms.map(|t| now_ms() - t),
+                "memoryMb": mem::process_mb(p.pid), "cpuPercent": cpu_avg(i64::from(p.pid), p.created_ms), "rogue": d.rogue.is_some(), "reason": d.rogue,
+                "inferred": true, "stuck": null, "kind": d.kind, "shared": d.shared,
+            }));
+        }
         out
+    }
+
+    /// ROGUE-PROC-1: every process a tracked pid started (and orphans of ones it did), classified; protected pids excluded.
+    pub fn descendants(&self) -> Vec<proctable::Found> {
+        let table = proctable::snapshot();
+        let mut roots: Vec<proctable::Root> = self
+            .runs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| !r.finished())
+            .filter_map(|r| Some(proctable::Root { pid: r.pid?, session: None, ticket: None, owner_alive: true }))
+            .collect();
+        for s in self.daemon.records() {
+            if let (Some(pid), true) = (s.child_pid.and_then(|p| u32::try_from(p).ok()), s.is_process_alive) {
+                roots.push(proctable::Root { pid, owner_alive: rogue_reason(&s).is_none(), session: Some(s.id.clone()), ticket: s.ticket_id.clone() });
+            }
+        }
+        let mut protected = proctable::ancestors(&table, std::process::id());
+        protected.extend(proctable::PROTECTED_PORTS.iter().filter_map(|p| crate::listen::listener_pid(*p)));
+        let after = self.rogue_after_min.load(std::sync::atomic::Ordering::Relaxed) as i64 * 60_000;
+        proctable::classify(&table, &roots, &mut self.seen.lock().unwrap(), &protected, now_ms(), (after > 0).then_some(after))
+    }
+
+    /// The tick: re-reads the limits, and with `autoReapMinutes` > 0 reaps rogue (never shared) descendants older than it.
+    pub fn auto_tick(self: &Arc<Self>, rogue_after_min: u64, auto_reap_min: u64) -> Vec<i64> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.rogue_after_min.store(rogue_after_min, Relaxed);
+        self.auto_reap_min.store(auto_reap_min, Relaxed);
+        if auto_reap_min == 0 {
+            return Vec::new();
+        }
+        let limit = auto_reap_min as i64 * 60_000;
+        let now = now_ms();
+        self.descendants()
+            .into_iter()
+            .filter(|d| d.rogue.is_some() && !d.shared && d.proc.created_ms.is_some_and(|c| now - c > limit))
+            .filter(|d| infantry_proc::kill_pid(d.proc.pid))
+            .map(|d| i64::from(d.proc.pid))
+            .collect()
     }
 
     pub fn report(&self) -> Value {
         let (free, total) = mem::machine_mb();
         json!({
             "freeMb": free, "totalMb": total, "floorMb": self.limits.floor_mb, "underPressure": free.is_some_and(|f| f < self.limits.floor_mb),
-            "autoReap": false, "tracked": self.processes(), "unattributed": [],
+            "autoReap": self.auto_reap_min.load(std::sync::atomic::Ordering::Relaxed) > 0, "autoReapMinutes": self.auto_reap_min.load(std::sync::atomic::Ordering::Relaxed), "tracked": self.processes(), "unattributed": [],
         })
+    }
+
+    /// STATUS-LINE-1: one `host_stats` frame (free RAM, agent session processes' CPU) to every client.
+    pub fn publish_host_stats(&self, cpu: &mut host_stats::CpuSampler) {
+        let times: Vec<(u32, u64)> = self
+            .daemon
+            .records()
+            .iter()
+            .filter(|s| s.is_process_alive)
+            .filter_map(|s| u32::try_from(s.child_pid?).ok())
+            .filter_map(|pid| mem::cpu_time_ms(pid).map(|t| (pid, t)))
+            .collect();
+        let cores = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1);
+        let pct = cpu.sample(now_ms() as u64, &times, cores);
+        let (free, total) = mem::machine_mb();
+        self.publish(f::HOST_STATS, host_stats::body(free, total, times.len(), pct).to_string());
     }
 
     /// `processes_reap {op: reap_rogue}`: every rogue process (a session's process alive after its session ended).
@@ -722,6 +843,18 @@ impl RunManager {
             match self.reap(pid) {
                 Ok(p) => reaped.extend(p),
                 Err(e) => refused.push(format!("pid {pid}: {e}")),
+            }
+        }
+        for d in self.descendants() {
+            if d.rogue.is_none() {
+                continue;
+            }
+            if d.shared {
+                refused.push(format!("pid {}: shared build daemon, reap it by pid if no job uses it", d.proc.pid));
+            } else if infantry_proc::kill_pid(d.proc.pid) {
+                reaped.push(i64::from(d.proc.pid));
+            } else {
+                refused.push(format!("pid {}: could not be stopped", d.proc.pid));
             }
         }
         (reaped, (!refused.is_empty()).then(|| refused.join("; ")))
@@ -740,7 +873,11 @@ impl RunManager {
                 self.daemon.stop_session(&s.id, "processes_reap")?;
                 Ok(vec![pid])
             }
-            None => Err(format!("pid {pid} is not a process this daemon started")),
+            None => match self.descendants().into_iter().find(|d| i64::from(d.proc.pid) == pid) {
+                Some(d) if d.rogue.is_some() => infantry_proc::kill_pid(d.proc.pid).then(|| vec![pid]).ok_or_else(|| format!("pid {pid} could not be stopped")),
+                Some(_) => Err(format!("pid {pid} is not rogue: its owner is still live (or it is protected)")),
+                None => Err(format!("pid {pid} is not a process this daemon started")),
+            },
         }
     }
 
@@ -820,6 +957,12 @@ impl FrameUnit for RunUnit {
                 Ok(Vec::new())
             }
             f::RUN_START => {
+                if v["argv"].is_array() {
+                    let words = |k: &str| v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                    let opt = |k: &str| v[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+                    let rec = m.start_inline(words("argv"), opt("cwd"), words("secrets"), opt("project")).map_err(rf)?;
+                    return Ok(vec![reply(env, f::RUN, rec.to_string())]);
+                }
                 let id = if v.is_object() { field(&v, "commandId").to_string() } else { env.data.trim().to_string() };
                 let branch = v["branch"].as_str().map(String::from);
                 let rec = m.start(&id, branch).map_err(rf)?;
@@ -872,6 +1015,20 @@ mod tests {
     fn a_shell_line_splits_like_a_shell() {
         assert_eq!(split_line(r#"npm run "dev server" -- --port 0"#), vec!["npm", "run", "dev server", "--", "--port", "0"]);
         assert_eq!(split_line(r#"echo "" 'a b'"#), vec!["echo", "", "a b"]);
+    }
+
+    #[test]
+    fn an_inline_start_refuses_without_argv_or_with_a_relative_cwd() {
+        let dir = std::env::temp_dir().join(format!("infantry-run-inline-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let daemon = Daemon::new(Arc::new(crate::harness::stub::Stub::default()), crate::sessions::Config::new(dir.clone(), dir.clone())).unwrap();
+        let m = RunManager::new(&dir, dir.clone(), EventBus::default(), daemon, Arc::new(|_: &str| None));
+        assert!(m.start_inline(vec![], None, vec![], None).unwrap_err().contains("argv"));
+        assert!(m.start_inline(vec!["x".into()], Some("rel".into()), vec![], None).unwrap_err().contains("absolute"));
+        // A secret with no vault composed is refused before anything spawns; nothing is saved to the Run tab list.
+        assert!(m.start_inline(vec!["x".into()], None, vec!["db".into()], None).unwrap_err().contains("secrets are not available"));
+        assert_eq!(m.commands_json(None), "[]");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

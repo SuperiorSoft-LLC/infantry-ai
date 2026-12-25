@@ -28,13 +28,24 @@ impl Drop for Scratch {
     }
 }
 
+/// HOSTSTATS-CI-1: `INFANTRY_PLUGINS_DIR` is process-wide and the tests run in parallel. A folder per test let one test's
+/// Drop delete the folder another test's compose was about to read, so `plugins::start` found no folder and the host was
+/// None ("the plugin host is up" panic in CI). One empty folder for the whole binary, set once, never removed mid-run.
+fn shared_plugins_dir() -> &'static std::path::Path {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let d = std::env::temp_dir().join(format!("infantry-sec-plugin-1-plugins-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(d.join("official")).unwrap();
+        d
+    })
+}
+
 /// A composed daemon with no plugin installed, a scratch vault, and the three secrets the owner saved.
 fn scratch() -> Scratch {
     let dir = std::env::temp_dir().join(format!("infantry-sec-plugin-1-{}", uuid::Uuid::new_v4()));
-    let (state, plugins) = (dir.join("state"), dir.join("plugins"));
-    std::fs::create_dir_all(plugins.join("official")).unwrap();
+    let state = dir.join("state");
     std::fs::create_dir_all(&state).unwrap();
-    std::env::set_var("INFANTRY_PLUGINS_DIR", &plugins);
+    std::env::set_var("INFANTRY_PLUGINS_DIR", shared_plugins_dir());
     let daemon = Daemon::new(Arc::new(Stub::default()), Config::new(state.clone(), dir.clone())).unwrap();
     let c = infantry_daemon::compose::build(&daemon, &state).unwrap();
     let s = Scratch { dir, c };
@@ -158,4 +169,59 @@ async fn a_plugin_writes_reads_and_clears_only_its_own_secret() {
     }
     let own = s.owner(&Envelope::new("plugin_secret_get", json!({ "module": "Evil_Mod", "field": "TOKEN" }).to_string())).unwrap();
     assert!(own[0].data.contains("fake-own-token-0123456789"), "the stored key must still be found");
+}
+
+/// SETTINGS-EVENT-1 (plan 5c): the owner's own MCP client asking the settings plugin for an owner-only key is the
+/// owner, as the same write from the UI is. An agent caller, or the plugin on its own (no caller), stays refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owners_settings_write_through_a_plugin_is_the_owners() {
+    use infantry_plugin_host::{CallContext, Caller, Frame};
+    let s = scratch();
+    let services = s.c.plugins.as_ref().expect("the plugin host is up").services().clone();
+    let write = |caller: Option<CallContext>| {
+        let f = Frame { r#type: "settings_set".into(), data: json!({ "key": "notify.wake.kinds", "value": "x" }).to_string(), session_id: None, request_id: None };
+        services.frame_request("Infantry_Settings", f, caller.as_ref(), false, 5000)
+    };
+    let owner = CallContext { caller: Caller { owner: true, ..Default::default() }, ..Default::default() };
+    assert!(write(Some(owner)).is_ok(), "the owner's MCP write of an owner-only key is refused");
+    let agent = CallContext { caller: Caller { owner: true, agent: true, ..Default::default() }, ..Default::default() };
+    assert!(write(Some(agent)).unwrap_err().contains("owner credential"), "an agent caller must stay refused");
+    assert!(write(None).unwrap_err().contains("owner credential"), "the plugin on its own must stay refused");
+}
+
+/// GUARD-SCOPE-2 (b): the plugin-frame path reads `limits.concurrency.maxDepth` from the app setting (the one the MCP and
+/// `/ws` paths read), not the plugin host's own settings file. With the app setting at 0, an agent's spawn is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_frame_spawn_reads_the_app_max_depth() {
+    use infantry_plugin_host::{CallContext, Frame};
+    let s = scratch();
+    let sid = s.c.daemon.launch(infantry_daemon::sessions::NewOpts { role: Some("dev".into()), ..Default::default() }).unwrap();
+    let services = s.c.plugins.as_ref().expect("the plugin host is up").services().clone();
+    let spawn = || {
+        let ctx = CallContext { client_session_id: Some(sid.clone()), ..Default::default() };
+        let f = Frame { r#type: "new".into(), data: json!({ "name": "child" }).to_string(), session_id: None, request_id: None };
+        services.frame_request("Infantry_Board", f, Some(&ctx), false, 5000)
+    };
+    s.owner(&Envelope::new("settings_set", json!({ "key": "limits.concurrency.maxDepth", "value": 0 }).to_string())).unwrap();
+    let why = spawn().expect_err("maxDepth 0 in the app setting must refuse the spawn");
+    assert!(why.contains("depth limit"), "{why}");
+}
+
+/// GUARD-SCOPE-2 (a): through the settings plugin (the path of `infantry_settings_set`), an agent caller may not raise the
+/// limits that guard it; the owner's own MCP client still may.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_cannot_raise_guard_limits_through_the_settings_plugin() {
+    use infantry_plugin_host::{CallContext, Caller, Frame};
+    let s = scratch();
+    let services = s.c.plugins.as_ref().expect("the plugin host is up").services().clone();
+    for key in ["limits.concurrency.maxDepth", "limits.pacing.maxWorkersCeiling", "limits.pacing.unknownWorkers"] {
+        let write = |caller: CallContext| {
+            let f = Frame { r#type: "settings_set".into(), data: json!({ "key": key, "value": "9" }).to_string(), session_id: None, request_id: None };
+            services.frame_request("Infantry_Settings", f, Some(&caller), false, 5000)
+        };
+        let agent = CallContext { caller: Caller { owner: true, agent: true, ..Default::default() }, ..Default::default() };
+        assert!(write(agent).unwrap_err().contains("owner credential"), "{key}: an agent caller must be refused");
+        let owner = CallContext { caller: Caller { owner: true, ..Default::default() }, ..Default::default() };
+        assert!(write(owner).is_ok(), "{key}: the owner's MCP write must be allowed");
+    }
 }

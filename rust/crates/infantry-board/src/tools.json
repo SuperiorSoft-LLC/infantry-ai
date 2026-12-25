@@ -14,6 +14,23 @@
      "type": "string",
      "description": "Full brief, Markdown, any number of lines; stored exactly as given."
     },
+    "type": {
+     "type": "string",
+     "description": "Ticket type, e.g. defect or enhancement. checkpoint = a title-only milestone marker (old alias: checkout): no description, never a worker; when the queue reaches it or it is started it notifies the owner, plays a sound and goes to done."
+    },
+    "subtasks": {
+     "type": "array",
+     "description": "The ticket's steps as real subtasks: [{\"title\": \"...\", \"text\": \"...\"}]. The ticket closes only when every subtask is marked done with its proof (infantry_subtask_done). Use these instead of a numbered list in the description.",
+     "items": {
+      "type": "object",
+      "properties": {
+       "title": { "type": "string" },
+       "text": { "type": "string" }
+      },
+      "required": ["title"],
+      "additionalProperties": false
+     }
+    },
     "projectId": {
      "type": "string",
      "description": "Project the ticket belongs to (default: this session's project)."
@@ -172,6 +189,10 @@
      "type": "string",
      "description": "File the ticket under this epic (id or name), or none to clear."
     },
+    "epicId": {
+     "type": "string",
+     "description": "Same as epic (accepted like ticket create does)."
+    },
     "notify": {
      "type": "array",
      "items": {
@@ -243,6 +264,10 @@
      "type": "string",
      "description": "Full ticket id, or its 8-char suffix."
     },
+    "force": {
+     "type": "boolean",
+     "description": "PM or owner only: move to done although subtasks are not done (logged on the ticket)."
+    },
     "status": {
      "type": "string",
      "description": "Target status, e.g. done, todo, backlog. Optional when before, top or bottom is given."
@@ -282,6 +307,7 @@
  {
   "name": "infantry_ticket_start",
   "readOnly": false,
+  "instructions": "Board: create, update and read board tickets. To put an agent to work on a ticket, pin its role / provider / model (infantry_list_harnesses lists the harnesses and their models) with infantry_ticket_create / infantry_ticket_update, then start it with infantry_ticket_start: the worker runs on the ticket's own branch and the ticket goes In Progress. infantry_spawn alone works outside the board.",
   "description": "Start ONE ticket: THE way to put an agent to work on a ticket. The worker runs the ticket's role, provider and model, in its own git worktree on branch ticket/<short-id>-<slug>, and the ticket goes In Progress with you recorded as its starter. Pin role / provider / model first with infantry_ticket_create or infantry_ticket_update. A ticket whose lane is busy is queued; one held by open prerequisites, or that cannot start, is refused with the reason. Starting a ticket already in progress returns its worker.",
   "inputSchema": {
    "type": "object",
@@ -315,6 +341,10 @@
     "summary": {
      "type": "string",
      "description": "Optional done comment (commit, what changed, what was tested), stored on the ticket."
+    },
+    "force": {
+     "type": "boolean",
+     "description": "PM or owner only: close although subtasks are not done (logged on the ticket)."
     },
     "keepWorktree": {
      "type": "boolean",
@@ -352,7 +382,7 @@
  {
   "name": "infantry_ticket_comment",
   "readOnly": false,
-  "description": "Comment on a ticket (the extra channel next to mail): every agent on the ticket's notify list gets ONE short mail line at once. kind done = the work is finished (say the commit), issue = a problem to answer, note = anything else (default). With commentId and no ticketId/body, RESOLVES that comment (no mail). Read them with infantry_ticket_comments.",
+  "description": "Comment on a ticket (the extra channel next to mail): every agent on the ticket's notify list gets ONE short mail line at once. kind done = the work is finished (say the commit); finish a ticket with kind=done complete=true, which stores the done comment and moves the ticket to done in one step (ONE completion notice). A done comment or move on a ticket already done changes nothing: the answer says who completed it and when, and the text is kept as a note. issue = a problem to answer, note = anything else (default). With commentId and no ticketId/body, RESOLVES that comment (no mail). Read them with infantry_ticket_comments.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -367,6 +397,10 @@
     "kind": {
      "type": "string",
      "description": "done | issue | note (default note)."
+    },
+    "complete": {
+     "type": "boolean",
+     "description": "With kind=done: also move the ticket to done in the same step and send one completion event. On a ticket already done: nothing changes and the text is stored as a note."
     },
     "wakeKind": {
      "type": "string",
@@ -463,6 +497,103 @@
      "type": "boolean",
      "description": "true = only the tickets whose worker flagged itself waiting."
     }
+   },
+   "additionalProperties": false
+  }
+ },
+  {"name": "infantry_ticket_archive", "readOnly": false, "description": "Archive tickets out of the live board (reversible with infantry_ticket_restore): give ids, or epicId (an epic with its tickets), or status + olderThanDays (a lane filter, e.g. done older than 30 days). In-progress tickets are never archived. Archived tickets keep everything and still show in related files. PM and owner only.", "inputSchema": {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "string"}, "description": "Ticket ids (ticket-xxxxxxxx or the 8 char suffix)."}, "epicId": {"type": "string", "description": "Archive every ticket of this epic."}, "projectId": {"type": "string", "description": "Limit a lane or epic filter to this project."}, "status": {"type": "string", "description": "Lane to archive, e.g. done."}, "olderThanDays": {"type": "integer", "description": "Only tickets last changed more than N days ago."}, "dryRun": {"type": "boolean", "description": "Count what would move, move nothing."}}, "required": [], "additionalProperties": false}},
+  {"name": "infantry_ticket_restore", "readOnly": false, "description": "Restore archived tickets to the live board exactly as they were (lane, position, links whose other end is live, branch, project, epic): give ids, or epicId to restore every archived ticket of an epic. PM and owner only.", "inputSchema": {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "string"}, "description": "Ticket ids (ticket-xxxxxxxx or the 8 char suffix)."}, "epicId": {"type": "string", "description": "Restore every archived ticket of this epic."}, "projectId": {"type": "string", "description": "Limit to this project."}, "dryRun": {"type": "boolean", "description": "Count what would move, move nothing."}}, "required": [], "additionalProperties": false}},
+  {"name": "infantry_archive", "readOnly": true, "description": "Read the ticket archive: op list (newest first), show (one id, full text), search (text in title / description / id), count.", "inputSchema": {"type": "object", "properties": {"op": {"type": "string", "description": "list | show | search | count (default list)."}, "ids": {"type": "array", "items": {"type": "string"}, "description": "Ticket ids (ticket-xxxxxxxx or the 8 char suffix)."}, "text": {"type": "string", "description": "Search text."}, "projectId": {"type": "string", "description": "Limit to this project."}, "epicId": {"type": "string", "description": "Limit a list to this epic."}, "limit": {"type": "integer", "description": "Most rows (default 100, max 500)."}, "offset": {"type": "integer", "description": "Skip rows (list)."}}, "required": [], "additionalProperties": false}},
+  {"name": "infantry_ticket_files", "readOnly": true, "description": "Files changed by a ticket (status A/M/D/R, +added -removed, path), or with `path` the tickets that changed matching files (glob, `**` ok; no wildcard = any path containing it). Recorded when each ticket went done, kept after its branch is deleted. Cheaper than grepping git history.", "inputSchema": {"type": "object", "properties": {"ticketId": {"type": "string", "description": "ticket id, e.g. ticket-55476f3c or 55476f3c"}, "path": {"type": "string", "description": "path or glob, e.g. **/TicketBoard.kt"}, "limit": {"type": "integer", "description": "most lines (default: limits.ticketFiles.maxLines)"}}, "required": [], "additionalProperties": false}},
+  {"name": "infantry_ticket_related_files", "readOnly": true, "description": "Call this BEFORE grepping: the tickets that changed the same files as this ticket (ranked by overlap), and the union of the files they changed, each with the ticket ids that touched it.", "inputSchema": {"type": "object", "properties": {"ticketId": {"type": "string", "description": "ticket id, e.g. ticket-55476f3c"}, "top": {"type": "integer", "description": "how many related tickets (default: limits.ticketFiles.relatedTop)"}, "limit": {"type": "integer", "description": "most file lines (default: limits.ticketFiles.maxLines)"}}, "required": ["ticketId"], "additionalProperties": false}},
+ {
+  "name": "infantry_ticket_epic",
+  "readOnly": false,
+  "description": "Move tickets to an epic, or out of every epic (epic=none). One call moves one or many (tickets[] and/or ticketId). The epic is an id or a name of the tickets' project; an unknown name creates it (only when something moves), an unknown epic id refuses. Only the epic changes: status, order, branch and worker are kept. An in_progress ticket whose branch was cut from another base than the new epic's is NOT moved (the answer says why) unless force is true. One unknown ticket id refuses the whole call. Same as `infantry ticket epic <id...> <epic|none> [--force]`.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "tickets": {"type": "array", "items": {"type": "string"}, "description": "Ticket ids (full or 8-char suffix)."},
+    "ticketId": {"type": "string", "description": "One ticket id (full or 8-char suffix); added to tickets."},
+    "epic": {"type": "string", "description": "Epic id, epic name, or none."},
+    "force": {"type": "boolean", "description": "true moves in_progress tickets even when the new epic cuts from another base (their branch keeps its base)."}
+   },
+   "required": ["epic"],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "infantry_ticket_assign",
+  "readOnly": false,
+  "description": "Assign a todo ticket to an EXISTING agent (profile id or unique name). Default starts it on that agent; an agent on another in-progress ticket is refused (use infantry_agent_switch or queue). queue=true adds it to the agent's queue at `at` instead. Same as `infantry ticket assign <id> <agent> [--queue] [--at n]`.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "ticketId": {"type": "string", "description": "Full ticket id, or its 8-char suffix."},
+    "agentId": {"type": "string", "description": "Agent profile id, or its unique name."},
+    "queue": {"type": "boolean", "description": "Add to the agent's queue instead of starting."},
+    "at": {"type": "integer", "description": "1-based place in the queue (with queue)."},
+    "verbose": {"type": "boolean", "description": "true = answer with the full ticket."}
+   },
+   "required": ["ticketId", "agentId"],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "infantry_ticket_unassign",
+  "readOnly": false,
+  "description": "Take ONE in_progress ticket off its worker: the ticket goes back to the top of todo with its branch and work kept, and a handoff comment (with your note) feeds the next worker's brief. A busy worker finishes its current turn first; now ends it at once. Refused unless the ticket is in_progress. Same as `infantry ticket unassign <id> [--now] [--note <text>]`.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "ticketId": {"type": "string", "description": "Full ticket id, or its 8-char suffix."},
+    "now": {"type": "boolean", "description": "End the worker at once instead of after its current turn."},
+    "note": {"type": "string", "description": "A note for the next worker, added to the handoff comment."},
+    "verbose": {"type": "boolean", "description": "true = answer with the full ticket."}
+   },
+   "required": ["ticketId"],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "infantry_ticket_delete",
+  "readOnly": false,
+  "description": "Delete ONE ticket (full id or 8-char suffix) with its links. An unknown or ambiguous id is refused and nothing is deleted. A ticket in progress is refused: unassign or close it first.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "ticketId": {"type": "string", "description": "Full ticket id, or its 8-char suffix."}
+   },
+   "required": ["ticketId"],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "infantry_pipeline",
+  "readOnly": true,
+  "description": "Read the project's verification pipeline: its stages, each commit's current stage (who moved it, when, evidence), and the running checks. configured:false when the project has no pipeline.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "projectId": {"type": "string", "description": "Defaults to this session's project."}
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "infantry_pipeline_record",
+  "readOnly": false,
+  "description": "Report pipeline state instead of being asked by mail: move a commit to a stage (commit + stage + optional evidence), or start / ping / finish the running check (check + scope; start also needs commit + what).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "projectId": {"type": "string", "description": "Defaults to this session's project."},
+    "commit": {"type": "string", "description": "The commit sha."},
+    "stage": {"type": "string", "description": "One of the project's configured stage names."},
+    "evidence": {"type": "string", "description": "Suite name, counts, log path."},
+    "check": {"type": "string", "description": "start, ping or finish: act on the running check instead of a stage."},
+    "scope": {"type": "string", "description": "The worktree / build dir the check runs in; empty for the default."},
+    "what": {"type": "string", "description": "What the check runs (start only)."}
    },
    "additionalProperties": false
   }

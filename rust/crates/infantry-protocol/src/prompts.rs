@@ -63,6 +63,21 @@ dto! {
     }
 }
 
+dto! {
+    /// PATH-SCOPE-3: what a place-guard card is about, so a client can draw it as an OS window instead of a plain question.
+    pub struct PathGuardInfo {
+        /// Who asks (the session's role or name); None when unknown.
+        #[serde(default)] pub agent: Option<String>,
+        /// The ticket the session works on; None for a session with no ticket.
+        #[serde(default)] pub ticket: Option<String>,
+        pub paths: Vec<String>,
+        /// What the agent wants: `write`, `run` (or `worktree`, drawn by clients).
+        pub wants: String,
+        /// The guard switch is off: the card says so in plain words.
+        #[serde(default)] pub guard_off: bool,
+    }
+}
+
 dto! { pub struct PromptOption { pub label: String, #[serde(default)] pub description: String } }
 
 dto! {
@@ -84,6 +99,8 @@ dto! {
         /// NEEDS-INPUT-1: who must answer first. `pm` = the project's PM session (the owner's client does not draw the card);
         /// absent = the owner. The PM escalates with `decision: "escalate"`, which clears it and re-sends the card.
         #[serde(default, skip_serializing_if = "Option::is_none")] pub route: Option<String>,
+        /// PATH-SCOPE-3: set on a place-guard card (kind stays `question`, so an older client still shows a question).
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub guard: Option<PathGuardInfo>,
     }
 }
 dto! {

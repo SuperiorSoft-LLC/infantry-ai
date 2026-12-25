@@ -8,6 +8,7 @@
 //! - writes the ready file `{contract, pid, url, health, stop}` once it listens (and removes it on a clean stop),
 //! - `POST /stop` with the secret as bearer ends the daemon through the graceful path of `serve_with`,
 //! - `/health` carries `busy` (agent turns in flight), so the OS can ask before an update,
+//! - UPDATE-LIVE-1: `POST /prepare-update` (same bearer) gets the daemon ready for an update ([crate::os_update]),
 //! - the app's own origin joins the WebSocket allow list,
 //! - `<state>/launch.json` (host, port, tokenFile) gives phone access without window flags,
 //! - plugins live in `<state>/plugins-installed`; the package's plugins are only the bundled source they are synced from.
@@ -29,6 +30,8 @@ pub const UI_ORIGIN_ENV: &str = "BATTALION_UI_ORIGIN";
 pub const CONTRACT: u32 = 1;
 /// The route the OS stops the app through.
 pub const STOP_PATH: &str = "/stop";
+/// UPDATE-LIVE-1: the route the OS asks the app to get ready for an update through (named in the ready file).
+pub const PREPARE_PATH: &str = "/prepare-update";
 /// Where the plugins of an app daemon live, inside the state dir.
 pub const INSTALLED_DIR: &str = "plugins-installed";
 /// The launch file in the state dir.
@@ -69,6 +72,68 @@ impl OsEnv {
     }
 }
 
+/// TESTENV-2: whether the OS env applies to a daemon given `explicit_state` (`--state-dir`, else `INFANTRY_STATE_DIR`).
+/// A daemon told to use another data folder than the OS's own (`BATTALION_STATE_DIR`) is a normal daemon that merely
+/// inherited BATTALION_* (a test daemon started from an agent session): no app mode, no plugin migration, no phone/LAN
+/// settings carried over. The same folder, or no explicit folder, keeps the app mode.
+pub fn applies_to(os: &OsEnv, explicit_state: Option<&Path>) -> bool {
+    let Some(explicit) = explicit_state else { return true };
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('\\', "/");
+        let s = s.trim_end_matches('/').to_string();
+        if cfg!(windows) { s.to_lowercase() } else { s }
+    };
+    os.state_dir.as_deref().is_some_and(|o| norm(o) == norm(explicit))
+}
+
+/// 0.9.2: the OS files root for an installed app, derived from what the OS itself says, never guessed. The OS home is three
+/// folders above the app folder (`<home>/apps/<id>/<version>`); its `os.json` names the root in `fs.root`. With no `fs.root`
+/// the OS's own default (`<user home>/BattalionOS Files`) counts only when that folder exists. `None` otherwise.
+pub fn derive_files_root(app_dir: &Path, user_home: &Path, read: &dyn Fn(&Path) -> Option<String>, is_dir: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    let home = app_dir.parent()?.parent()?.parent()?;
+    let named = read(&home.join("os.json"))
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.pointer("/fs/root").and_then(|r| r.as_str()).map(|r| r.trim().to_string()))
+        .filter(|r| !r.is_empty() && Path::new(r).is_absolute());
+    named.map(PathBuf::from).or_else(|| Some(user_home.join("BattalionOS Files")).filter(|d| is_dir(d)))
+}
+
+#[cfg(test)]
+mod files_root_tests {
+    use super::*;
+    fn app() -> PathBuf { PathBuf::from("/h/BattalionOS/apps/infantry-ai/0.9.2") }
+    #[test]
+    fn the_os_setting_wins_and_the_default_folder_counts_only_when_it_exists() {
+        let root = if cfg!(windows) { "C:/Files" } else { "/files" };
+        let with = |p: &Path| (p == Path::new("/h/BattalionOS/os.json")).then(|| format!("{{\"fs\":{{\"root\":\"{root}\"}}}}"));
+        assert_eq!(derive_files_root(&app(), Path::new("/u"), &with, &|_| true), Some(PathBuf::from(root)));
+        let none = |_: &Path| Some("{\"armory\":{}}".to_string());
+        assert_eq!(derive_files_root(&app(), Path::new("/u"), &none, &|d| d == Path::new("/u/BattalionOS Files")), Some(PathBuf::from("/u/BattalionOS Files")));
+        assert_eq!(derive_files_root(&app(), Path::new("/u"), &none, &|_| false), None, "nothing guessed");
+        let rel = |_: &Path| Some("{\"fs\":{\"root\":\"relative\"}}".to_string());
+        assert_eq!(derive_files_root(&app(), Path::new("/u"), &rel, &|_| false), None, "a relative root is refused");
+    }
+}
+
+/// 0.9.3: the write wall's wrapper for an installed app. The app is a library hosted by the OS server, so "next to the running
+/// program" is the OS's folder, not the app's: the wrapper ships in the app's own `bin` folder and is named from the app folder
+/// the OS gives. `None` when it is not there (the runner then refuses to start walled sessions, never runs them unwalled).
+pub fn wall_wrapper_in(app_dir: &Path, is_file: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    Some(app_dir.join("bin").join("infantry-wall-exec.exe")).filter(|p| is_file(p))
+}
+
+#[cfg(test)]
+mod wall_wrapper_tests {
+    use super::*;
+    #[test]
+    fn the_wrapper_is_named_only_when_it_ships_in_the_app_bin_folder() {
+        let app = Path::new("/h/apps/infantry-ai/0.9.3");
+        let want = app.join("bin").join("infantry-wall-exec.exe");
+        assert_eq!(wall_wrapper_in(app, &|p| p == want), Some(want.clone()));
+        assert_eq!(wall_wrapper_in(app, &|_| false), None, "a missing wrapper is not invented");
+    }
+}
+
 /// The running side: the stop secret (kept as a digest) and the stop signal.
 pub struct OsRuntime {
     pub env: OsEnv,
@@ -76,6 +141,11 @@ pub struct OsRuntime {
     stop: tokio::sync::Notify,
     /// BOS-33: the port this daemon bound (set when the ready file is written), for the phone-access rows.
     bound_port: std::sync::atomic::AtomicU16,
+    /// UPDATE-LIVE-1: when the OS first asked to get ready for the update in progress (`None` = no update asked).
+    pub prepare_since: std::sync::Mutex<Option<std::time::Instant>>,
+    /// UPDATE-LIVE-1: how long a running turn may go on once an update is asked, in ms (the setting
+    /// `limits.update.turnGraceSec`, set by the composition root; unset = [crate::os_update::DEFAULT_TURN_GRACE_SEC]).
+    pub turn_grace_ms: std::sync::OnceLock<Arc<dyn Fn() -> u64 + Send + Sync>>,
 }
 
 fn digest(s: &str) -> [u8; 32] {
@@ -90,7 +160,7 @@ impl OsRuntime {
         if t.is_empty() {
             return Err(format!("{TOKEN_FILE_ENV} {} is empty", env.token_file.display()));
         }
-        Ok(Arc::new(OsRuntime { stop_digest: digest(t), env, stop: tokio::sync::Notify::new(), bound_port: Default::default() }))
+        Ok(Arc::new(OsRuntime { stop_digest: digest(t), env, stop: tokio::sync::Notify::new(), bound_port: Default::default(), prepare_since: Default::default(), turn_grace_ms: Default::default() }))
     }
 
     /// True when `Authorization: Bearer <secret>` carries the stop secret (constant time on the digests).
@@ -111,9 +181,21 @@ impl OsRuntime {
 
     /// Writes the ready file for a daemon listening on `bind_host:port`. The OS only accepts a loopback url.
     pub fn write_ready(&self, bind_host: &str, port: u16) -> Result<(), String> {
+        self.write_ready_as(bind_host, port, std::process::id(), &|p| crate::health::pid_alive(p as i64))
+    }
+
+    /// [OsRuntime::write_ready] with the pid and the liveness check given (tests).
+    fn write_ready_as(&self, bind_host: &str, port: u16, me: u32, alive: &dyn Fn(u32) -> bool) -> Result<(), String> {
         self.bound_port.store(port, std::sync::atomic::Ordering::Relaxed);
         let Some(path) = &self.env.ready_file else { return Ok(()) };
-        let body = ready_json(bind_host, port, std::process::id())?;
+        if let Some(other) = live_other_owner(path, me, alive) {
+            // TESTENV-1: an inherited BATTALION_READY_FILE (a test daemon started from a worker shell inside the OS) must
+            // not take the ready file of the app that owns it. Not fatal: this daemon still serves, it is just not announced.
+            // The contract gives no way to tell the OS launched us (no per-launch nonce), so the live-owner check is the guard.
+            infantry_core::ilog!(info, "[infantry] ready file {} names live process {other}, not this one ({me}): not overwritten (inherited BATTALION_* env?)", path.display());
+            return Ok(());
+        }
+        let body = ready_json(bind_host, port, me)?;
         write_atomic(path, body.as_bytes())
     }
 
@@ -129,6 +211,15 @@ impl OsRuntime {
     }
 }
 
+/// TESTENV-1: the pid an existing ready file names when that process is alive and is not `me`; `None` when the file is
+/// missing, unreadable, names no pid, names this process or a dead one (a stale file left by a crash is replaced).
+pub fn live_other_owner(path: &Path, me: u32, alive: &dyn Fn(u32) -> bool) -> Option<u32> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let pid = u32::try_from(v.get("pid")?.as_u64()?).ok()?;
+    (pid != me && pid != 0 && alive(pid)).then_some(pid)
+}
+
 /// The ready file text. A wildcard bind is reached on loopback; any other non-loopback bind cannot be an app's address.
 pub fn ready_json(bind_host: &str, port: u16, pid: u32) -> Result<String, String> {
     let host = bind_host.trim().trim_start_matches('[').trim_end_matches(']');
@@ -138,7 +229,7 @@ pub fn ready_json(bind_host: &str, port: u16, pid: u32) -> Result<String, String
         h if crate::auth::is_loopback_host(h) => if h.contains(':') { format!("[{h}]") } else { h.to_string() },
         _ => return Err(format!("bound to {bind_host}: an app daemon must bind a loopback or wildcard address (the OS reaches it on loopback)")),
     };
-    Ok(serde_json::json!({"contract": CONTRACT, "pid": pid, "url": format!("http://{url_host}:{port}"), "health": "/health", "stop": STOP_PATH}).to_string())
+    Ok(serde_json::json!({"contract": CONTRACT, "pid": pid, "url": format!("http://{url_host}:{port}"), "health": "/health", "stop": STOP_PATH, "prepare": PREPARE_PATH}).to_string())
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -407,6 +498,16 @@ mod tests {
     #[test]
     fn contract_names_match_the_battalion_app_api() {
         assert_eq!(CONTRACT_ENV, "BATTALION_CONTRACT");
+    }
+
+    #[test]
+    fn an_explicit_other_state_dir_is_not_an_os_app() {
+        let os = |sd: Option<&str>| OsEnv { ready_file: None, token_file: "t".into(), state_dir: sd.map(PathBuf::from), app_dir: None, ui_origin: None };
+        assert!(applies_to(&os(Some("/os/state")), None));
+        assert!(applies_to(&os(None), None));
+        assert!(applies_to(&os(Some("/os/state")), Some(Path::new("/os/state/"))));
+        assert!(!applies_to(&os(Some("/os/state")), Some(Path::new("/tmp/td-1"))));
+        assert!(!applies_to(&os(None), Some(Path::new("/tmp/td-1"))));
         assert_eq!((READY_FILE_ENV, TOKEN_FILE_ENV, STATE_DIR_ENV), ("BATTALION_READY_FILE", "BATTALION_TOKEN_FILE", "BATTALION_STATE_DIR"));
         assert_eq!((APP_DIR_ENV, UI_ORIGIN_ENV, CONTRACT), ("BATTALION_APP_DIR", "BATTALION_UI_ORIGIN", 1));
     }
@@ -448,6 +549,7 @@ mod tests {
     fn ready_file_is_loopback_json_and_removed_on_clear() {
         let v: serde_json::Value = serde_json::from_str(&ready_json("0.0.0.0", 4242, 7).unwrap()).unwrap();
         assert_eq!((v["contract"].as_u64(), v["pid"].as_u64(), v["url"].as_str(), v["stop"].as_str(), v["health"].as_str()), (Some(1), Some(7), Some("http://127.0.0.1:4242"), Some("/stop"), Some("/health")));
+        assert_eq!(v["prepare"].as_str(), Some("/prepare-update"), "UPDATE-LIVE-1: the OS asks before an update");
         assert_eq!(serde_json::from_str::<serde_json::Value>(&ready_json("::1", 1, 7).unwrap()).unwrap()["url"], "http://[::1]:1");
         assert!(ready_json("192.168.1.5", 1, 7).is_err());
         let d = tempfile::tempdir().unwrap();
@@ -458,6 +560,30 @@ mod tests {
         assert!(ready.is_file());
         rt.clear_ready();
         assert!(!ready.exists());
+    }
+
+    #[test]
+    fn a_ready_file_of_another_live_process_is_never_overwritten() {
+        let d = tempfile::tempdir().unwrap();
+        let ready = d.path().join("run").join("ready.json");
+        std::fs::create_dir_all(ready.parent().unwrap()).unwrap();
+        std::fs::write(&ready, r#"{"contract":1,"pid":4242,"url":"http://127.0.0.1:1"}"#).unwrap();
+        assert_eq!(live_other_owner(&ready, 7, &|_| true), Some(4242));
+        assert_eq!(live_other_owner(&ready, 7, &|_| false), None, "a dead owner's file is stale");
+        assert_eq!(live_other_owner(&ready, 4242, &|_| true), None, "our own file");
+        assert_eq!(live_other_owner(&d.path().join("none.json"), 7, &|_| true), None);
+        std::fs::write(&ready, "\u{feff}not json").unwrap();
+        assert_eq!(live_other_owner(&ready, 7, &|_| true), None);
+        // The write itself: a live owner keeps its file byte for byte; a dead one's is replaced.
+        let owner = r#"{"contract":1,"pid":26000,"url":"http://127.0.0.1:18990"}"#;
+        std::fs::write(&ready, owner).unwrap();
+        std::fs::write(d.path().join("token"), "x").unwrap();
+        let rt = OsRuntime::new(OsEnv { ready_file: Some(ready.clone()), token_file: d.path().join("token"), state_dir: None, app_dir: None, ui_origin: None }).unwrap();
+        rt.write_ready_as("127.0.0.1", 18903, 7, &|p| p == 26000).unwrap();
+        assert_eq!(std::fs::read_to_string(&ready).unwrap(), owner, "the owner's ready file is untouched");
+        rt.write_ready_as("127.0.0.1", 18903, 7, &|_| false).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&ready).unwrap()).unwrap();
+        assert_eq!((v["pid"].as_u64(), v["url"].as_str()), (Some(7), Some("http://127.0.0.1:18903")));
     }
 
     #[test]

@@ -9,7 +9,7 @@
 -- Example: infantry_script_run name=worker-cap args={}
 local a = input.args or {}
 -- SETTING-EVENT-1: hooked on setting.changed, only the cap setting matters.
-if a.event and a.event.name == "setting.changed" and a.key ~= "limits.workers.maxParallel" then return end
+if a.event and (a.event.name == "setting.changed" or a.event.name == "settings.changed") and a.key ~= "limits.workers.maxParallel" then return end
 local project = a.project or a.projectId
 local function res(i) return input.results and input.results[i] end
 if input.phase == 1 then

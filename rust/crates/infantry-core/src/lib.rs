@@ -8,6 +8,8 @@
 pub mod bus;
 pub mod db;
 pub mod frames;
+pub mod log;
+pub mod paths;
 pub mod settings;
 
 pub use infantry_protocol::envelope::Envelope;

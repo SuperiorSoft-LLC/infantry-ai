@@ -15,8 +15,12 @@ import { TitleBar } from "./title-bar";
 import { StatusBar } from "./status-bar";
 import { usePluginsLoaded } from "@/plugins/use-plugins";
 import { useShortcuts } from "./use-shortcuts";
+import { NoticeSoundHost } from "./notice-sound-host";
+import { OsNoticeHost } from "./os-notice-host";
+import { MailNoticeHost } from "@/components/mail/mail-notice-host";
 import { ToastHost } from "./toast-host";
-import { PopoutHost } from "@/components/session/popout-host";
+import { PathGuardWindow } from "@/components/guard/path-guard-window";
+import { PopoutDock, PopoutHost } from "@/components/session/popout-host";
 import { LostConnectionBanner } from "@/components/connect/lost-connection-banner";
 import { useAutoSetup } from "@/components/setup/setup-wizard";
 import { RequestWindow } from "@/components/requests/request-window";
@@ -76,9 +80,14 @@ export function AppShell({ headerActions, statusLeading }: Pick<ShellProps, "hea
           </Drawer>
         )}
       </div>
+      <PopoutDock />
       <StatusBar leading={statusLeading} />
       <ToastHost />
+      <OsNoticeHost />
+      <MailNoticeHost />
+      <NoticeSoundHost />
       <DialogHost />
+      <PathGuardWindow />
       <GlobalWorkersHost />
       <RequestWindow />
     </div>

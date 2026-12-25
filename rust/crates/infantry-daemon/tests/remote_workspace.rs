@@ -83,7 +83,9 @@ impl RemoteHost for Host {
 }
 
 fn temp(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("rr7-{tag}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("rr7-{tag}-{}-{n}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -150,7 +152,10 @@ fn a_ticket_on_a_remote_runner_works_in_its_own_branch_and_pushes_it_to_origin()
     assert_eq!(w.base, base_sha, "cut from origin/main");
     let wt = PathBuf::from(&w.path);
     assert!(wt.join(".git").exists(), "the worktree is on the runner's host: {}", w.path);
-    assert!(wt.starts_with(rdir.join("runner")), "under the runner's own folder, never the orchestrator's checkout: {}", w.path);
+    // Compared canonically: the temp dir may be reached through an alias (CI's 8.3 name RUNNER~1, a junction) while the
+    // runner reports the resolved path.
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap();
+    assert!(canon(&wt).starts_with(canon(&rdir.join("runner"))), "under the runner's own folder, never the orchestrator's checkout: {}", w.path);
     assert_eq!(git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]), w.branch);
     assert_eq!(git(&wt, &["config", "user.email"]), "owner@example.com", "the orchestrator's git identity is in the clone");
 

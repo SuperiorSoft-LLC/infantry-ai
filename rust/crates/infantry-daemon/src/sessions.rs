@@ -11,12 +11,12 @@ use crate::held;
 use crate::store::JsonSessionStore;
 use crate::wire;
 use infantry_protocol::session::{AgentWatch, KillOutcome, QueuedTurn, SessionRecord, SessionState};
-use infantry_protocol::agents::{AgentListRequest, SessionSwap};
+use infantry_protocol::agents::{AgentActivity, AgentListRequest, SessionSwap};
 use infantry_protocol::Envelope;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -25,7 +25,9 @@ use tokio::sync::broadcast;
 mod assistant;
 pub mod workspace;
 mod lifecycle;
+pub mod progress;
 pub use workspace::{WorkspaceSpec, KEEP_KEY as WORKSPACE_KEEP_KEY, ROOT_KEY as WORKSPACE_ROOT_KEY};
+pub use infantry_projects::store::HOME_ROOT_ENV;
 pub use assistant::{AssistantSpec, DIR as ASSISTANT_DIR, ROLE as ASSISTANT_ROLE, ROLE_KEY as ASSISTANT_ROLE_KEY};
 pub use lifecycle::{waiting_line, evaluate, apply_blocked, Pending, Stats, WatchConfig, WatchPorts, CARRY_MAX_CHARS};
 use infantry_protocol::frames as pf;
@@ -50,6 +52,7 @@ pub fn owns(ty: &str) -> bool {
             | pf::SESSION_CONTEXT_LIMIT
             | pf::WAITING
             | pf::SESSION_SWAP
+            | pf::SESSION_MODE
             | pf::SESSION_STATS_GET
             | pf::SESSION_MCP_RECONNECT
             | pf::COMMAND_CATALOG
@@ -70,6 +73,8 @@ pub const QUEUE_MAX: usize = 20;
 pub const SENT_IDS_KEPT: usize = 500;
 /// Frames kept per session for `replay_request` (a reconnecting or late client rebuilds the transcript from them).
 pub const REPLAY_KEPT: usize = 5_000;
+/// `limits.chat.replayTurns` default (ANDROID-REPLAY-1): turns a first `replay_request` (and each "older" page) sends.
+pub const REPLAY_TURNS: usize = 50;
 
 /// Spawns a background task from any thread. `tokio::spawn` panics with "there is no reactor running" on a thread that
 /// is not inside the runtime (a std thread, a script hook, a plugin host thread) and the session-open path ran into
@@ -89,7 +94,7 @@ where
         Some(rt) => {
             rt.spawn(fut);
         }
-        None => eprintln!("[infantry] no runtime for a background task; it was dropped"),
+        None => infantry_core::ilog!(info, "[infantry] no runtime for a background task; it was dropped"),
     }
 }
 
@@ -110,6 +115,8 @@ pub struct Config {
     pub sent_ids_kept: usize,
     /// Frames kept per session for `replay_request`.
     pub replay_kept: usize,
+    /// `limits.chat.replayTurns`: turns a window `replay_request` sends when the client names none.
+    pub replay_turns: usize,
     /// The agent-CLI harnesses this daemon can run (built by the composition root; empty = only the one `Daemon::new` got).
     pub registry: crate::harness::HarnessRegistry,
 }
@@ -117,7 +124,7 @@ pub struct Config {
 impl Config {
     /// The defaults Kotlin ships with.
     pub fn new(state_dir: PathBuf, default_cwd: PathBuf) -> Config {
-        Config { state_dir, default_cwd, kill_settle_ms: KILL_SETTLE_MS, frame_detach_ms: FRAME_DETACH_MS, queue_max: QUEUE_MAX, sent_ids_kept: SENT_IDS_KEPT, replay_kept: REPLAY_KEPT, registry: Default::default() }
+        Config { state_dir, default_cwd, kill_settle_ms: KILL_SETTLE_MS, frame_detach_ms: FRAME_DETACH_MS, queue_max: QUEUE_MAX, sent_ids_kept: SENT_IDS_KEPT, replay_kept: REPLAY_KEPT, replay_turns: REPLAY_TURNS, registry: Default::default() }
     }
 }
 
@@ -156,6 +163,9 @@ pub struct NewOpts {
     pub ticket_id: Option<String>,
     #[serde(skip)]
     pub project_id: Option<String>,
+    /// SESSION-PROJECT-1: the project open in the page that sends this `new` (the rule's fourth source).
+    #[serde(rename = "projectId")]
+    pub open_project: Option<String>,
     #[serde(skip)]
     pub agent_id: Option<String>,
     /// The most context (tokens) the session may hold; 0 = off. None = the setting's default applies.
@@ -172,6 +182,17 @@ pub struct NewOpts {
     /// RR-7: the folder to run in ON the placed (remote) runner: a ticket worktree or the project's clone there.
     #[serde(skip)]
     pub runner_cwd: Option<String>,
+    /// PLAN-MODE-1: `plan` starts the session in plan mode; absent or `normal` = normal.
+    pub mode: Option<String>,
+}
+
+/// PLAN-MODE-1: a mode's wire name to plan (true) or normal (false); anything else is refused.
+pub fn parse_session_mode(mode: &str) -> Result<bool, String> {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "plan" => Ok(true),
+        "normal" | "" => Ok(false),
+        other => Err(format!("unknown mode '{}'; use plan or normal", other.chars().take(20).collect::<String>())),
+    }
 }
 
 /// What other units learn of a session's life (usage metering, mail wakes, the board's done protocol). Called with
@@ -188,6 +209,8 @@ pub trait SessionObserver: Send + Sync {
     /// PIPE-RESTART-1: the process died (a non-zero exit code, or none) while NO turn was running, so no turn end tells
     /// it. Not called for a stop the daemon asked for (that session is already Exited).
     fn on_rest_exit(&self, _rec: &SessionRecord, _code: Option<i32>) {}
+    /// PARITY-AUDIT-1 #2: the record was pushed to the clients (every state change goes through here).
+    fn on_record(&self, _rec: &SessionRecord) {}
 }
 
 /// The other frame units beside the session manager (the composition root's registry): the server sends a frame
@@ -195,6 +218,64 @@ pub trait SessionObserver: Send + Sync {
 /// Which MCP servers beyond the daemon's own a session is handed (walled by default: only granted ones).
 pub trait McpSelector: Send + Sync {
     fn select(&self, rec: &SessionRecord, plan: &mut infantry_harness::McpPlan);
+}
+
+/// FRAME-REFUSAL-WORDING-1: the user-facing refusal for a frame nothing serves: it names the plugin that would serve
+/// it when the catalog knows one, else says the feature is missing from this version.
+pub fn unserved_refusal(ty: &str, provider: Option<&str>) -> String {
+    match provider.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => {
+            let words = ty.replace(['_', '.', '-'], " ");
+            let mut c = words.trim().chars();
+            let feature = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_else(|| "This feature".into());
+            format!("{feature} needs the {p} plugin. Turn it on in Plugins.")
+        }
+        None => "This feature isn't available on this PC's Infantry AI version.".into(),
+    }
+}
+
+/// HARNESS-OVERRIDE-USE-1: the program a session of harness `id` runs, from the owner's saved location `saved`: None = no
+/// override (the harness's own lookup); a saved path that is not an existing file is refused, naming it.
+pub(crate) fn saved_program(id: &str, saved: Option<String>) -> Result<Option<String>, String> {
+    match saved {
+        None => Ok(None),
+        Some(p) if std::path::Path::new(&p).is_file() => Ok(Some(p)),
+        Some(p) => Err(format!("the saved location for {id} doesn't exist: {p}; fix it in Settings")),
+    }
+}
+
+#[cfg(test)]
+mod saved_program_tests {
+    use super::saved_program;
+
+    #[test]
+    fn no_override_is_unchanged_a_good_one_is_used_and_a_missing_one_is_refused() {
+        assert_eq!(saved_program("claude", None), Ok(None));
+        let exe = std::env::temp_dir().join(format!("saved-cli-{}.exe", uuid::Uuid::new_v4()));
+        std::fs::write(&exe, b"x").unwrap();
+        let p = exe.to_string_lossy().into_owned();
+        assert_eq!(saved_program("claude", Some(p.clone())), Ok(Some(p)));
+        let _ = std::fs::remove_file(&exe);
+        let e = saved_program("claude", Some("/nope/claude.exe".into())).unwrap_err();
+        assert_eq!(e, "the saved location for claude doesn't exist: /nope/claude.exe; fix it in Settings");
+    }
+}
+
+#[cfg(test)]
+mod unserved_refusal_tests {
+    use super::unserved_refusal;
+
+    #[test]
+    fn names_the_plugin_when_known() {
+        assert_eq!(unserved_refusal("image_upload", Some("Infantry Chat")), "Image upload needs the Infantry Chat plugin. Turn it on in Plugins.");
+    }
+
+    #[test]
+    fn says_unavailable_when_no_plugin_serves_it() {
+        let m = unserved_refusal("assistant", None);
+        assert_eq!(m, "This feature isn't available on this PC's Infantry AI version.");
+        assert!(!m.contains("does not serve") && !m.contains("refused"));
+    }
 }
 
 pub trait FrameUnits: Send + Sync {
@@ -208,6 +289,15 @@ pub trait FrameUnits: Send + Sync {
     fn http(&self) -> Option<axum::Router>;
     /// A route a plugin declares (`daemon.routes` / `daemon.publicRoutes`): Some(public) when one matches.
     fn route(&self, _method: &str, _path: &str) -> Option<bool> {
+        None
+    }
+    /// FRAME-REFUSAL-WORDING-1: the display name of the plugin whose manifest declares frame `ty` (it is off or not
+    /// loaded when nothing serves the frame), if any plugin in the catalog does.
+    fn frame_provider(&self, _ty: &str) -> Option<String> {
+        None
+    }
+    /// GUARD-SCOPE-1: the app-scope value of setting `key` (None when unset or no store), for the guards `server::answer` runs.
+    fn setting(&self, _key: &str) -> Option<serde_json::Value> {
         None
     }
     /// Serves a declared plugin route: (status, headers, body). Blocking: call it on the blocking pool.
@@ -261,6 +351,10 @@ struct Entry {
     bg_done_held: bool,
     /// The watchdog saw this turn silent past `session.hungKillMinutes`: the child is hung (cleared by any output).
     hung: bool,
+    /// The CLI is compacting its context (a transient status; cleared on its end, the turn's end or the exit).
+    compacting: bool,
+    /// PLAN-MODE-1: the plan mode the running process was launched with; a turn after a switch relaunches it (resuming).
+    launched_plan: bool,
 }
 
 impl Entry {
@@ -281,6 +375,8 @@ impl Entry {
             reap_pending: false,
             bg_done_held: false,
             hung: false,
+            compacting: false,
+            launched_plan: false,
         }
     }
 }
@@ -308,6 +404,8 @@ pub struct Daemon {
     /// The other harnesses by provider name; a session runs its record's provider ([`Daemon::harness`] is the default).
     harnesses: Mutex<Vec<Arc<dyn Harness>>>,
     observers: Mutex<Vec<Arc<dyn SessionObserver>>>,
+    /// Sessions whose turn the last stop cut (busy when loaded, resumable); read once for `daemon.started`.
+    cut_turns: Vec<String>,
     units: std::sync::OnceLock<Arc<dyn FrameUnits>>,
     /// The restart journal, the MCP bridges and the bound port (the `health` frame).
     pub health: Arc<crate::health::Health>,
@@ -316,10 +414,21 @@ pub struct Daemon {
     env_extra: std::sync::OnceLock<Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>>,
     /// WORK-ENV-1: the temp and build folders every local session and run gets (read per start; see `work_env`).
     work_env: std::sync::OnceLock<Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>>,
+    /// BUILD-ROOT-1: the folder every local session builds and caches in (`paths.buildRoot`); an Err is why there is none.
+    build_root: std::sync::OnceLock<Arc<dyn Fn() -> Result<std::path::PathBuf, String> + Send + Sync>>,
+    /// BUILD-ROOT-2: every build-root folder this daemon made, so cleanup deletes only those.
+    build_manifest: std::sync::OnceLock<Arc<crate::build_manifest::Manifest>>,
     /// The env one provider's sessions get on top (its stored key or subscription token, the API key variable blanked).
     provider_env: std::sync::OnceLock<Arc<dyn Fn(&str) -> Vec<(String, String)> + Send + Sync>>,
+    /// HARNESS-OVERRIDE-USE-1: the owner's saved CLI location for a harness id (`cli.executable.<id>`), None = not set.
+    cli_override: std::sync::OnceLock<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
+    /// Ticket cb8e3048: why a harness id's CLI cannot start on this machine (gone, or its program deleted), read from the files
+    /// without starting it; None = it looks fine, or the id is not one the installer knows. Unset = no check.
+    cli_problem: std::sync::OnceLock<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
     /// The default context limit for a session the spawn did not pin: `(project, role)` to `(tokens, source)`; 0 tokens = off.
     context_default: std::sync::OnceLock<ContextDefault>,
+    /// PARITY-AUDIT-1 #28: the start allowlists `(models, roles)`, read at each start; unset or empty = everything allowed.
+    start_allow: std::sync::OnceLock<Arc<dyn Fn() -> (Vec<String>, Vec<String>) + Send + Sync>>,
     /// RR-6: what a start on a REMOTE runner lends `(runner, provider, project)`; unset = nothing is lent.
     lender: std::sync::OnceLock<Arc<crate::lender::Lender>>,
     /// RR-7: a ticket's workspace on a remote runner (set by the runners plugin at the composition root).
@@ -344,6 +453,10 @@ pub struct Daemon {
     workspace_spec: std::sync::OnceLock<Arc<dyn Fn() -> Option<WorkspaceSpec> + Send + Sync>>,
     /// RR-4: the runners a session can be placed on, by name (`local` built in; the composition root adds the paired ones).
     runners: std::sync::OnceLock<Arc<infantry_runner_source::RunnerRegistry>>,
+    /// UPDATE-LIVE-1: no new turn starts (an update is being prepared); a turn into a session at rest waits in its queue.
+    turns_paused: AtomicBool,
+    /// SESSION-PROJECT-1: a ticket's project and the projects' folders, for the project rule.
+    project_lookup: std::sync::OnceLock<Arc<dyn crate::project_rule::ProjectLookup>>,
 }
 
 /// RR-6b: one encoded frame with no session or sequence (the tunnel's hello).
@@ -384,7 +497,7 @@ impl From<&str> for Refusal {
 /// words; one daemon log line per refusal (the session and the reason, never the message text).
 fn gone_refusal(verb: &str, sid: &str) -> String {
     let reason = format!("{verb} refused: unknown session {sid}");
-    eprintln!("[infantry] send refused: session {sid} is gone ({reason})");
+    infantry_core::ilog!(info, "[infantry] send refused: session {sid} is gone ({reason})");
     format!("{} {sid}: {reason}", wire::SESSION_GONE)
 }
 
@@ -401,7 +514,7 @@ impl Daemon {
         let loaded = match store.load() {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("[infantry] session store unreadable, starting with no sessions: {e}");
+                infantry_core::ilog!(info, "[infantry] session store unreadable, starting with no sessions: {e}");
                 Vec::new()
             }
         };
@@ -409,17 +522,27 @@ impl Daemon {
         let mut list = Vec::new();
         let mut cache = Vec::new();
         let mut reattach = Vec::new();
+        let mut cut_turns = Vec::new();
         for mut rec in loaded {
             // RR-8: a remote runner's process outlives this daemon's stop, so its session is re-attached, not reset.
             if rec.runner != infantry_runner_source::LOCAL && rec.runner_proc.is_some() && (rec.is_busy() || rec.is_process_alive) {
                 reattach.push(rec.id.clone());
             }
             if rec.is_busy() {
+                // PARITY-AUDIT-1 #2: a resumable turn the stop cut is named by `daemon.started` (resume-after-restart).
+                if rec.provider_session_id.is_some() && !reattach.contains(&rec.id) {
+                    cut_turns.push(rec.id.clone());
+                }
                 rec.state = if rec.provider_session_id.is_some() { SessionState::Idle } else { SessionState::Exited };
                 rec.last_action = Some(format!("state {}", state_word(rec.state)));
             }
             rec.is_process_alive = false;
             rec.child_pid = None;
+            // INFANTRY BUG 3d496b35: a local CLI ended with the daemon that ran it, and its tasks with it; nothing could
+            // ever end a stored task again (no process, no tracker). A re-attached remote one keeps them for the sweep.
+            if !reattach.contains(&rec.id) {
+                rec.background_tasks.clear();
+            }
             cache.push(rec.clone());
             let mut entry = Entry::new(rec, false, 0);
             entry.stats = Stats::load(&cfg.state_dir, &entry.rec.id);
@@ -438,6 +561,7 @@ impl Daemon {
             cache: Mutex::new(cache),
             dirty: AtomicBool::new(false),
             reattach: Mutex::new(reattach),
+            cut_turns,
             store: Mutex::new(store),
             sent: Mutex::new(Default::default()),
             board: Board::new(&cfg_dir),
@@ -450,8 +574,13 @@ impl Daemon {
             launch: Mutex::new(Default::default()),
             env_extra: std::sync::OnceLock::new(),
             work_env: std::sync::OnceLock::new(),
+            build_root: std::sync::OnceLock::new(),
+            build_manifest: std::sync::OnceLock::new(),
             provider_env: std::sync::OnceLock::new(),
+            cli_override: std::sync::OnceLock::new(),
+            cli_problem: std::sync::OnceLock::new(),
             context_default: std::sync::OnceLock::new(),
+            start_allow: std::sync::OnceLock::new(),
             lender: std::sync::OnceLock::new(),
             remote_ws: std::sync::OnceLock::new(),
             tunnel: Arc::default(),
@@ -465,6 +594,8 @@ impl Daemon {
             role_policy: std::sync::OnceLock::new(),
             workspace_spec: std::sync::OnceLock::new(),
             runners: std::sync::OnceLock::new(),
+            turns_paused: AtomicBool::new(false),
+            project_lookup: std::sync::OnceLock::new(),
         });
         d.refresh_held();
         Ok(d)
@@ -530,6 +661,37 @@ impl Daemon {
         out
     }
 
+    /// PARITY-AUDIT-1 #2: the `daemon.started` payload (Kotlin's `DaemonStartedEvent.payload`): `cutTurns` = the sessions
+    /// whose turn the stop cut, less `skip` (already resumed by another path), `orphaned` = [] (no local process outlives
+    /// a Rust stop; remote ones are re-attached). Each session: sessionId, role, agentId, ticketId, projectId, lastAction,
+    /// lastOutputAt, starter.
+    pub fn daemon_started_payload(&self, skip: &[String]) -> serde_json::Value {
+        let cut: Vec<serde_json::Value> = self
+            .cut_turns
+            .iter()
+            .filter(|id| !skip.contains(id))
+            .filter_map(|id| self.record(id))
+            .map(|r| {
+                let mut o = serde_json::json!({ "sessionId": r.id });
+                let m = o.as_object_mut().unwrap();
+                let mut put = |k: &str, v: Option<serde_json::Value>| {
+                    if let Some(v) = v {
+                        m.insert(k.into(), v);
+                    }
+                };
+                put("role", r.role.clone().map(Into::into));
+                put("agentId", r.agent_id.clone().map(Into::into));
+                put("ticketId", r.ticket_id.clone().map(Into::into));
+                put("projectId", r.project_id.clone().map(Into::into));
+                put("lastAction", r.last_action.clone().map(Into::into));
+                put("lastOutputAt", r.last_output_at.map(Into::into));
+                put("starter", r.spawner_session_id.clone().filter(|s| !s.is_empty() && *s != r.id).map(Into::into));
+                o
+            })
+            .collect();
+        serde_json::json!({ "cutTurns": cut, "orphaned": [], "orphanedIds": [] })
+    }
+
     pub fn observe(&self, o: Arc<dyn SessionObserver>) {
         self.observers.lock().unwrap().push(o);
     }
@@ -570,9 +732,61 @@ impl Daemon {
         self.cache.lock().unwrap().iter().find(|r| r.id == id).cloned()
     }
 
+    /// UPDATE-LIVE-1: while paused no new turn starts: a prompt, mail or board start into a session at rest is held in that
+    /// session's queue (stored with the session, so it survives a restart). Turns already running go on. Unpausing sends
+    /// every held message (one per session, the rest after each turn as usual).
+    pub fn pause_turns(self: &Arc<Self>, on: bool) {
+        let was = self.turns_paused.swap(on, Ordering::SeqCst);
+        if was && !on {
+            self.send_held();
+        }
+    }
+
+    pub fn turns_paused(&self) -> bool {
+        self.turns_paused.load(Ordering::SeqCst)
+    }
+
+    /// The sessions with a turn running now.
+    pub fn running_turns(&self) -> Vec<String> {
+        let entries: Vec<(String, Arc<Mutex<Entry>>)> = self.list.lock().unwrap().iter().map(|(id, e)| (id.clone(), e.clone())).collect();
+        entries.into_iter().filter(|(_, e)| e.lock().map(|e| !e.removed && e.turn_active).unwrap_or(false)).map(|(id, _)| id).collect()
+    }
+
+    /// Every session at rest with held messages takes the oldest as its next turn. Returns those sessions.
+    pub fn send_held(self: &Arc<Self>) -> Vec<String> {
+        let entries: Vec<(String, Arc<Mutex<Entry>>)> = self.list.lock().unwrap().iter().map(|(id, e)| (id.clone(), e.clone())).collect();
+        let mut sent = vec![];
+        for (id, e) in entries {
+            let waiting = e.lock().map(|e| !e.removed && !e.turn_active && e.rec.state != SessionState::Exited && !e.rec.queued.is_empty()).unwrap_or(false);
+            if waiting {
+                self.drain_later(&id);
+                sent.push(id);
+            }
+        }
+        sent
+    }
+
     /// Whether a turn of `id` is running now (None = no such session).
     pub fn turn_active(&self, id: &str) -> Option<bool> {
         self.find(id).map(|e| e.lock().unwrap().turn_active)
+    }
+
+    /// NEEDS-INPUT-2: a running session that waits on an owner answer (a tool approval or question card) is WAITING_INPUT
+    /// while the card is open, and BUSY again when it closes; pushed, so every client's counters see it. Only a running
+    /// turn is held: a session at rest, exited or failed keeps its state. Returns whether the state changed.
+    pub fn set_answer_hold(&self, id: &str, on: bool) -> bool {
+        let Some(entry) = self.find(id) else { return false };
+        let mut e = entry.lock().unwrap();
+        let next = match (on, e.rec.state) {
+            (true, SessionState::Busy | SessionState::Starting) => SessionState::WaitingInput,
+            (false, SessionState::WaitingInput) => SessionState::Busy,
+            _ => return false,
+        };
+        Self::set_state(&mut e, next);
+        self.push(&mut e);
+        let st = state_word(next).to_ascii_uppercase();
+        self.emit(&mut e, wire::STATUS, wire::status(&st));
+        true
     }
 
     /// Creates a session at rest (running `opts.prompt` as its first turn when set) and returns its id: the board's
@@ -584,9 +798,12 @@ impl Daemon {
     }
 
     /// A turn into `id` now when it is at rest, else held in its queue (mail, a board nudge).
+    /// OWNER-PRIO-1: daemon input never goes in front of what the owner typed: at rest with an owner prompt waiting in
+    /// the queue, it joins the queue behind it and the owner's prompt is the next turn. Older mail waiting there goes
+    /// first too.
     pub fn deliver(self: &Arc<Self>, id: &str, text: &str) -> Result<(), String> {
         self.not_held("prompt", id)?;
-        self.queue_add(id, text.to_string())
+        self.enqueue(id, text.to_string(), DELIVERED_PREFIX)
     }
 
     /// Like [`deliver`](Self::deliver), but a message that needs action now (a worker failed) goes into the receiver's
@@ -600,9 +817,14 @@ impl Daemon {
             if text.trim().is_empty() {
                 return Err("deliver_urgent refused: nothing to deliver".into());
             }
-            if !e.turn_active {
+            if !e.turn_active && !self.turns_paused() {
                 self.turn_into(&mut e, text.to_string());
                 return Ok("turn");
+            }
+            if !e.turn_active {
+                drop(e);
+                self.enqueue(id, text.to_string(), DELIVERED_PREFIX)?;
+                return Ok("queued");
             }
             e.hs.as_ref().and_then(|h| h.injector())
         };
@@ -613,7 +835,7 @@ impl Daemon {
                 return Ok("injected");
             }
         }
-        self.queue_add(id, text.to_string())?;
+        self.enqueue(id, text.to_string(), DELIVERED_PREFIX)?;
         Ok("queued")
     }
 
@@ -665,7 +887,7 @@ impl Daemon {
         if let Err(e) = self.store.lock().unwrap().save(&snapshot) {
             // Keep the store dirty so the next flush tries again: queued messages and session state must reach disk once space returns.
             self.dirty.store(true, Ordering::SeqCst);
-            eprintln!("[infantry] could not save sessions (will retry, queued messages are only in memory until it works): {e}");
+            infantry_core::ilog!(warn, "[infantry] could not save sessions (will retry, queued messages are only in memory until it works): {e}");
         }
     }
 
@@ -706,10 +928,12 @@ impl Daemon {
 
     fn replay(&self, sid: &str, data: &str) -> Result<Vec<String>, String> {
         let entry = self.find(sid).ok_or_else(|| format!("replay_request refused: unknown session {sid}"))?;
-        let last = serde_json::from_str::<serde_json::Value>(data).ok().and_then(|v| v["lastSequence"].as_i64()).unwrap_or(0);
+        let v = serde_json::from_str::<serde_json::Value>(data).unwrap_or_default();
+        let last = v["lastSequence"].as_i64().unwrap_or(0);
+        let before = v["beforeSequence"].as_i64();
+        let turns = v["turns"].as_u64().map(|n| n as usize).unwrap_or(self.cfg.replay_turns);
         let e = entry.lock().unwrap();
-        let out = replay_frames(&e.history, sid, last);
-        Ok(out)
+        Ok(replay_answer(&e.history, sid, last, before, turns))
     }
 
     fn broadcast(&self, ty: &str, data: String) {
@@ -727,6 +951,7 @@ impl Daemon {
         }
         let data = serde_json::to_string(&e.rec).unwrap_or_default();
         self.emit(e, wire::SESSION, data);
+        self.notify(|o| o.on_record(&e.rec));
         let mut cache = self.cache.lock().unwrap();
         match cache.iter_mut().find(|r| r.id == e.rec.id) {
             Some(r) => *r = e.rec.clone(),
@@ -850,6 +1075,15 @@ impl Daemon {
                     Err(m) => vec![encode_req(wire::ERROR, format!("session_context_limit refused: {m}"), sid.as_deref(), None, req.as_deref())],
                 };
             }
+            pf::SESSION_MODE => {
+                let v: serde_json::Value = serde_json::from_str(&env.data).unwrap_or(serde_json::Value::Null);
+                let s = v["sessionId"].as_str().map(String::from).or(sid.clone()).unwrap_or_default();
+                let r = parse_session_mode(v["mode"].as_str().unwrap_or("")).and_then(|plan| self.set_plan_mode(s.trim(), plan));
+                return match r {
+                    Ok(body) => vec![encode_req(pf::SESSION_MODE, body.to_string(), Some(s.trim()), None, req.as_deref())],
+                    Err(m) => vec![encode_req(wire::ERROR, format!("session_mode refused: {m}"), sid.as_deref(), None, req.as_deref())],
+                };
+            }
             pf::SESSION_SWAP => {
                 let r = serde_json::from_str::<SessionSwap>(&env.data).map_err(|e| format!("bad request ({e})")).and_then(|q| self.swap(q));
                 return match r {
@@ -892,7 +1126,7 @@ impl Daemon {
                     Err(m) => encode_req(wire::ERROR, m, None, None, req.as_deref()),
                 }];
             }
-            other => Err(format!("{other} refused: this daemon does not serve that frame yet").into()),
+            other => Err(unserved_refusal(other, self.units.get().and_then(|u| u.frame_provider(other)).as_deref()).into()),
         };
         match r {
             Ok(()) => match send_key {
@@ -928,6 +1162,27 @@ impl Daemon {
         self.sent.lock().unwrap().retain(|k| k != key);
     }
 
+    /// PARITY-AUDIT-1 #28 / SWAP-ALLOW-1: the one executor check for a start (local and runner starts) and a swap;
+    /// empty allow lists return at once.
+    pub(crate) fn validate_executor(&self, model: Option<&str>, role: Option<&str>, verb: &str) -> Result<(), String> {
+        let Some(f) = self.start_allow.get() else { return Ok(()) };
+        let (models, roles) = f();
+        crate::start_allow::check(&models, &roles, model, role, verb)
+    }
+
+    /// The one CLI check for a local start (a new session and a turn's open): a saved location is `saved_program`'s to check;
+    /// otherwise the installer reads the files and says why the CLI is gone or broken (pointing at Repair).
+    fn cli_refusal(&self, provider: &str) -> Result<(), String> {
+        let saved = self.cli_override.get().and_then(|f| f(provider));
+        if saved.is_some() {
+            return saved_program(provider, saved).map(|_| ());
+        }
+        match self.cli_problem.get().and_then(|f| f(provider)) {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+
     /// A new session's record (not yet listed).
     fn new_record(&self, opts: &NewOpts, state: &str, verb: &str) -> Result<SessionRecord, String> {
         let id = uuid::Uuid::new_v4().to_string();
@@ -944,9 +1199,20 @@ impl Daemon {
         if placed.is_none() && !cwd.is_dir() {
             return Err(format!("{verb} refused: {} is not a folder", cwd.display()));
         }
+        // PATH-SCOPE-4: a folder the request NAMES must lie inside the allowed folders (the daemon's own choices, the
+        // default folder and a session's own folder, are not the request's).
+        if placed.is_none() && opts.cwd.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+            self.spawn_check(&cwd).map_err(|e| format!("{verb} refused: {e}"))?;
+        }
         let harness = self.harness_for(opts.provider.as_deref()).ok_or_else(|| {
             format!("{verb} refused: no harness named `{}` (this daemon runs {})", opts.provider.as_deref().unwrap_or(""), self.providers().join(", "))
         })?;
+        // A local start of a CLI that is gone or broken is refused HERE, before the session exists, so a ticket start, a spawn
+        // and a `new` answer in plain words (and the board leaves the ticket as it was) instead of creating a dead session
+        // whose first turn fails. `open` checks again for a CLI that broke after the session was made.
+        if placed.is_none() {
+            self.cli_refusal(harness.name())?;
+        }
         let now = now_ms();
         let mut rec: SessionRecord = serde_json::from_value(json!({
             "id": id, "provider": harness.name(), "workingDir": cwd.to_string_lossy(),
@@ -958,8 +1224,16 @@ impl Daemon {
         rec.effort = some(&opts.effort);
         rec.role = some(&opts.role).or_else(|| some(&opts.name).map(|n| n.trim().to_lowercase()));
         rec.ticket_id = some(&opts.ticket_id);
-        rec.project_id = some(&opts.project_id);
+        let starter = some(&opts.spawner).and_then(|sp| self.record(&sp)).and_then(|r| r.project_id);
+        let lookup = self.project_lookup.get().map(|l| &**l);
+        let ticket = rec.ticket_id.as_deref().and_then(|t| lookup?.ticket_project(t));
+        rec.project_id = crate::project_rule::resolve(
+            &crate::project_rule::Candidates { explicit: opts.project_id.as_deref(), ticket: ticket.as_deref(), starter: starter.as_deref(), open_in_page: opts.open_project.as_deref() },
+            lookup,
+            Some(&cwd),
+        );
         rec.agent_id = some(&opts.agent_id);
+        self.validate_executor(rec.model.as_deref(), rec.role.as_deref(), verb)?;
         // Order: the spawn's pin (a ticket's, or the New agent field) > the settings (session > role > project > app > default).
         if let Some(n) = opts.context_limit {
             check_context_limit(n as i64)?;
@@ -977,6 +1251,7 @@ impl Daemon {
         rec.context_limit_support = Some(support.to_string());
         rec.context_limit_how = Some(how.to_string());
         rec.unattended = opts.unattended;
+        rec.plan_mode = parse_session_mode(opts.mode.as_deref().unwrap_or(""))?;
         rec.spawner_session_id = some(&opts.spawner);
         if let Some((name, _)) = &placed {
             rec.runner = name.clone();
@@ -1037,27 +1312,44 @@ impl Daemon {
             // Kotlin's typed refusal (1.96.0): nothing ran; the client queues it (`queue_add`) or sends it again later.
             return Err(Refusal::InFlight(format!("{} {sid}: session {sid} already has a run in flight", wire::RUN_IN_FLIGHT)));
         }
+        if self.turns_paused() {
+            // UPDATE-LIVE-1: an update is being prepared; the turn waits in the queue and runs after it.
+            drop(e);
+            return self.queue_add(sid, text).map_err(Refusal::Plain);
+        }
         self.turn_into(&mut e, text);
         Ok(())
     }
 
     /// CHAT-QUEUE-1 `queue_add`: held at the end of `session.queued`; a session at rest takes it as a turn now.
     fn queue_add(self: &Arc<Self>, sid: &str, text: String) -> Result<(), String> {
+        self.enqueue(sid, text, OWNER_PREFIX)
+    }
+
+    /// `prefix` marks who queued it: [`OWNER_PREFIX`] (typed by the owner) or [`DELIVERED_PREFIX`] (mail, a nudge).
+    fn enqueue(self: &Arc<Self>, sid: &str, text: String, prefix: &str) -> Result<(), String> {
         let entry = self.find(sid).ok_or_else(|| gone_refusal("queue_add", sid))?;
         let mut e = entry.lock().unwrap();
         if text.trim().is_empty() {
             return Err("queue_add refused: nothing to queue".into());
         }
-        if !e.turn_active {
+        // INFANTRY-MAIL-1: whatever waits already goes first, older mail as much as an owner prompt (OWNER-PRIO-1). A mail
+        // that took the turn here overtook the older ones at every turn end, and those arrived hours late.
+        let joins = prefix == DELIVERED_PREFIX && !e.rec.queued.is_empty();
+        if !e.turn_active && !self.turns_paused() && !joins {
             self.turn_into(&mut e, text);
             return Ok(());
         }
         if e.rec.queued.len() >= self.cfg.queue_max {
             return Err(format!("queue_add refused: the queue of {sid} is full ({} messages)", self.cfg.queue_max));
         }
-        let id = format!("q-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+        let id = format!("{prefix}{}", &uuid::Uuid::new_v4().to_string()[..8]);
         e.rec.queued.push(QueuedTurn { id, text, at: now_ms() });
         self.push(&mut e);
+        if joins && !e.turn_active {
+            drop(e);
+            self.drain_later(sid);
+        }
         Ok(())
     }
 
@@ -1149,10 +1441,12 @@ impl Daemon {
         crate::sessions::spawn_bg(async move {
             let Some(entry) = d.find(&sid) else { return };
             let mut e = entry.lock().unwrap();
-            if e.removed || e.turn_active || e.rec.state == SessionState::Exited || e.rec.queued.is_empty() {
+            if e.removed || e.turn_active || e.rec.state == SessionState::Exited || e.rec.queued.is_empty() || d.turns_paused() {
                 return;
             }
-            let head = e.rec.queued.remove(0);
+            // OWNER-PRIO-1: the oldest owner prompt goes first; held mail and nudges follow in their order.
+            let i = e.rec.queued.iter().position(is_owner_turn).unwrap_or(0);
+            let head = e.rec.queued.remove(i);
             d.turn_into(&mut e, head.text);
         });
     }
@@ -1196,9 +1490,20 @@ impl Daemon {
             if let Some(mut hs) = e.hs.take() {
                 hs.close(true);
             }
+            self.drop_tasks(&mut *e, "its CLI was killed (hung)");
             if let Some(p) = pid.and_then(|p| u32::try_from(p).ok()) {
                 infantry_runner::job::kill_pid(p);
             }
+            e.rec.child_pid = None;
+            e.rec.is_process_alive = false;
+            warm = false;
+        }
+        // PLAN-MODE-1: the process was launched in the other mode: it goes, and this turn resumes the conversation in the new one.
+        if e.hs.is_some() && e.launched_plan != e.rec.plan_mode {
+            if let Some(mut hs) = e.hs.take() {
+                hs.close(false);
+            }
+            self.drop_tasks(&mut *e, "its CLI was replaced (plan mode changed)");
             e.rec.child_pid = None;
             e.rec.is_process_alive = false;
             warm = false;
@@ -1217,7 +1522,11 @@ impl Daemon {
         self.resolve_stored_limit(e);
         if e.hs.is_none() {
             match self.open(e) {
-                Ok(hs) => e.hs = Some(hs),
+                Ok(hs) => {
+                    e.hs = Some(hs);
+                    e.launched_plan = e.rec.plan_mode;
+                    e.rec.mid_turn_input = self.harness_for(Some(&e.rec.provider)).map(|h| h.mid_turn_input());
+                }
                 Err(err) => return self.fail_start(e, err),
             }
         }
@@ -1230,7 +1539,9 @@ impl Daemon {
             (true, Some(r), Some(f)) => f(r).filter(|b| !b.trim().is_empty()),
             _ => None,
         };
-        let prompt = [brief, carry, Some(text)].into_iter().flatten().collect::<Vec<_>>().join("
+        // PLAN-MODE-1: every turn in plan mode opens with the note (the transcript shows the turn as typed).
+        let note = e.rec.plan_mode.then(|| infantry_harness::PLAN_NOTE.to_string());
+        let prompt = [brief, carry, note, Some(text)].into_iter().flatten().collect::<Vec<_>>().join("
 
 ");
         let turn = Turn { prompt, resume: e.rec.provider_session_id.clone() };
@@ -1269,6 +1580,52 @@ impl Daemon {
     /// PM-ROLE-1: sets what the first turn of a new conversation of a role starts with (set once, at composition).
     pub fn set_role_brief(&self, f: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>) {
         let _ = self.role_brief.set(f);
+    }
+
+    /// Attaches the project rule's lookups (once) and gives every session that has no project one, where unambiguous.
+    pub fn set_project_lookup(&self, l: Arc<dyn crate::project_rule::ProjectLookup>) {
+        let _ = self.project_lookup.set(l);
+        self.assign_missing_projects();
+    }
+
+    /// SESSION-PROJECT-1 migration: a session with no project gets the rule's answer (ticket, starter, folder);
+    /// one the rule cannot decide stays without. Returns how many were assigned. Idempotent.
+    pub fn assign_missing_projects(&self) -> usize {
+        let Some(lookup) = self.project_lookup.get().cloned() else { return 0 };
+        let dirs = lookup.project_dirs();
+        let mut n = 0;
+        // Starter chains settle in a few rounds: a starter assigned in one round hands its project on in the next.
+        for _ in 0..4 {
+            let mut round = 0;
+            for r in self.records().into_iter().filter(|r| r.project_id.as_deref().is_none_or(|p| p.trim().is_empty())) {
+                let starter = r.spawner_session_id.as_deref().and_then(|s| self.record(s)).and_then(|s| s.project_id);
+                let ticket = r.ticket_id.as_deref().and_then(|t| lookup.ticket_project(t));
+                let found = crate::project_rule::resolve(
+                    &crate::project_rule::Candidates { explicit: None, ticket: ticket.as_deref(), starter: starter.as_deref(), open_in_page: None },
+                    None,
+                    None,
+                )
+                .or_else(|| {
+                    let dir = r.worktree_path.clone().filter(|p| !p.trim().is_empty()).unwrap_or_else(|| r.working_dir.clone());
+                    crate::project_rule::project_of_dir(&dirs, &dir)
+                });
+                if let Some(p) = found {
+                    if self.set_project(&r.id, &p).is_ok() {
+                        round += 1;
+                    }
+                }
+            }
+            n += round;
+            if round == 0 {
+                break;
+            }
+        }
+        n
+    }
+
+    /// PATH-SCOPE-4: the place guard's answer for a process or session that would start in [cwd].
+    pub fn spawn_check(&self, cwd: &Path) -> Result<(), String> {
+        self.prompter.get().map_or(Ok(()), |p| p.spawn_check(cwd))
     }
 
     pub fn set_prompter(&self, p: Arc<dyn crate::harness::Prompter>) {
@@ -1338,6 +1695,36 @@ impl Daemon {
         Ok(json!({"sessionId": id, "contextLimit": value, "source": source, "support": support, "effect": effect}))
     }
 
+    /// A daemon line (`[infantry] ...`) into a session's transcript, as every client shows it; false = no such session.
+    pub fn chat_line(&self, id: &str, line: &str) -> bool {
+        let Some(entry) = self.find(id) else { return false };
+        let mut e = entry.lock().unwrap();
+        self.emit(&mut e, wire::STDERR, line.to_string());
+        true
+    }
+
+    /// PLAN-MODE-1: switches a session between plan and normal mode. The daemon's tool gate follows at once; the harness's own
+    /// plan flag follows on the next turn (a running process is relaunched then, resuming the conversation).
+    pub fn set_plan_mode(&self, id: &str, plan: bool) -> Result<serde_json::Value, String> {
+        let entry = self.find(id).ok_or_else(|| format!("unknown session {id}"))?;
+        let mut e = entry.lock().unwrap();
+        let changed = e.rec.plan_mode != plan;
+        e.rec.plan_mode = plan;
+        let mode = if plan { "plan" } else { "normal" };
+        if changed {
+            e.gen += 1;
+            self.push(&mut e);
+            let line = if plan {
+                "[infantry] plan mode on: the agent reads and answers only; changes are refused until the owner approves"
+            } else {
+                "[infantry] plan mode off: the agent may act again"
+            };
+            self.emit(&mut e, wire::STDERR, line.to_string());
+        }
+        let effect = if e.turn_active { "the tool gate applies now; the harness follows on the next turn" } else { "applies on the next turn" };
+        Ok(json!({"sessionId": id, "mode": mode, "planMode": plan, "changed": changed, "effect": effect}))
+    }
+
     /// A session saved before the limit existed has none stored: it takes the settings default now (role > project > app >
     /// default), stored with its source, support and how, so it launches capped. An explicit 0 (off) is kept.
     fn resolve_stored_limit(&self, e: &mut Entry) {
@@ -1359,6 +1746,16 @@ impl Daemon {
         let _ = self.context_default.set(f);
     }
 
+    /// Where the owner's saved CLI location of a harness is read from (HARNESS-OVERRIDE-USE-1).
+    pub fn set_cli_override(&self, f: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>) {
+        let _ = self.cli_override.set(f);
+    }
+
+    /// Where a local start asks whether the harness CLI is there and whole (ticket cb8e3048).
+    pub fn set_cli_problem(&self, f: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>) {
+        let _ = self.cli_problem.set(f);
+    }
+
     pub fn set_provider_env(&self, f: Arc<dyn Fn(&str) -> Vec<(String, String)> + Send + Sync>) {
         let _ = self.provider_env.set(f);
     }
@@ -1373,8 +1770,35 @@ impl Daemon {
         self.work_env.get().map(|f| f()).unwrap_or_default()
     }
 
+    /// BUILD-ROOT-1: where a local session's build, cache and temp folders go (read at each start, so a setting change applies).
+    pub fn set_build_root(&self, f: Arc<dyn Fn() -> Result<std::path::PathBuf, String> + Send + Sync>) {
+        let _ = self.build_root.set(f);
+    }
+
+    /// BUILD-ROOT-2: the manifest of build-root folders (set once by the composition root).
+    pub fn set_build_manifest(&self, m: Arc<crate::build_manifest::Manifest>) {
+        let _ = self.build_manifest.set(m);
+    }
+
+    pub fn build_manifest(&self) -> Option<Arc<crate::build_manifest::Manifest>> {
+        self.build_manifest.get().cloned()
+    }
+
+    /// The build root now (`paths.buildRoot`); an Err says why there is none.
+    pub fn build_root_path(&self) -> Result<std::path::PathBuf, String> {
+        match self.build_root.get() {
+            Some(f) => f(),
+            None => Err("no build root is configured on this daemon".into()),
+        }
+    }
+
     pub fn set_env_extra(&self, f: Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>) {
         let _ = self.env_extra.set(f);
+    }
+
+    /// Sets where a start reads the model and role allowlists (PARITY-AUDIT-1 #28).
+    pub fn set_start_allow(&self, f: Arc<dyn Fn() -> (Vec<String>, Vec<String>) + Send + Sync>) {
+        let _ = self.start_allow.set(f);
     }
 
     /// Sets how a session's role maps to its role-policy env (read at each start, so a setting applies to the next).
@@ -1448,7 +1872,7 @@ impl Daemon {
         // runner fails the start loudly (no local fallback).
         let mut entry = self.runner_registry().resolve(&e.rec.runner).map_err(|r| r.to_string())?;
         // Logging only: where the session opens (the launch command itself is logged by the runner that spawns it).
-        eprintln!("[infantry] session {} ({}) opening on runner {} ({})", e.rec.id, e.rec.provider, entry.name, entry.kind);
+        infantry_core::ilog!(info, "[infantry] session {} ({}) opening on runner {} ({})", e.rec.id, e.rec.provider, entry.name, entry.kind);
         // RR-6: a remote runner is lent the harness key, the project's secrets and a git credential with each start, instead
         // of the key travelling in the plain env. `local` is lent nothing (it uses this machine's own keys).
         if entry.kind != "remote" {
@@ -1466,6 +1890,29 @@ impl Daemon {
                 entry.runner = Arc::new(infantry_runner_api::LendingRunner::new(entry.runner.clone(), lent));
             }
         }
+        // BUILD-ROOT-1: a session on THIS machine builds, caches and writes temp files inside the build root, never on another
+        // drive or in AppData. A remote runner has its own disks, so it is left alone. No root = say so and start as before.
+        if entry.kind != "remote" {
+            if let Some(f) = self.build_root.get() {
+                match f() {
+                    Ok(root) => {
+                        let ticket = e.rec.ticket_id.as_deref();
+                        let made = crate::build_root::ensure_dirs_for(&root, &e.rec.id, ticket);
+                        if let Some(m) = self.build_manifest.get() {
+                            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+                            for (path, kind, t) in made {
+                                let entry = crate::build_manifest::Entry { path: path.to_string_lossy().into_owned(), kind: kind.into(), ticket: t, session: Some(e.rec.id.clone()), created_ms: now };
+                                if let Err(why) = m.record(&entry) {
+                                    infantry_core::ilog!(warn, "[infantry] session {}: build folder {} not in the manifest: {why}", e.rec.id, path.display());
+                                }
+                            }
+                        }
+                        crate::build_root::apply_for(&mut env, &root, &e.rec.id, ticket, &|k| std::env::var(k).ok());
+                    }
+                    Err(why) => infantry_core::ilog!(warn, "[infantry] session {}: build folders not redirected: {why}", e.rec.id),
+                }
+            }
+        }
         // RR-5: a runner on another machine cannot dial this daemon's loopback: its session (and the infantry MCP it runs)
         // is pointed at a loopback port on the runner host that the link tunnels back here. A runner that shares this machine
         // answers `Unsupported` and the env stays as it is.
@@ -1479,11 +1926,26 @@ impl Daemon {
             let target = if tunnel_port != 0 { tunnel_port } else { port };
             if let Some(remote) = forward_to_runner(&entry, target)? {
                 reroute_daemon_env(&mut env, &mut mcp, port, remote);
-                let token = self.tunnel.mint(&e.rec.id);
-                set_token(&mut env, &mut mcp, &token);
             }
         }
+        // RR-6b / AGENT-OWNER-TOKEN-1: EVERY session (local or remote) carries its own scoped token instead of the owner's.
+        // On the main port a connection presenting it is that session's agent, never the owner (server.rs `agent_of`).
+        let token = self.tunnel.mint(&e.rec.id);
+        set_token(&mut env, &mut mcp, &token);
+        // HARNESS-OVERRIDE-USE-1: a saved location is a path on this machine, so it applies to the local runner only; a
+        // saved path that is gone refuses the start (never a silent fall back to the default lookup).
+        let program = if entry.kind == "remote" {
+            None
+        } else {
+            saved_program(&e.rec.provider, self.cli_override.get().and_then(|f| f(&e.rec.provider)))?
+        };
+        // Ticket cb8e3048: a CLI that is gone (or whose program was deleted) is refused here in plain words that point at
+        // Repair, instead of a process start that fails obscurely. A saved location was already checked above.
+        if program.is_none() && entry.kind != "remote" {
+            self.cli_refusal(&e.rec.provider)?;
+        }
         let req = OpenRequest {
+            program,
             runner: entry.runner,
             runner_name: entry.name,
             session_id: e.rec.id.clone(),
@@ -1494,10 +1956,7 @@ impl Daemon {
             state_dir: self.cfg.state_dir.clone(),
             env,
             mcp,
-            approval: match self.prompter.get() {
-                Some(p) => p.mode(&e.rec.id, e.rec.project_id.as_deref(), e.rec.role.as_deref()),
-                None => infantry_harness::ApprovalMode::AllowAll,
-            },
+            approval: approval_for(self.prompter.get().map(|p| p.mode(&e.rec.id, e.rec.project_id.as_deref(), e.rec.role.as_deref())), e.rec.plan_mode),
             prompter: self.prompter.get().cloned(),
         };
         let harness = self.harness_for(Some(&e.rec.provider)).ok_or_else(|| format!("no harness named `{}` on this daemon", e.rec.provider))?;
@@ -1568,10 +2027,11 @@ impl Daemon {
             }
             let why = if why.trim().is_empty() { "nothing is listening on its link".to_string() } else { why.trim().to_string() };
             let msg = format!("the runner went offline: {why} (runner '{runner}')");
-            eprintln!("[infantry] session {} ({} on runner {runner}): {msg}", e.rec.id, e.rec.provider);
+            infantry_core::ilog!(info, "[infantry] session {} ({} on runner {runner}): {msg}", e.rec.id, e.rec.provider);
             if let Some(mut hs) = e.hs.take() {
                 hs.close(true);
             }
+            self.drop_tasks(&mut *e, "its runner went offline");
             self.end_turn(&mut e, TurnEnd::Failed, None, Some(msg), false);
         }
     }
@@ -1686,7 +2146,7 @@ impl Daemon {
 
     fn fail_start(&self, e: &mut Entry, err: String) {
         e.turn_active = false;
-        eprintln!("[infantry] session {} ({} on runner {}) start FAILED: {}", e.rec.id, e.rec.provider, e.rec.runner, err);
+        infantry_core::ilog!(info, "[infantry] session {} ({} on runner {}) start FAILED: {}", e.rec.id, e.rec.provider, e.rec.runner, err);
         e.rec.last_error = Some(err.clone());
         e.rec.is_process_alive = false;
         Self::set_state(e, SessionState::Failed);
@@ -1695,6 +2155,7 @@ impl Daemon {
         self.emit(e, wire::STATUS, wire::status_run("FAILED", "finished", now, e.turn_started));
         self.emit(e, wire::FINISHED, wire::finished(None, "FAILED", &err));
         self.notify(|o| o.on_turn_end(&e.rec, "FAILED", &err));
+        self.note_agent_activity(&e.rec);
     }
 
     fn on_event(self: &Arc<Self>, id: &str, ev: HarnessEvent) {
@@ -1704,7 +2165,13 @@ impl Daemon {
             return;
         }
         match ev {
-            HarnessEvent::ProviderSession(p) => e.rec.provider_session_id = Some(p),
+            // Saved at once: a restart in the first turn continues this conversation instead of starting a new one.
+            HarnessEvent::ProviderSession(p) => {
+                if e.rec.provider_session_id.as_deref() != Some(p.as_str()) {
+                    e.rec.provider_session_id = Some(p);
+                    self.push(&mut e);
+                }
+            }
             HarnessEvent::Placed(p) => {
                 e.rec.runner_proc = Some(p);
                 self.push(&mut e);
@@ -1735,6 +2202,14 @@ impl Daemon {
                 e.rec.last_output_at = Some(now_ms());
                 self.emit(&mut e, wire::STATUS, wire::status_write(&w));
             }
+            HarnessEvent::Compacting(on) => {
+                e.rec.last_output_at = Some(now_ms());
+                self.set_compacting(&mut e, on);
+            }
+            HarnessEvent::Todos(t) => {
+                e.rec.last_output_at = Some(now_ms());
+                self.emit(&mut e, wire::STATUS, wire::status_todos(&t));
+            }
             HarnessEvent::Usage(u) => {
                 e.rec.last_output_at = Some(now_ms());
                 e.stats.usage(u);
@@ -1751,14 +2226,12 @@ impl Daemon {
             }
             HarnessEvent::Exited { code } => {
                 e.hs = None;
+                self.set_compacting(&mut e, false);
                 // Logging only: a session that dies (a remote start that exits at once included) is named in daemon.log.
-                eprintln!("[infantry] session {} ({} on runner {}) exited with code {}", e.rec.id, e.rec.provider, e.rec.runner, code.map_or("none".to_string(), |c| c.to_string()));
+                infantry_core::ilog!(info, "[infantry] session {} ({} on runner {}) exited with code {}", e.rec.id, e.rec.provider, e.rec.runner, code.map_or("none".to_string(), |c| c.to_string()));
                 // Tasks of a CLI that is gone are gone with it.
-                if !e.rec.background_tasks.is_empty() {
-                    e.rec.background_tasks.clear();
-                    self.push(&mut e);
-                    self.release_held_done(&mut e);
-                }
+                self.drop_tasks(&mut e, "its CLI exited");
+                self.tunnel.revoke(&e.rec.id);
                 self.notify(|o| o.on_exit(&e.rec));
                 if e.turn_active {
                     let end = if code == Some(0) { TurnEnd::Completed } else { TurnEnd::Failed };
@@ -1777,7 +2250,19 @@ impl Daemon {
         }
     }
 
+    /// Sets the transient compacting status; a repeat of the current value sends nothing.
+    fn set_compacting(self: &Arc<Self>, e: &mut Entry, on: bool) {
+        if e.compacting == on {
+            return;
+        }
+        e.compacting = on;
+        let state = serde_json::to_value(&e.rec.state).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_else(|| "BUSY".into());
+        self.emit(e, wire::STATUS, wire::status_compacting(&state, on));
+    }
+
     fn end_turn(self: &Arc<Self>, e: &mut Entry, end: TurnEnd, code: Option<i32>, reason: Option<String>, mut alive: bool) {
+        // A compaction never outlives its turn (the CLI may end it without a boundary).
+        self.set_compacting(e, false);
         e.turn_active = false;
         // A failed session ends its process (a failed start left claude running, FAIL-3). The next prompt opens it again and
         // resumes the provider session, so nothing is lost; a process that already exited has no handle to close.
@@ -1785,6 +2270,7 @@ impl Daemon {
             if let Some(mut hs) = e.hs.take() {
                 hs.close(false);
             }
+            self.drop_tasks(&mut *e, "its CLI was closed (the turn failed)");
             alive = false;
         }
         e.rec.last_exit_code = code;
@@ -1805,7 +2291,7 @@ impl Daemon {
         };
         if end == TurnEnd::Failed {
             // Logging only (daemon.log): a failed session says why, not only that it opened.
-            eprintln!("[infantry] session {} ({} on runner {}) FAILED: {}", e.rec.id, e.rec.provider, e.rec.runner, detail);
+            infantry_core::ilog!(info, "[infantry] session {} ({} on runner {}) FAILED: {}", e.rec.id, e.rec.provider, e.rec.runner, detail);
             e.rec.last_error = Some(detail.clone());
         } else {
             e.stats.assistant_turns += 1;
@@ -1823,6 +2309,7 @@ impl Daemon {
             e.bg_done_held = end == TurnEnd::Completed;
         }
         self.notify(|o| o.on_turn_end(&e.rec, outcome, &detail));
+        self.note_agent_activity(&e.rec);
         if std::mem::take(&mut e.reap_pending) {
             self.reap_later(&e.rec.id.clone());
         } else if !e.rec.queued.is_empty() {
@@ -1848,6 +2335,10 @@ impl Daemon {
                 line
             }
             BackgroundChange::Finished { task, status, exit_code, ran_ms } => {
+                // Already dropped (its process went first): nothing changes, no second line.
+                if !e.rec.background_tasks.iter().any(|t| t.id == task.id) {
+                    return;
+                }
                 e.rec.background_tasks.retain(|t| t.id != task.id);
                 finished_line(&task, &status, exit_code, ran_ms)
             }
@@ -1858,10 +2349,36 @@ impl Daemon {
         self.release_held_done(e);
     }
 
+    /// INFANTRY BUG 3d496b35: the session's CLI process is gone (exited, killed, replaced, restarted), so every background
+    /// task it ran is gone too: one chat-log line per task, one push, and the held done report goes out. The ONE path that
+    /// drops tasks wholesale; a no-op when none run.
+    fn drop_tasks(self: &Arc<Self>, e: &mut Entry, why: &str) {
+        let ids: Vec<String> = e.rec.background_tasks.iter().map(|t| t.id.clone()).collect();
+        self.drop_some_tasks(e, &ids, why);
+    }
+
+    /// Drops the tasks named in `ids` (the watchdog's sweep: no end seen past the bound), one line each with `why`.
+    fn drop_some_tasks(self: &Arc<Self>, e: &mut Entry, ids: &[String], why: &str) {
+        let now = now_ms();
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut e.rec.background_tasks).into_iter().partition(|t| ids.contains(&t.id));
+        e.rec.background_tasks = kept;
+        if gone.is_empty() {
+            return;
+        }
+        for t in gone {
+            let task = infantry_harness::background::BackgroundTask { id: t.id, label: t.label, started_at: t.started_at };
+            let line = infantry_harness::background::finished_line(&task, why, None, (now - task.started_at).max(0));
+            self.emit(e, wire::STDERR, format!("[infantry] {line}"));
+        }
+        self.push(e);
+        self.release_held_done(e);
+    }
+
     /// The last background task ended: the done report a clean turn end held back goes out now.
     fn release_held_done(self: &Arc<Self>, e: &mut Entry) {
         if e.rec.background_tasks.is_empty() && std::mem::take(&mut e.bg_done_held) && !e.turn_active {
             self.notify(|o| o.on_turn_end(&e.rec, "SUCCEEDED", ""));
+            self.note_agent_activity(&e.rec);
         }
     }
 
@@ -1911,9 +2428,7 @@ impl Daemon {
         if let Some(mut hs) = e.hs.take() {
             hs.close(force);
         }
-        if let Some(p) = self.prompter.get() {
-            p.end(sid);
-        }
+        self.drop_tasks(&mut *e, "the session was killed");
         let now = now_ms();
         e.turn_active = false;
         e.gen += 1;
@@ -1929,6 +2444,8 @@ impl Daemon {
         self.emit(&mut e, wire::STATUS, wire::status("EXITED"));
         let word = if force { "KILLED_FORCED" } else { "KILLED_GRACEFUL" };
         self.emit(&mut e, wire::FINISHED, wire::finished(None, word, ""));
+        self.tunnel.revoke(&e.rec.id);
+        self.note_agent_activity(&e.rec);
         self.notify(|o| {
             o.on_turn_end(&e.rec, word, "");
             o.on_exit(&e.rec);
@@ -1937,6 +2454,12 @@ impl Daemon {
         self.emit(&mut e, wire::STATUS, wire::status_run("IDLE", "finished", now, started));
         let (gen, d, ms) = (e.gen, self.clone(), self.cfg.kill_settle_ms);
         drop(e);
+        // CLOSE-HANG-1: the session's open prompts end AFTER its lock is released. Ending one resolves it, and the resolve
+        // observer (needs_input sync_hold -> set_answer_hold) locks this same session: called under the lock, a kill of a
+        // worker held at a tool-approval prompt deadlocked (ticket_close never answered).
+        if let Some(p) = self.prompter.get() {
+            p.end(sid);
+        }
         crate::sessions::spawn_bg(async move {
             tokio::time::sleep(Duration::from_millis(ms)).await;
             let mut e = entry.lock().unwrap();
@@ -1950,6 +2473,41 @@ impl Daemon {
             d.emit(&mut e, wire::STATUS, wire::status_run("EXITED", "idle", now_ms(), started));
         });
         Ok(())
+    }
+
+    /// AGENT-ACTIVITY-1: the agent's activity this record carries (its newest turn or output), when it belongs to a
+    /// saved agent profile. A session that never ran a turn carries none.
+    fn agent_activity_of(rec: &SessionRecord) -> Option<(String, AgentActivity)> {
+        let agent = rec.agent_id.clone().filter(|a| !a.trim().is_empty() && !a.starts_with("role:"))?;
+        let at = rec.last_output_at.unwrap_or(0).max(rec.last_turn_at.unwrap_or(0));
+        (at > 0).then(|| (agent, AgentActivity { at, session_id: rec.id.clone(), ticket_id: rec.ticket_id.clone() }))
+    }
+
+    /// AGENT-ACTIVITY-1: a turn ended: the agent's last activity is written off the session's lock (a db write).
+    fn note_agent_activity(&self, rec: &SessionRecord) {
+        if let Some((agent, act)) = Self::agent_activity_of(rec) {
+            let board = self.board.clone();
+            spawn_bg(async move {
+                if let Err(e) = board.record_agent_activity(&agent, &act) {
+                    infantry_core::ilog!(info, "[infantry] agent activity of {agent} not kept: {e}");
+                }
+            });
+        }
+    }
+
+    /// AGENT-ACTIVITY-1: a session is removed: its last turn is written now, and a newer one is pushed to every client
+    /// as the agent's `agent` frame, so its card keeps the agent's real latest activity.
+    fn keep_agent_activity(&self, rec: &SessionRecord) {
+        let Some((agent, act)) = Self::agent_activity_of(rec) else { return };
+        match self.board.record_agent_activity(&agent, &act) {
+            Ok(true) => {
+                if let Ok(Some(p)) = self.board.agent(&agent) {
+                    self.broadcast(wire::AGENT, serde_json::to_string(&p).unwrap_or_default());
+                }
+            }
+            Ok(false) => {}
+            Err(e) => infantry_core::ilog!(info, "[infantry] agent activity of {agent} not kept: {e}"),
+        }
     }
 
     /// Removes a session (ends its process first); the `session_delete` frame and `infantry_session_remove` share it.
@@ -1966,12 +2524,13 @@ impl Daemon {
                     drop(list);
                     // SESSION-GHOST-1: an id only the list copy still holds is taken off the list.
                     let mut cache = self.cache.lock().unwrap();
-                    let before = cache.len();
+                    let gone = cache.iter().find(|r| r.id == sid).cloned();
                     cache.retain(|r| r.id != sid);
-                    if cache.len() == before {
-                        return Err("session_delete refused: no such session".into());
-                    }
                     drop(cache);
+                    let Some(gone) = gone else {
+                        return Err("session_delete refused: no such session".into());
+                    };
+                    self.keep_agent_activity(&gone);
                     self.dirty.store(true, Ordering::SeqCst);
                     self.broadcast(wire::SESSIONS, self.sessions_json());
                     return Ok(());
@@ -1988,7 +2547,10 @@ impl Daemon {
             // Under the session's lock (lock order: session, then cache), so no write of it can land after this.
             self.cache.lock().unwrap().retain(|r| r.id != sid);
         }
-        let wd = entry.lock().unwrap().rec.working_dir.clone();
+        let rec = entry.lock().unwrap().rec.clone();
+        // AGENT-ACTIVITY-1: the agent keeps this session's last turn after the session is gone.
+        self.keep_agent_activity(&rec);
+        let wd = rec.working_dir;
         self.drop_own_folder(&wd, sid);
         Stats::remove(&self.cfg.state_dir, sid);
         crate::frame_log::remove(&self.cfg.state_dir, sid);
@@ -2056,6 +2618,39 @@ fn unusable_in(providers: &str, provider: &str, runner: &str) -> Option<String> 
 /// The frames a `replay_request` after `last` answers with: a `replay_gap` first when older frames were evicted, and one
 /// in place at every hole inside the kept history (frames lost to a failed disk write), so the client moves past a hole
 /// at once instead of holding every later frame for the missing ones.
+/// ANDROID-REPLAY-1: the whole answer to a `replay_request`, always ended by one `replay_done`.
+/// - `before` set: a page of OLDER history, the last `turns` turns below that sequence (lazy-load on scroll up).
+/// - `last` 0 and `turns` > 0: the first open, only the latest `turns` turns (a `turn` frame starts each one).
+/// - otherwise (a resync from a cursor, or `turns` 0): every kept frame after `last`, as before.
+fn replay_answer(history: &VecDeque<(i64, String)>, sid: &str, last: i64, before: Option<i64>, turns: usize) -> Vec<String> {
+    let window = before.is_some() || (last <= 0 && turns > 0);
+    let (mut out, from, has_more) = if window {
+        let below: Vec<&(i64, String)> = history.iter().filter(|(s, _)| before.map_or(true, |b| *s < b)).collect();
+        let starts: Vec<usize> = below.iter().enumerate().filter(|(_, (_, f))| is_turn(f)).map(|(i, _)| i).collect();
+        // Fewer turns than asked (or none at all): the whole range, and nothing older is kept.
+        let cut = if turns > 0 && starts.len() > turns { starts[starts.len() - turns] } else { 0 };
+        let slice: VecDeque<(i64, String)> = below[cut..].iter().map(|x| (*x).clone()).collect();
+        let from = slice.front().map(|h| h.0);
+        let has_more = cut > 0;
+        let out = match from {
+            Some(f) if has_more => replay_frames(&slice, sid, f - 1),
+            _ => replay_frames(&slice, sid, before.map_or(last, |_| 0)),
+        };
+        (out, from, has_more)
+    } else {
+        (replay_frames(history, sid, last), history.iter().find(|(s, _)| *s > last).map(|h| h.0), false)
+    };
+    let to = history.iter().filter(|(s, _)| before.map_or(true, |b| *s < b)).last().map(|h| h.0);
+    let done = json!({"fromSequence": from, "toSequence": to, "hasMore": has_more});
+    out.push(encode(wire::REPLAY_DONE, done.to_string(), Some(sid), None));
+    out
+}
+
+/// A kept frame that starts a turn (the encoded envelope's own type, never a quote inside its data).
+fn is_turn(frame: &str) -> bool {
+    frame.contains(r#""type":"turn""#)
+}
+
 fn replay_frames(history: &VecDeque<(i64, String)>, sid: &str, last: i64) -> Vec<String> {
     let mut out = Vec::new();
     let latest = history.back().map(|h| h.0);
@@ -2101,6 +2696,35 @@ mod replay_hole_tests {
         assert_eq!(out[1], "f7");
         assert_eq!(replay_frames(&h(&[1, 2, 3]), "s", 1), vec!["f2", "f3"]);
     }
+
+    /// 6 turns of 3 frames each: a `turn` frame (seq 1, 4, 7, ...) then two frames of output.
+    fn turns() -> VecDeque<(i64, String)> {
+        (1..=18).map(|s| (s, if s % 3 == 1 { format!(r#"{{"type":"turn","data":"t{s}"}}"#) } else { format!("f{s}") })).collect()
+    }
+
+    #[test]
+    fn a_first_open_sends_only_the_latest_turns_then_the_done_marker() {
+        let out = replay_answer(&turns(), "s", 0, None, 2);
+        assert_eq!(out.len(), 7, "{out:?}"); // turns at 13 and 16: frames 13..=18, then replay_done
+        assert!(out[0].contains("t13"));
+        assert!(out[6].contains("replay_done") && out[6].contains(r#"\"fromSequence\":13"#) && out[6].contains(r#"\"hasMore\":true"#));
+    }
+
+    #[test]
+    fn an_older_page_is_the_turns_below_the_sequence_and_the_last_page_says_no_more() {
+        let out = replay_answer(&turns(), "s", 0, Some(13), 2);
+        assert!(out[0].contains("t7") && out[5] == "f12" && out[6].contains("replay_done"));
+        let out = replay_answer(&turns(), "s", 0, Some(7), 5);
+        assert_eq!(out.len(), 7);
+        assert!(out[6].contains(r#"\"hasMore\":false"#));
+    }
+
+    #[test]
+    fn a_resync_from_a_cursor_sends_everything_after_it_and_still_ends_with_done() {
+        let out = replay_answer(&turns(), "s", 15, None, 2);
+        assert_eq!(out.len(), 4);
+        assert!(out[0].contains("t16") && out[3].contains("replay_done"));
+    }
 }
 
 #[cfg(test)]
@@ -2139,10 +2763,15 @@ fn forward_to_runner(entry: &infantry_runner_source::RunnerEntry, port: u16) -> 
     }
 }
 
-/// RR-6b: lends the session's tunnel token as `INFANTRY_TOKEN` (and in its MCP servers' env), replacing any other.
+/// The token names a session must never inherit from the daemon (the owner's credential): blanked in its env.
+const OWNER_TOKEN_NAMES: [&str; 4] = ["INFANTRY_TOKEN", "INFANTRY_TOKEN_FILE", "AGENTHQ_TOKEN", "AGENTHQ_TOKEN_FILE"];
+
+/// RR-6b: lends the session's own token as `INFANTRY_TOKEN` (and in its MCP servers' env), replacing any other.
+/// AGENT-OWNER-TOKEN-1: the other token names are set blank, so the daemon's own (inherited) credential never reaches it.
 fn set_token(env: &mut Vec<(String, String)>, mcp: &mut infantry_harness::McpPlan, token: &str) {
     let put = |kv: &mut Vec<(String, String)>| {
-        kv.retain(|(k, _)| k != "INFANTRY_TOKEN" && k != "INFANTRY_TOKEN_FILE");
+        kv.retain(|(k, _)| !OWNER_TOKEN_NAMES.iter().any(|n| k.eq_ignore_ascii_case(n)));
+        kv.extend(OWNER_TOKEN_NAMES[1..].iter().map(|n| (n.to_string(), String::new())));
         kv.push(("INFANTRY_TOKEN".into(), token.to_string()));
     };
     put(env);
@@ -2319,5 +2948,174 @@ mod ghost_tests {
         assert!(d.record(&sid).is_none());
         assert!(d.delete_session(&sid).unwrap_err().contains("no such session"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod agent_activity_tests {
+    //! AGENT-ACTIVITY-1: an agent's ticket worker session that is removed after its ticket keeps its last turn on the
+    //! agent, so the agent's card never falls back to an older session that is still listed.
+    use super::*;
+
+    fn daemon_with_profile() -> (Arc<Daemon>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("infantry-agent-activity-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = rusqlite::Connection::open(dir.join(crate::board::DB_FILE)).unwrap();
+        c.execute_batch(
+            "CREATE TABLE agents (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, provider TEXT, model TEXT,
+               instructions TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, project_id TEXT, effort TEXT,
+               trait_ids TEXT NOT NULL DEFAULT '[]', skill_ids TEXT NOT NULL DEFAULT '[]', runner TEXT);
+             INSERT INTO agents (id, name, role, created_at, updated_at, project_id) VALUES ('agent-dev', 'Devops', 'devops', 1, 1, 'project-a');",
+        )
+        .unwrap();
+        drop(c);
+        (Daemon::new(Arc::new(crate::harness::stub::Stub::default()), Config::new(dir.clone(), dir.clone())).unwrap(), dir)
+    }
+
+    fn session(d: &Arc<Daemon>, ticket: &str, turn_at: i64) -> String {
+        let opts = NewOpts { agent_id: Some("agent-dev".into()), ticket_id: Some(ticket.into()), project_id: Some("project-a".into()), ..Default::default() };
+        let mut rec = d.new_record(&opts, "IDLE", "session").unwrap();
+        rec.last_turn_at = Some(turn_at);
+        rec.last_output_at = Some(turn_at + 5);
+        d.list_idle(rec)
+    }
+
+    fn last(d: &Daemon) -> Option<AgentActivity> {
+        d.board.agent("agent-dev").unwrap().unwrap().last_activity
+    }
+
+    #[test]
+    fn a_removed_worker_session_keeps_the_agents_newer_turn() {
+        let (d, dir) = daemon_with_profile();
+        let _old = session(&d, "ticket-old", 1_000);
+        let worker = session(&d, "ticket-new", 50_000);
+        assert_eq!(last(&d), None, "nothing noted before a turn ends or a session goes");
+        d.delete_session(&worker).unwrap();
+        let a = last(&d).expect("the removed worker's last turn is kept on the agent");
+        assert_eq!((a.at, a.session_id.as_str(), a.ticket_id.as_deref()), (50_005, worker.as_str(), Some("ticket-new")));
+        // The agent list carries it too (the card reads the list).
+        assert_eq!(d.board.agents(Some("project-a")).unwrap()[0].last_activity.as_ref().map(|a| a.at), Some(50_005));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_older_session_removed_later_never_hides_the_newer_turn() {
+        let (d, dir) = daemon_with_profile();
+        let old = session(&d, "ticket-old", 1_000);
+        let worker = session(&d, "ticket-new", 50_000);
+        d.delete_session(&worker).unwrap();
+        d.delete_session(&old).unwrap();
+        assert_eq!(last(&d).map(|a| a.at), Some(50_005));
+        // Deleting the agent's profile drops its activity row too.
+        assert!(d.board.delete_agent("agent-dev").unwrap());
+        assert!(d.board.agent("agent-dev").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_session_with_no_agent_or_no_turn_notes_nothing() {
+        let (d, dir) = daemon_with_profile();
+        let mut rec = d.new_record(&NewOpts::default(), "IDLE", "session").unwrap();
+        rec.last_turn_at = Some(9_000);
+        assert!(Daemon::agent_activity_of(&rec).is_none(), "no agent profile");
+        rec.agent_id = Some("role:qa".into());
+        assert!(Daemon::agent_activity_of(&rec).is_none(), "a role-only id is not a profile");
+        rec.agent_id = Some("agent-dev".into());
+        rec.last_turn_at = None;
+        assert!(Daemon::agent_activity_of(&rec).is_none(), "never ran a turn");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Queue ids (opaque to clients) carry who queued the turn: `q-` the owner typed it, `d-` the daemon delivered it.
+const OWNER_PREFIX: &str = "q-";
+const DELIVERED_PREFIX: &str = "d-";
+
+fn is_owner_turn(q: &QueuedTurn) -> bool {
+    !q.id.starts_with(DELIVERED_PREFIX)
+}
+
+#[cfg(test)]
+mod agent_token_tests {
+    use super::set_token;
+
+    #[test]
+    fn a_session_env_carries_its_own_token_and_never_the_owners() {
+        let mut env = vec![("INFANTRY_TOKEN".to_string(), "owner".to_string()), ("AGENTHQ_TOKEN_FILE".to_string(), "C:/owner.token".to_string()), ("X".to_string(), "1".to_string())];
+        let mut mcp = infantry_harness::McpPlan::default();
+        set_token(&mut env, &mut mcp, "session-token");
+        let get = |k: &str| env.iter().filter(|(n, _)| n == k).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
+        assert_eq!(get("INFANTRY_TOKEN"), vec!["session-token"]);
+        // The inherited owner credentials are overridden blank (a child env entry wins over the inherited one).
+        for k in ["INFANTRY_TOKEN_FILE", "AGENTHQ_TOKEN", "AGENTHQ_TOKEN_FILE"] {
+            assert_eq!(get(k), vec![""], "{k}");
+        }
+        assert_eq!(get("X"), vec!["1"]);
+    }
+}
+
+#[cfg(test)]
+mod broken_cli_start_tests {
+    //! A start on a broken or emptied harness CLI is refused in plain words, before any session exists (ticket c035fa19):
+    //! the ticket start (`launch` with the brief), a spawn and a bare `new` all answer the refusal, the list stays empty and
+    //! a working CLI still starts.
+    use super::*;
+
+    const BROKEN: &str = "Claude Code (claude) is broken on this machine: the program is empty. Open Setup and press Repair.";
+
+    fn daemon(problem: Option<&'static str>) -> (Arc<Daemon>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("infantry-broken-cli-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = Daemon::new(Arc::new(crate::harness::stub::Stub::default()), Config::new(dir.clone(), dir.clone())).unwrap();
+        d.set_cli_problem(Arc::new(move |_| problem.map(str::to_string)));
+        (d, dir)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_ticket_start_a_spawn_and_a_new_on_a_broken_cli_are_refused_with_no_session() {
+        let (d, dir) = daemon(Some(BROKEN));
+        for (what, opts) in [
+            ("ticket start", NewOpts { ticket_id: Some("t1".into()), prompt: Some("work".into()), ..Default::default() }),
+            ("spawn", NewOpts { prompt: Some("work".into()), unattended: true, ..Default::default() }),
+            ("new", NewOpts::default()),
+        ] {
+            let err = d.launch(opts).unwrap_err();
+            assert_eq!(err, BROKEN, "{what}");
+        }
+        assert!(d.records().is_empty(), "a refused start left a dead session behind");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_working_cli_still_starts() {
+        let (d, dir) = daemon(None);
+        assert!(d.launch(NewOpts::default()).is_ok());
+        assert_eq!(d.records().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// APPROVAL-FAIL-CLOSED: a session's approval mode. `from_handler` is what the approval handler answered (None: no handler is
+/// wired). Plan mode wins over the setting (PLAN-MODE-1); no handler means Deny, never Allow-All.
+pub fn approval_for(from_handler: Option<infantry_harness::ApprovalMode>, plan_mode: bool) -> infantry_harness::ApprovalMode {
+    use infantry_harness::ApprovalMode as M;
+    match from_handler {
+        _ if plan_mode => M::Plan,
+        Some(m) => m,
+        None => M::Deny,
+    }
+}
+
+#[cfg(test)]
+mod approval_fail_closed_tests {
+    use super::approval_for;
+    use infantry_harness::ApprovalMode as M;
+
+    #[test]
+    fn no_handler_is_deny_not_allow_all() {
+        assert_eq!(approval_for(None, false), M::Deny);
+        assert_eq!(approval_for(None, true), M::Plan);
+        assert_eq!(approval_for(Some(M::Ask), false), M::Ask);
+        assert_eq!(approval_for(Some(M::AllowAll), true), M::Plan);
     }
 }

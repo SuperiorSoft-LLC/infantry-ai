@@ -6,7 +6,8 @@ import { cn, KeyHint } from "@infantry/ui";
 import { ScrollStrip } from "@/components/layout/scroll-strip";
 import type { TabEntry } from "@/plugins/catalog";
 
-export function SessionTabBar({ tabs, value, onChange }: { tabs: TabEntry[]; value: string; onChange: (id: string) => void }) {
+/** [badges]: a count per tab id (ASK-GLOBAL-1: the Mail tab's unread mail and open questions); 0 or absent shows none. */
+export function SessionTabBar({ tabs, value, onChange, badges = {} }: { tabs: TabEntry[]; value: string; onChange: (id: string) => void; badges?: Record<string, number> }) {
   return (
     <ScrollStrip
       as="nav"
@@ -33,6 +34,11 @@ export function SessionTabBar({ tabs, value, onChange }: { tabs: TabEntry[]; val
           >
             <Icon className="size-3.5" aria-hidden />
             {t.label}
+            {(badges[t.id] ?? 0) > 0 && (
+              <span data-testid={`tab-badge-${t.id}`} aria-label={`${badges[t.id]} unread`} className="min-w-4 rounded-full bg-danger px-1 text-center text-[10px] leading-4 font-semibold text-white">
+                {badges[t.id]}
+              </span>
+            )}
             {t.hint && <KeyHint className={active ? "text-danger/80" : ""}>{t.hint}</KeyHint>}
             {active && <span className="absolute inset-x-1 -bottom-px h-0.5 rounded-full bg-danger" />}
           </button>

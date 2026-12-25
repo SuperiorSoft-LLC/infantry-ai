@@ -33,6 +33,29 @@ pub trait Prompter: Send + Sync {
     fn mode(&self, session: &str, project: Option<&str>, role: Option<&str>) -> infantry_harness::ApprovalMode;
     fn approve(&self, session: &str, tool: &str, input: &str, done: Box<dyn FnOnce(bool) + Send>);
     fn ask(&self, session: &str, questions: Vec<infantry_harness::HarnessQuestion>, done: Box<dyn FnOnce(Vec<infantry_harness::HarnessAnswer>) + Send>);
+    /// PATH-SCOPE-2: the place guard of a session working in [cwd] (None = no guard).
+    fn path_scope(&self, _session: &str, _cwd: &std::path::Path) -> Option<infantry_harness::PathScopeSpec> {
+        None
+    }
+    /// PATH-SCOPE-2: a write tool names [paths] outside the allowed folders. [done] runs once the owner, the timer or the
+    /// session's end resolved it; the default (nobody to ask) denies.
+    fn path_approval(&self, _session: &str, _tool: &str, _paths: &[String], done: Box<dyn FnOnce(infantry_harness::PathChoice) + Send>) {
+        done(infantry_harness::PathChoice::Deny)
+    }
+    /// PATH-SCOPE-4: may a session or process start in [cwd]? Err = refused, with the reason in plain words. The default
+    /// (no guard wired) allows.
+    fn spawn_check(&self, _cwd: &std::path::Path) -> Result<(), String> {
+        Ok(())
+    }
+    /// WALL-OFF-1: one fact for the wall log of a walled chat (what it did: never chat text).
+    fn wall_note(&self, _session: &str, _line: &str) {}
+    /// WALL-OFF-1: how long a walled chat may draw nothing before it says so.
+    fn wall_silent_after(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(60)
+    }
+    /// WALL-OFF-1: a walled chat drew nothing within the silent window; [reason] says what is known. The chat tells the owner
+    /// where the log is and offers to restart it with the wall off.
+    fn wall_silent(&self, _session: &str, _reason: &str) {}
     /// The session ended: its open cards close.
     fn end(&self, _session: &str) {}
 }
@@ -62,6 +85,9 @@ pub struct OpenRequest {
     pub runner: std::sync::Arc<dyn infantry_harness::Runner>,
     /// The name of that runner (`local`, or a paired runner's name).
     pub runner_name: String,
+    /// The owner's saved location of this harness's CLI (`cli.executable.<id>`), already checked to exist; None = the
+    /// harness's own lookup.
+    pub program: Option<String>,
 }
 
 impl std::fmt::Debug for OpenRequest {
@@ -114,6 +140,10 @@ pub enum HarnessEvent {
     Tool { name: String, input: String },
     /// A tool call changed a file: the wire `FileWrite` JSON (path, content / edits / patch), drawn as a change box.
     Write(String),
+    /// A to-do tool call (Claude `TodoWrite`, OpenCode `todowrite`) set the agent's list: the wire `todos` JSON array.
+    Todos(String),
+    /// The CLI started (true) or finished (false) compacting its context: a transient session status.
+    Compacting(bool),
     /// Token usage of one model request, as the CLI reported it: the session's stats.
     Usage(TokenUsage),
     /// The CLI's view of the session's own MCP server and of every server it reports (G12).
@@ -150,6 +180,10 @@ pub trait Harness: Send + Sync {
     /// The provider name on the wire (`ready provider=..`, `SessionRecord.provider`, status `tool`).
     fn name(&self) -> &str;
     fn capabilities(&self) -> Capabilities;
+    /// A running turn of this harness can take a forced queued message (`SessionRecord.midTurnInput`). Default false.
+    fn mid_turn_input(&self) -> bool {
+        false
+    }
     fn open(&self, req: OpenRequest, sink: EventSink) -> Result<Box<dyn HarnessSession>, String>;
     /// The provider's `/` commands (`command_catalog`).
     fn commands(&self) -> Vec<infantry_harness::HarnessCommand> {

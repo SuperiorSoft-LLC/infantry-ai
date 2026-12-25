@@ -5,7 +5,7 @@
 // the sidebar's "needs-input" status, here across every project. No new daemon frames.
 import { useMemo } from "react";
 import type { ActiveAgent, AgentActivity } from "@infantry/ui-plugin-api/contract";
-import { useAgent, useAllAgentList } from "@/daemon/agents";
+import { isWorking, useAgent, useAllAgentList } from "@/daemon/agents";
 import { AgentAvatar } from "@/components/agents/agent-avatar";
 import { useRolesLoaded } from "@/components/knowledge/use-knowledge";
 
@@ -15,7 +15,7 @@ export function useAgentActivity(): AgentActivity {
     const agents: ActiveAgent[] = [];
     for (const a of all) if (a.status === "needs-input") agents.push({ id: a.id, name: a.name, status: "needs-input", statusLine: a.statusLine });
     const needsInput = agents.length;
-    for (const a of all) if (a.status === "working") agents.push({ id: a.id, name: a.name, status: "working", statusLine: a.statusLine });
+    for (const a of all) if (isWorking(a)) agents.push({ id: a.id, name: a.name, status: "working", statusLine: a.statusLine });
     return { working: agents.length - needsInput, needsInput, agents };
   }, [all]);
 }

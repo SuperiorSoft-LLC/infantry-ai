@@ -9,14 +9,18 @@
 //! - ASK-STUCK-1: a `PreToolUse` http hook on `AskUserQuestion` answers it, so the CLI never draws its menu in a terminal
 //!   nobody sees;
 //! - STALL-2: the watch's `PreToolUse` / `PostToolUse` http hook on shell tools (the daemon rewrites a long command),
-//!   when the session's env turns the watch on.
+//!   when the session's env turns the watch on;
+//! - PATH-SCOPE-2: a `PreToolUse` http hook on the write tools holds a write outside the allowed folders and asks the host.
 
-use infantry_harness::{ApprovalMode, HarnessAnswer, HarnessEvent, HarnessQuestion, Outbound};
+use infantry_harness::path_scope::{PathScope, WRITE_TOOLS};
+use infantry_harness::{ApprovalMode, HarnessAnswer, HarnessEvent, HarnessQuestion, Outbound, PathChoice, PathScopeSpec};
 use serde_json::{json, Map, Value};
 
 pub const EV_START: &str = "start";
 pub const EV_SUBMIT: &str = "submit";
 pub const EV_STOP: &str = "stop";
+/// PreCompact: the CLI is about to compact its context (the end is the transcript's `compact_boundary`).
+pub const EV_COMPACT: &str = "compact";
 
 pub const PRE_TOOL_USE: &str = "PreToolUse";
 pub const POST_TOOL_USE: &str = "PostToolUse";
@@ -54,6 +58,8 @@ pub struct HookWiring<'a> {
     pub watch_url: Option<String>,
     /// PM-ENFORCE-1: the tools a role policy inspects (None = no policy); they reach the same blocking hook.
     pub policy_matcher: Option<String>,
+    /// PATH-SCOPE-2: wire the write-tool place guard.
+    pub path_guard: bool,
 }
 
 /// The watch URL a session's env asks for: `<INFANTRY_MAIL_BASE>/watch/rewrite/claude` when `INFANTRY_WATCH=on`.
@@ -97,7 +103,7 @@ fn watch_hook(url: &str) -> Value {
 pub fn settings(hooks: Option<&HookWiring<'_>>, bypass: bool) -> String {
     let mut h = Map::new();
     if let Some(w) = hooks {
-        for (hook, ev) in [("SessionStart", EV_START), ("UserPromptSubmit", EV_SUBMIT), ("Stop", EV_STOP)] {
+        for (hook, ev) in [("SessionStart", EV_START), ("UserPromptSubmit", EV_SUBMIT), ("Stop", EV_STOP), ("PreCompact", EV_COMPACT)] {
             h.insert(hook.into(), json!([{"hooks": [{"type": "command", "command": (w.event_command)(ev)}]}]));
         }
         if permission_wanted(w.approval) {
@@ -106,6 +112,10 @@ pub fn settings(hooks: Option<&HookWiring<'_>>, bypass: bool) -> String {
         let mut pre = vec![json!({"matcher": QUESTION_TOOL, "hooks": [http(w.url, w.timeout_sec)]})];
         if let Some(m) = &w.policy_matcher {
             pre.push(json!({"matcher": m, "hooks": [http(w.url, w.timeout_sec)]}));
+        }
+        if w.path_guard {
+            let matcher = WRITE_TOOLS.iter().filter(|t| t.chars().next().is_some_and(char::is_uppercase)).copied().collect::<Vec<_>>().join("|");
+            pre.push(json!({"matcher": matcher, "hooks": [http(w.url, w.timeout_sec)]}));
         }
         if let Some(url) = &w.watch_url {
             pre.push(json!({"matcher": WATCH_MATCHER, "hooks": [watch_hook(url)]}));
@@ -135,6 +145,8 @@ pub enum Call {
     Question { input: Value },
     /// A `PreToolUse` call of a tool a role policy inspects: (tool, input).
     Tool { tool: String, input: Value },
+    /// PATH-SCOPE-2: a write-type tool call (tool, input).
+    Write { tool: String, input: Value },
     /// Anything else (answered with no decision).
     Other,
 }
@@ -145,6 +157,7 @@ pub fn read_call(body: &str) -> Call {
     let input = v.get("tool_input").map(Value::to_string).unwrap_or_else(|| "{}".into());
     match v.get("hook_event_name").and_then(Value::as_str) {
         Some(PERMISSION_REQUEST) => Call::Permission { tool, input },
+        Some(PRE_TOOL_USE) if WRITE_TOOLS.contains(&tool.as_str()) => Call::Write { tool, input: v.get("tool_input").cloned().unwrap_or(Value::Null) },
         Some(PRE_TOOL_USE) if tool == QUESTION_TOOL => Call::Question { input: v.get("tool_input").cloned().unwrap_or(Value::Null) },
         // An older CLI that does not name the event: a permission request carries a tool, a question names its tool.
         Some(PRE_TOOL_USE) => Call::Tool { tool, input: v.get("tool_input").cloned().unwrap_or(Value::Null) },
@@ -165,6 +178,9 @@ pub fn permission_reply(allow: bool, message: Option<&str>) -> String {
 
 /// Why a permission request is denied without asking (every mode but ask).
 pub fn denied_message(a: ApprovalMode, tool: &str) -> String {
+    if a == ApprovalMode::Plan {
+        return format!("{tool}: {}", infantry_harness::PLAN_REFUSAL);
+    }
     format!("the tool approval ({a:?}) does not allow {tool}")
 }
 
@@ -226,6 +242,23 @@ pub fn question_allow(mut input: Value, answers: Map<String, Value>) -> String {
     json!({"hookSpecificOutput": {"hookEventName": PRE_TOOL_USE, "permissionDecision": "allow", "updatedInput": input}}).to_string()
 }
 
+/// The reply to a write the guard lets through (no decision: claude's own permission flow goes on).
+pub const WRITE_PASS: &str = "{}";
+
+/// The refusal the agent reads when a write outside the allowed folders is denied (owner, timeout or session end).
+pub fn path_denied_message(paths: &[String]) -> String {
+    format!(
+        "Infantry AI did not allow writing outside the allowed folders ({}). Do not try another route to the same place: \
+         work inside your own working folder, or ask the owner in plain text to allow that folder.",
+        paths.join(", ")
+    )
+}
+
+/// The reply to a write the owner allowed.
+pub fn path_allow() -> String {
+    json!({"hookSpecificOutput": {"hookEventName": PRE_TOOL_USE, "permissionDecision": "allow"}}).to_string()
+}
+
 pub fn question_deny(reason: &str) -> String {
     json!({"hookSpecificOutput": {"hookEventName": PRE_TOOL_USE, "permissionDecision": "deny", "permissionDecisionReason": reason}})
         .to_string()
@@ -239,11 +272,23 @@ pub struct Answers {
     /// Question id -> (hook call, tool input, each question's own text).
     questions: std::collections::HashMap<String, (u64, Value, Vec<String>)>,
     policy: Option<crate::policy::Policy>,
+    /// PATH-SCOPE-2: the guard (None = off), the folders the owner allowed for this session, the held writes.
+    scope: Option<PathScope>,
+    cwd: String,
+    held: std::collections::HashMap<String, (u64, Vec<String>)>,
 }
 
 impl Answers {
     pub fn new(approval: ApprovalMode) -> Self {
-        Answers { approval, pending: Default::default(), questions: Default::default(), policy: None }
+        Answers {
+            approval,
+            pending: Default::default(),
+            questions: Default::default(),
+            policy: None,
+            scope: None,
+            cwd: String::new(),
+            held: Default::default(),
+        }
     }
 
     pub fn with_policy(mut self, p: Option<crate::policy::Policy>) -> Self {
@@ -251,9 +296,30 @@ impl Answers {
         self
     }
 
+    /// Turns the place guard on for this process (PATH-SCOPE-2); `cwd` resolves relative paths.
+    pub fn set_path_scope(&mut self, spec: Option<&PathScopeSpec>, cwd: &str) {
+        self.scope = spec.filter(|s| s.enabled).map(|s| PathScope::new(true, &s.allowed));
+        self.cwd = cwd.to_string();
+    }
+
+    fn outside(&self, tool: &str, input: &Value) -> Vec<String> {
+        let Some(scope) = &self.scope else { return Vec::new() };
+        scope.check_tool(tool, input, &self.cwd)
+    }
+
+    /// The host's answer to held write [key]; false = no such call.
+    pub fn answer_path(&mut self, key: &str, choice: PathChoice, outbound: &mut Vec<Outbound>) -> bool {
+        let Some((id, paths)) = self.held.remove(key) else { return false };
+        match choice {
+            PathChoice::Deny => outbound.push(Outbound::HookReply { id, body: question_deny(&path_denied_message(&paths)) }),
+            PathChoice::AllowOnce => outbound.push(Outbound::HookReply { id, body: path_allow() }),
+        }
+        true
+    }
+
     /// Permission requests waiting for the host.
     pub fn open(&self) -> bool {
-        !self.pending.is_empty() || !self.questions.is_empty()
+        !self.pending.is_empty() || !self.questions.is_empty() || !self.held.is_empty()
     }
 
     /// Reads one hook call: answers it now (into [outbound]) or asks the host (an event).
@@ -290,6 +356,20 @@ impl Answers {
                     Vec::new()
                 }
             },
+            Call::Write { tool, input } => {
+                if let Some(why) = self.policy.as_ref().and_then(|p| p.refuse(&tool, &input)) {
+                    outbound.push(Outbound::HookReply { id, body: question_deny(&why) });
+                    return vec![HarnessEvent::Warning(format!("claude: role policy refused {tool}"))];
+                }
+                let paths = self.outside(&tool, &input);
+                if paths.is_empty() {
+                    outbound.push(Outbound::HookReply { id, body: WRITE_PASS.into() });
+                    return Vec::new();
+                }
+                let key = format!("hook-{id}");
+                self.held.insert(key.clone(), (id, paths.clone()));
+                vec![HarnessEvent::PathApprovalRequested { id: key, tool, paths }]
+            }
             Call::Other => {
                 outbound.push(Outbound::HookReply { id, body: "{}".into() });
                 Vec::new()
@@ -322,5 +402,24 @@ impl Answers {
         let msg = (!allow).then(|| "the owner denied it".to_string());
         outbound.push(Outbound::HookReply { id, body: permission_reply(allow, msg.as_deref()) });
         true
+    }
+}
+
+#[cfg(test)]
+mod plan_mode {
+    use super::*;
+
+    /// PLAN-MODE-1: a dialog in plan mode (claude's ExitPlanMode, a write) is refused with the plain plan text.
+    #[test]
+    fn a_permission_dialog_in_plan_mode_is_refused_with_the_plan_text() {
+        assert!(permission_wanted(ApprovalMode::Plan));
+        assert_eq!(denied_message(ApprovalMode::Plan, "Write"), format!("Write: {}", infantry_harness::PLAN_REFUSAL));
+        let mut a = Answers::new(ApprovalMode::Plan);
+        let mut out = Vec::new();
+        let body = json!({"hook_event_name": "PermissionRequest", "tool_name": "Edit", "tool_input": {"file_path": "a.rs"}}).to_string();
+        let ev = a.call(7, &body, &mut out);
+        assert!(matches!(ev.as_slice(), [HarnessEvent::Warning(_)]), "{ev:?}: never a card to the owner");
+        let reply = match out.as_slice() { [Outbound::HookReply { body, .. }] => body.clone(), o => panic!("{o:?}") };
+        assert!(reply.contains("\"deny\"") && reply.contains(infantry_harness::PLAN_REFUSAL), "{reply}");
     }
 }

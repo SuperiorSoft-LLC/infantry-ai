@@ -9,6 +9,7 @@ import type { Agent } from "@/mock/types";
 import { useDaemon } from "@/daemon/daemon";
 import { useUi } from "@/state/ui-state";
 import { useWorkerLanes } from "./global-workers";
+import { workingCount } from "@/daemon/agents";
 import { boardStore, useBoard } from "@/components/board/use-board";
 
 function Counter({ value, label, tone }: { value: number; label: string; tone: "muted" | "info" | "ok" }) {
@@ -29,7 +30,10 @@ export function SidebarCounters({ agents, onBoard }: { agents: Agent[]; onBoard:
   const open = useBoard((s) => Object.values(s.tickets).filter((t) => t.status === "todo" || t.status === "in_progress").length);
   const needsInput = agents.filter((a) => a.status === "needs-input").length;
   const ui = useUi();
-  const working = useWorkerLanes().count;
+  // STATUS-ONE-1: the counter counts the same agents the sidebar lists; only the Global Workers button (which says
+  // "in every project") counts every project.
+  const everywhere = useWorkerLanes().count;
+  const working = ui.globalWorkers ? everywhere : workingCount(agents);
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2 px-1">

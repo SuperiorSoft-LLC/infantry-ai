@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) SuperiorSoft LLC
 import { describe, expect, it } from "vitest";
-import { byContributor, createNoticeKindsStore, heldKind, heldNotices, noticeBody, turnsSaved, createEpicsStore, createMcpStore, createScopedSettingsStore, isUnserved, reviewQueue, scopedBody, foldPod, type Envelope } from "../src";
+import { byContributor, createNoticeKindsStore, heldKind, heldNotices, noticeBody, turnsSaved, createEpicsStore, createMcpStore, createScopedSettingsStore, isUnserved, reviewQueue, scopedBody, scopedId, foldPod, type Envelope } from "../src";
 
 function link() {
   const sent: Envelope[] = [];
@@ -55,7 +55,24 @@ describe("panel query stores", () => {
     expect(JSON.parse(scopedBody("a.b", { project: "p" }, { scope: "project", value: null }))).toEqual({ key: "a.b", project: "p", scope: "project", value: null });
     s.getState().send("settings_get", scopedBody("a.b", { project: "p" }));
     l.push({ type: "settings", data: JSON.stringify({ key: "a.b", value: 7, scope: "project", layers: [{ scope: "project", target: "p", value: 7 }] }), requestId: l.sent[0].requestId });
-    expect(s.getState().data["a.b"]).toMatchObject({ value: 7, scope: "project" });
+    expect(s.getState().data[scopedId("a.b")]).toMatchObject({ value: 7, scope: "project" });
+  });
+
+  it("keys scoped values by (key, target) and re-reads every held target of a key on config_changed (SETTINGS-SCOPED-1)", () => {
+    const l = link();
+    const s = createScopedSettingsStore(l);
+    const answer = (i: number, target: object, value: unknown) =>
+      l.push({ type: "settings", data: JSON.stringify({ key: "a.b", value, scope: "project", layers: [], target }), requestId: l.sent[i].requestId });
+    s.getState().send("settings_get", scopedBody("a.b", { project: "p1" }));
+    s.getState().send("settings_get", scopedBody("a.b", { project: "p2" }));
+    answer(0, { project: "p1" }, 1);
+    answer(1, { project: "p2" }, 2);
+    expect(s.getState().data[scopedId("a.b", { project: "p1" })]?.value).toBe(1);
+    expect(s.getState().data[scopedId("a.b", { project: "p2" })]?.value).toBe(2);
+    l.push({ type: "config_changed", data: JSON.stringify({ node: "", key: "other.key", value: 1, scope: "app" }) });
+    expect(l.sent).toHaveLength(2);
+    l.push({ type: "config_changed", data: JSON.stringify({ node: "", key: "a.b", value: 9, scope: "project", project: "p1" }) });
+    expect(l.sent.slice(2).map((e) => JSON.parse(e.data))).toEqual([{ key: "a.b", project: "p1" }, { key: "a.b", project: "p2" }]);
   });
 });
 

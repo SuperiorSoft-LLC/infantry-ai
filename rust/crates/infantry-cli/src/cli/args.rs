@@ -36,18 +36,27 @@ const FLAGS: &[(&str, Kind, &str)] = &[
     ("--endpoints", Kind::Value, "--endpoints expects a file path"),
     ("--token-file", Kind::Value, "--token-file expects a file path"),
     ("--force", Kind::Bool, ""),
+    ("--proof", Kind::Any, "--proof expects the proof text: what you ran or changed and what you saw"),
+    ("--add", Kind::MultiAny, "--add expects a subtask title (\"title\" or \"title :: text\"; repeat it for more)"),
+    ("--subtask", Kind::MultiAny, "--subtask expects a subtask title (\"title\" or \"title :: text\"; repeat it for more)"),
+    ("--keep-worktree", Kind::Bool, ""),
     ("--answer", Kind::MultiAny, "--answer expects an option label (repeat it for a multi-select question)"),
     ("--text", Kind::Any, "--text expects the answer text"),
     ("--escalate", Kind::Bool, ""),
     ("--out", Kind::Value, "--out expects a file path"),
     ("--allow-missing", Kind::Bool, ""),
     ("--update", Kind::Bool, ""),
+    ("--repair", Kind::Bool, ""),
+    ("--remove", Kind::Bool, ""),
     ("--check", Kind::Bool, ""),
     ("--live", Kind::Bool, ""),
     ("--profiles", Kind::Bool, ""),
     ("--project", Kind::Value, "--project expects a project id"),
     ("--status", Kind::Value, "--status expects a column: backlog, todo, in_progress, pending, done"),
     ("--title", Kind::Value, "--title expects a value"),
+    ("--kind", Kind::Value, "--kind expects a comment kind: done, issue, note or handoff"),
+    ("--state", Kind::Value, "--state expects open or resolved"),
+    ("--complete", Kind::Bool, ""),
     ("--query", Kind::Value, "--query expects text"),
     ("--sort", Kind::Value, "--sort expects used, recent, failing or unused"),
     ("--tags", Kind::Value, "--tags expects comma-separated tags"),
@@ -99,6 +108,7 @@ const FLAGS: &[(&str, Kind, &str)] = &[
     ("--exclusive", Kind::Bool, ""),
     ("--append", Kind::Bool, ""),
     ("--edit", Kind::Bool, ""),
+    ("--approve", Kind::Bool, ""),
     ("--role", Kind::Value, "--role expects a role id (see: infantry role list)"),
     ("--provider", Kind::Value, "--provider expects a harness id (claude, opencode, pi, ...)"),
     ("--model", Kind::Value, "--model expects a model id the provider lists"),
@@ -119,6 +129,7 @@ const FLAGS: &[(&str, Kind, &str)] = &[
     ("--before", Kind::Value, "--before expects a ticket id or prefix (see: infantry tickets)"),
     ("--path", Kind::Multi, "--path expects a path or glob, e.g. --path '**/TicketBoard.kt'"),
     ("--related", Kind::Bool, ""),
+    ("--which", Kind::Value, "--which expects latestOpen|latest|first|all"),
     ("--related-to", Kind::Multi, "--related-to expects a ticket id or prefix (see: infantry tickets)"),
     ("--suggest", Kind::Bool, ""),
     ("--backfill", Kind::Bool, ""),
@@ -403,6 +414,14 @@ mod tests {
         assert_eq!(p.val("project"), Some("p1"));
         assert_eq!(p.vals("image"), ["a.png", "b.png"]);
         assert!(p.flag("force"));
+    }
+
+    #[test]
+    fn keep_worktree_is_a_flag() {
+        // TEST-ISOLATE-1: `ticket close --keep-worktree` (in its usage text) was refused as unknown.
+        let p = parse(&v(&["ticket", "close", "abc", "--keep-worktree"])).unwrap();
+        assert_eq!(p.args, ["close", "abc"]);
+        assert!(p.flag("keep-worktree"));
     }
 
     #[test]

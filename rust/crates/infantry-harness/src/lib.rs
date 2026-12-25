@@ -23,8 +23,10 @@
 
 pub mod background;
 pub mod driver;
+pub mod path_scope;
 pub mod shim;
 pub mod stats;
+pub mod todos;
 pub mod writes;
 
 pub use driver::{DriverError, HarnessDriver};
@@ -46,7 +48,17 @@ pub enum ApprovalMode {
     AllowEdits,
     /// Everything allowed (externally sandboxed).
     AllowAll,
+    /// PLAN-MODE-1: read, search and answer only; propose a plan and change nothing until the owner approves it. Each harness
+    /// maps it onto its native plan or read-only mechanism; the daemon refuses mutating tool calls as well
+    /// ([`PLAN_REFUSAL`]), so a harness with no such mechanism is still held.
+    Plan,
 }
+
+/// PLAN-MODE-1: the refusal a session in plan mode gets for a call that would change something.
+pub const PLAN_REFUSAL: &str = "plan mode: ask the owner to approve";
+
+/// PLAN-MODE-1: the note each turn of a session in plan mode starts with.
+pub const PLAN_NOTE: &str = "[infantry] You are in PLAN MODE. Read files, search, run read-only commands and answer; propose a plan. Do not edit or write files, commit, push, run commands with side effects, start or kill sessions, change tickets or settings, or message other agents until the owner approves the plan. A call that would change something is refused (plan mode: ask the owner to approve).";
 
 /// How a turn reaches the CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +179,27 @@ pub struct LaunchRequest {
     /// The watched-runner launcher a harness hook rewrites shell commands to (Kotlin `HarnessHost.watchLauncher`);
     /// None = the watch is off for this session.
     pub watch_launcher: Option<String>,
+    /// The program the user chose for this CLI (a saved location); the driver spawns it in place of the one the harness
+    /// planned, with the same arguments. None = the harness's own choice.
+    pub program: Option<String>,
+    /// PATH-SCOPE-2: the place guard for this session (None = no guard wired).
+    pub path_scope: Option<PathScopeSpec>,
+}
+
+/// The place guard a session runs with: the switch and the allowed folders (both settings, per computer), and (WALL-OFF-1)
+/// whether the OS wall is on for THIS session. The wall is off unless the owner turned it on for the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathScopeSpec {
+    pub enabled: bool,
+    pub allowed: Vec<String>,
+    pub wall: bool,
+}
+
+/// The owner's answer to a held write outside the allowed folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathChoice {
+    AllowOnce,
+    Deny,
 }
 
 /// The name of the daemon's own MCP server (`infantry mcp`), the infantry entry of every [`McpPlan`].
@@ -272,6 +305,8 @@ impl LaunchRequest {
             hooks: None,
             mcp: McpPlan::default(),
             watch_launcher: None,
+            program: None,
+            path_scope: None,
         }
     }
 
@@ -408,6 +443,9 @@ pub enum HarnessEvent {
     ToolFinished { id: String, output: String, exit_code: Option<i32>, ok: bool },
     /// The CLI wants permission; the host answers with [`HarnessDriver::answer`] (same [id]).
     ApprovalRequested { id: String, tool: String, input: String },
+    /// PATH-SCOPE-2: a write tool names [paths] outside the allowed folders; the host answers with
+    /// [`HarnessDriver::answer_path`] (same [id]).
+    PathApprovalRequested { id: String, tool: String, paths: Vec<String> },
     /// The CLI asks the owner one or more questions (a choice menu); the host answers every one, in order, with
     /// [`HarnessDriver::answer_questions`] (same [id]).
     QuestionAsked { id: String, questions: Vec<HarnessQuestion> },
@@ -428,6 +466,9 @@ pub enum HarnessEvent {
     McpState { state: String, servers: Vec<(String, String)> },
     /// The CLI's notice that background task(s) ended (`status`: completed, failed, killed, stopped).
     TaskNotice { ids: Vec<String>, status: String, exit_code: Option<i32> },
+    /// The CLI started (true) or finished (false) compacting its context; the host shows a transient status and clears it
+    /// at the latest when the turn or the process ends.
+    Compacting(bool),
     /// A background task started or ended, from the driver's [`background::BackgroundTracker`] (never from a translator).
     Background(background::BackgroundChange),
 }
@@ -443,6 +484,8 @@ pub trait Translator: Send {
     }
     /// The host's answer to [`HarnessEvent::ApprovalRequested`] [id] (typically queued as an [`Outbound::HookReply`]).
     fn answer(&mut self, _id: &str, _allow: bool) {}
+    /// The host's answer to [`HarnessEvent::PathApprovalRequested`] [id].
+    fn answer_path(&mut self, _id: &str, _choice: PathChoice) {}
     /// The host's answers to [`HarnessEvent::QuestionAsked`] [id], one per question in order.
     fn answer_questions(&mut self, _id: &str, _answers: Vec<HarnessAnswer>) {}
     /// Types [text] into the running turn (the CLI takes it at its next step without stopping). False = it cannot now.
@@ -471,6 +514,11 @@ pub trait Harness: Send + Sync {
     /// The provider id on the wire (`codex`, `claude`, ...).
     fn id(&self) -> &str;
     fn capabilities(&self) -> Capabilities;
+    /// Kotlin `HarnessCapability.MID_TURN_INPUT` / `forcesMidTurn`: a running turn can take a typed message
+    /// ([`Translator::inject`]), so "Send now" can deliver into it. Default false = it cannot.
+    fn mid_turn_input(&self) -> bool {
+        false
+    }
     /// The models it offers on the machine [probe] looks at; empty = only the CLI's default.
     fn models(&self, probe: &dyn Probe) -> Vec<ModelInfo>;
     /// Why the CLI cannot run there (not installed, not signed in); None = fine as far as files and env tell.
@@ -518,11 +566,35 @@ pub trait Harness: Send + Sync {
     fn credential(&self) -> Option<Credential> {
         None
     }
+    /// PROVIDERS-2: the extra API keys the CLI reads for its other model providers (opencode's DeepSeek, pi's Anthropic):
+    /// each is a vault row `harness.<id>.<key id>.key` that a session gets under its variable. Empty = none.
+    fn provider_keys(&self) -> Vec<ProviderKey> {
+        Vec::new()
+    }
     /// What the Usage tab says about a CLI whose plan limits the daemon does not read (it has no meter card), in one or
     /// two plain sentences: why there is none and what is still counted. The `providers` row carries it as `usageNote`
     /// so the tab lists the CLI with this text instead of leaving it out. None = it has a meter, or says nothing.
     fn usage_note(&self) -> Option<String> {
         None
+    }
+}
+
+/// One extra provider key a harness declares ([`Harness::provider_keys`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderKey {
+    /// The row id, one per provider across harnesses (`commandcode`, `deepseek`).
+    pub id: String,
+    /// The environment variable the CLI reads it from.
+    pub env: String,
+    pub label: String,
+    pub help: String,
+    /// Older row ids whose saved key still counts when this row is empty (`cmd` before `commandcode`).
+    pub old_ids: Vec<String>,
+}
+
+impl ProviderKey {
+    pub fn new(id: &str, env: &str, label: &str, help: &str) -> Self {
+        ProviderKey { id: id.into(), env: env.into(), label: label.into(), help: help.into(), old_ids: Vec::new() }
     }
 }
 

@@ -16,8 +16,7 @@ use crate::rules::{hold_reason, holders};
 use crate::store::{LinkRow, RunRow, TicketRow};
 
 /// `ContextLimits.MIN`: the lowest usable context limit.
-pub const CONTEXT_LIMIT_MIN: i32 = 10_000;
-pub const CONTEXT_LIMIT_MAX: i32 = 10_000_000;
+pub use infantry_orchestrator_api::validate::{CONTEXT_LIMIT_MAX, CONTEXT_LIMIT_MIN};
 
 /// Views of every row in `rows`.
 pub fn views(env: &dyn BoardEnv, rows: &HashMap<String, TicketRow>, links: &[LinkRow], runs: &[RunRow]) -> HashMap<String, Ticket> {

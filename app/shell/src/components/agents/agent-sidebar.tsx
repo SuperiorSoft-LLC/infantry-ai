@@ -3,9 +3,10 @@
 // Left sidebar: counters, board, search, role filter, the Waiting on you / Ready to check / Running / Quiet groups,
 // New agent.
 import { useCallback, useEffect } from "react";
-import { Search, UserPlus, SearchX, Unplug } from "lucide-react";
-import { useAgentList } from "@/daemon/agents";
-import { useDaemon } from "@/daemon/daemon";
+import { Search, UserPlus, SearchX, Unplug, Loader2 } from "lucide-react";
+import { useAgentList, useDaemonHost, useSyncing, useUnassignedAgentList } from "@/daemon/agents";
+import { useProjects } from "@/components/git/use-projects";
+import { daemonStore, useDaemon } from "@/daemon/daemon";
 import { useRolesLoaded } from "@/components/knowledge/use-knowledge";
 import { useUi } from "@/state/ui-state";
 import { Input } from "@infantry/ui";
@@ -22,7 +23,11 @@ export function AgentSidebar() {
   const ui = useUi();
   useRolesLoaded();
   const agents = useAgentList();
+  const unassigned = useUnassignedAgentList();
+  const projectId = useProjects((s) => s.currentId);
   const link = useDaemon((s) => s.connection.state);
+  const syncing = useSyncing();
+  const host = useDaemonHost();
   const select = useCallback((id: string) => ui.set("selectedAgentId", id), [ui.set]);
   // Open the newest session when nothing (or a session that is unknown) is selected. CHAT-GONE-2: a chat open on a
   // worker the daemon reports gone stays open, so it can say so (it does not jump to another worker's chat).
@@ -63,13 +68,15 @@ export function AgentSidebar() {
 
       <ScrollArea className="min-h-0 flex-1">
         <div className="space-y-2 px-2.5 pb-3">
-          {agents.length === 0 ? (
+          {agents.length === 0 && unassigned.length === 0 && syncing && link === "open" ? (
+            <EmptyState icon={<Loader2 className="size-6 animate-spin" />} title={`Syncing with ${host}…`} hint="Loading projects and agents." />
+          ) : agents.length === 0 && unassigned.length === 0 ? (
             <EmptyState
               icon={<Unplug className="size-6" />}
               title={link === "open" ? "No sessions yet" : "Not connected"}
               hint={link === "open" ? "Start a new agent to see it here." : "Waiting for the daemon..."}
             />
-          ) : visible.length === 0 ? (
+          ) : visible.length === 0 && unassigned.length === 0 ? (
             <EmptyState icon={<SearchX className="size-6" />} title="No agents match" hint="Clear the search or pick another role." />
           ) : (
             <>
@@ -77,6 +84,18 @@ export function AgentSidebar() {
               <AgentGroup title="Ready to check" tone="info" agents={review} selectedId={ui.selectedAgentId} onSelect={select} />
               <AgentGroup title="Running" tone="ok" agents={running} selectedId={ui.selectedAgentId} onSelect={select} />
               <AgentGroup title="Quiet" tone="muted" agents={quiet} selectedId={ui.selectedAgentId} onSelect={select} />
+              {unassigned.length > 0 && projectId && (
+                <div>
+                  <AgentGroup title="No project" tone="muted" agents={unassigned} selectedId={ui.selectedAgentId} onSelect={select} />
+                  <Button
+                    variant="ghost"
+                    className="mt-1 w-full"
+                    onClick={() => unassigned.forEach((a) => daemonStore().getState().sendFrame({ type: "session_project", data: JSON.stringify({ sessionId: a.id, projectId }) }))}
+                  >
+                    Move to this project
+                  </Button>
+                </div>
+              )}
             </>
           )}
         </div>

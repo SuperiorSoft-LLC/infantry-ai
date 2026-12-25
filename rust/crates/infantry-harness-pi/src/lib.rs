@@ -88,6 +88,8 @@ pub fn approval_value(mode: ApprovalMode) -> &'static str {
         ApprovalMode::Ask => "ASK",
         ApprovalMode::AllowEdits => "ALLOW_EDITS",
         ApprovalMode::AllowAll => "ALLOW_ALL",
+        // PLAN-MODE-1: pi has no plan mode; its deny approval is the native hold (the daemon gate refuses the rest).
+        ApprovalMode::Plan => "DENY",
     }
 }
 
@@ -201,6 +203,23 @@ const KEY_VARS: &[&str] = &[
 ];
 
 impl Harness for PiHarness {
+    /// pi's RPC mode steers a running turn ([`rpc`] `inject`).
+    fn mid_turn_input(&self) -> bool {
+        true
+    }
+
+    /// PROVIDERS-2: pi has no account of its own; each model provider takes its own key (Kotlin module.json `credentials`).
+    fn provider_keys(&self) -> Vec<infantry_harness::ProviderKey> {
+        use infantry_harness::ProviderKey as K;
+        vec![
+            K::new("anthropic", "ANTHROPIC_API_KEY", "Anthropic", "Create an API key in the Anthropic Console (console.anthropic.com). Only needed for the anthropic/* models."),
+            K::new("deepseek", "DEEPSEEK_API_KEY", "DeepSeek", "Create an API key at platform.deepseek.com. Only needed for the deepseek/* models."),
+            K::new("google", "GEMINI_API_KEY", "Google Gemini", "Create an API key in Google AI Studio (aistudio.google.com). Only needed for the google/* models."),
+            K::new("commandcode", "CMD_API_KEY", "Command Code", "Create an API key at commandcode.ai. Only needed for the commandcode/* models."),
+            K::new("opencode-go", "OPENCODE_API_KEY", "OpenCode Go", "Create an API key in your OpenCode account (opencode.ai). Only needed for the opencode-go/* models."),
+        ]
+    }
+
     fn id(&self) -> &str {
         ID
     }
@@ -215,7 +234,7 @@ impl Harness for PiHarness {
             resume: true,
             usage: true,
             model_selection: true,
-            approval_modes: vec![ApprovalMode::Deny, ApprovalMode::Ask, ApprovalMode::AllowEdits, ApprovalMode::AllowAll],
+            approval_modes: vec![ApprovalMode::Deny, ApprovalMode::Ask, ApprovalMode::AllowEdits, ApprovalMode::AllowAll, ApprovalMode::Plan],
         }
     }
 
@@ -319,5 +338,16 @@ mod tests {
         let note = PiHarness::default().usage_note().expect("pi has no plan-limit reader, so it says why");
         assert!(note.contains("no plan of its own") && note.contains("count in Stats"), "{note}");
         assert!(!note.contains('\n'), "one paragraph for a card: {note}");
+    }
+}
+
+#[cfg(test)]
+mod plan_mode {
+    use super::*;
+
+    /// PLAN-MODE-1: pi has no plan mode; plan mode hands it the deny approval (the daemon gate refuses the rest).
+    #[test]
+    fn plan_mode_hands_pi_the_deny_approval() {
+        assert_eq!(approval_value(ApprovalMode::Plan), "DENY");
     }
 }

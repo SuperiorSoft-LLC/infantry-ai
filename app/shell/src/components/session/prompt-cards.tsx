@@ -10,6 +10,7 @@ import { ShieldQuestion, MessageCircleQuestion } from "lucide-react";
 import { promptKey, promptsOf, type OpenPrompt } from "@infantry/client";
 import { Button, Chip, Input, PanelCard, cn } from "@infantry/ui";
 import { usePrompts } from "./use-prompts";
+import { Markdown } from "./markdown";
 
 const DECISIONS: { id: string; label: string; variant: "default" | "outline" | "destructive" }[] = [
   { id: "allow_once", label: "Allow once", variant: "default" },
@@ -92,7 +93,9 @@ function QuestionCard({ p }: { p: OpenPrompt }) {
       }
       action={expiryText(p) && <Chip tone="amber">{expiryText(p)}</Chip>}
     >
-      <p className="mb-3 text-sm whitespace-pre-wrap">{p.question}</p>
+      <div className="mb-3 text-sm break-words">
+        <Markdown text={p.question ?? ""} />
+      </div>
       <div className="flex flex-wrap gap-2">
         {p.options.map((o, i) => {
           const on = picked.includes(o.label);
@@ -148,7 +151,8 @@ function KeyedCard({ onKeyDown, label, children }: { onKeyDown: (e: React.Keyboa
 
 export function PromptCards({ sessionId }: { sessionId: string }) {
   const open = usePrompts((s) => s.open);
-  const list = useMemo(() => promptsOf(open, sessionId), [open, sessionId]);
+  // PATH-SCOPE-3: a place-guard card is the app-wide permission window's, not the composer's.
+  const list = useMemo(() => promptsOf(open, sessionId).filter((p) => !p.guard), [open, sessionId]);
   if (list.length === 0) return null;
   return (
     <div className="flex max-h-[45%] flex-col gap-2 overflow-auto px-4 pt-2">

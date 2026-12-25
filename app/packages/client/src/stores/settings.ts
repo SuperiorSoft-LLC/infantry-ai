@@ -140,8 +140,9 @@ export function createSettingsStore(link: SettingsLink): SettingsStore {
           return;
         }
         case "config_changed": {
-          const p = json<{ node: string; key: string; value: unknown; rev?: number }>(env.data);
-          if (!p) return;
+          const p = json<{ node: string; key: string; value: unknown; rev?: number; scope?: string }>(env.data);
+          // SETTINGS-EVENT-1: every write announces itself; this store holds the app-scope values of declared keys only.
+          if (!p || !p.node || (p.scope && p.scope !== "app")) return;
           write(settingKey(p.node, p.key), p.value, p.value === null || p.value === undefined);
           set({ rev: p.rev ?? get().rev });
           for (const [id, f] of Object.entries(get().inflight)) if (f.cell === settingKey(p.node, p.key)) settle(id);

@@ -5,19 +5,26 @@ import { useEffect, useMemo, useState } from "react";
 import { useLayout } from "@/state/ui-state";
 import { DndContext, DragOverlay, KeyboardSensor, MouseSensor, TouchSensor, closestCorners, useSensor, useSensors, type DragEndEvent, type DragOverEvent, type DragStartEvent } from "@dnd-kit/core";
 import { arrayMove, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
-import { LayoutGrid, Plus, X } from "lucide-react";
+import { Archive, Flag, LayoutGrid, Plus } from "lucide-react";
 import { LANES, LANE_TITLES, hop, laneOf, matchesFilter } from "@infantry/client";
-import { AppDialog, Button, EmptyState } from "@infantry/ui";
+import { AppDialog, Button, EmptyState, RefusalBanner } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
+import { ArchiveDialog } from "./archive-dialog";
+import { CheckoutTitleInput } from "./checkout-input";
 import { FilterBar } from "./filter-bar";
 import { Lane } from "./lane";
 import { TicketCardView } from "./ticket-card";
 import { TicketDialog } from "./ticket-dialog";
 import { boardStore, useBoard } from "./use-board";
+import { EpicMoveBar } from "./epic-move-bar";
+import { selectionStore } from "./selection";
+import { useLauncher } from "@/components/dialogs/new-agent-dialog";
+import { daemonStore } from "@/daemon/daemon";
+import { useProjects } from "@/components/git/use-projects";
 import "./board.css";
 
 /** The lane a dnd-kit `over` id names: a lane drop zone, or the lane of the ticket under the pointer. */
-function laneOfOver(id: string | number | undefined): string | null {
+export function laneOfOver(id: string | number | undefined): string | null {
   if (id === undefined) return null;
   const s = String(id);
   if (s.startsWith("lane:")) return s.slice(5);
@@ -30,10 +37,16 @@ export function BoardDialog({ onClose }: { onClose: () => void }) {
   const filter = useBoard((s) => s.filter);
   const refusal = useBoard((s) => s.refusal);
   const link = useDaemon((s) => s.connection.state);
+  const currentProject = useProjects((s) => s.currentId);
   const [openId, setOpenId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [checkingOut, setCheckingOut] = useState(false);
   const [dragId, setDragId] = useState<string | null>(null);
   const [overLane, setOverLane] = useState<string | null>(null);
+  // The paired runners the runner badges check against (`runner_admin list`); the selection ends with the board.
+  useLauncher();
+  useEffect(() => () => selectionStore.getState().clear(), []);
   useEffect(() => {
     if (link === "open") boardStore().getState().ensureLoaded();
   }, [link]);
@@ -69,6 +82,9 @@ export function BoardDialog({ onClose }: { onClose: () => void }) {
       const from = full.indexOf(id);
       if (from === to || (overIsLane && from === full.length - 1)) return;
       board.reorder(status, arrayMove(full, from, overIsLane ? full.length - 1 : to));
+    } else if (status === "in_progress" && (t.status === "todo" || t.status === "backlog")) {
+      // PARITY-AUDIT-1 #9 (Kotlin BoardDropSession): a drop into In Progress is the Start action; the daemon moves the card when it starts.
+      daemonStore().getState().sendFrame({ type: "ticket_start", data: JSON.stringify({ id }), requestId: `ui:drop-start:${Date.now().toString(36)}` });
     } else board.move(id, status, to);
   };
 
@@ -76,7 +92,7 @@ export function BoardDialog({ onClose }: { onClose: () => void }) {
     <AppDialog
       open
       // A ticket's detail stacks above the board: Esc closes that first, never the board under it.
-      onOpenChange={(o) => !o && !openId && !creating && onClose()}
+      onOpenChange={(o) => !o && !openId && !creating && !archiveOpen && !checkingOut && onClose()}
       title="Board"
       description="ticket → dev → staging → main"
       wide="screen"
@@ -86,31 +102,42 @@ export function BoardDialog({ onClose }: { onClose: () => void }) {
           <div className="min-w-0 flex-1">
             <FilterBar />
           </div>
+          <Button size="sm" variant="outline" onClick={() => setArchiveOpen(true)} title="Archived tickets: search and restore">
+            <Archive /> Archive
+          </Button>
+          {checkingOut ? (
+            <CheckoutTitleInput
+              onCancel={() => setCheckingOut(false)}
+              onCreate={(title) => {
+                boardStore().getState().save({ title, ticketType: "checkpoint" });
+                setCheckingOut(false);
+              }}
+            />
+          ) : (
+            <Button size="sm" variant="outline" title="Checkpoint: a title-only milestone; reaching it or starting it rings and notifies" onClick={() => setCheckingOut(true)}>
+              <Flag /> Checkpoint
+            </Button>
+          )}
           <Button size="sm" onClick={() => setCreating(true)}>
             <Plus /> New ticket
           </Button>
         </div>
-      {refusal && (
-        <div role="alert" className="mb-3 flex items-start justify-between gap-2 rounded-lg border border-danger/60 bg-danger/10 p-2 text-xs text-danger">
-          <span>{refusal}</span>
-          <Button variant="ghost" size="icon" className="size-5" aria-label="Dismiss" onClick={() => boardStore().getState().clearRefusal()}>
-            <X className="size-3" />
-          </Button>
-        </div>
-      )}
+      <RefusalBanner text={refusal} onDismiss={() => boardStore().getState().clearRefusal()} />
+      <EpicMoveBar />
       {!loaded ? (
         <EmptyState icon={<LayoutGrid className="size-6" />} title={link === "open" ? "Loading the board…" : "Waiting for the daemon…"} hint={link === "open" ? undefined : "The board appears when the connection opens."} />
       ) : (
         <DndContext sensors={sensors} collisionDetection={closestCorners} onDragStart={onStart} onDragOver={onOver} onDragEnd={onEnd} onDragCancel={() => (setDragId(null), setOverLane(null))}>
-          <div className={layout.laneSnap ? "grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] snap-x snap-mandatory auto-cols-[100%] grid-flow-col gap-3 overflow-x-auto overscroll-x-contain pb-2 [&>*]:snap-start" : "grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] auto-cols-[minmax(240px,1fr)] grid-flow-col gap-3 overflow-x-auto pb-2"}>
+          <div className={layout.laneSnap ? "flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain pb-2" : "flex min-h-0 flex-1 gap-3 overflow-x-auto pb-2"}>
             {lanes.map((l) => (
-              <Lane key={l.status} status={l.status} title={LANE_TITLES[l.status]} tickets={l.shown} total={l.all.length} over={overLane === l.status && !!dragId} onOpen={setOpenId} />
+              <Lane key={l.status} status={l.status} title={LANE_TITLES[l.status]} tickets={l.shown} total={l.all.length} over={overLane === l.status && !!dragId} onOpen={setOpenId} project={currentProject} snap={!!layout.laneSnap} />
             ))}
           </div>
           <DragOverlay dropAnimation={{ duration: 180 }}>{dragged ? <TicketCardView t={dragged} overlay /> : null}</DragOverlay>
         </DndContext>
       )}
-      <TicketDialog ticketId={openId} creating={creating} onClose={() => (setOpenId(null), setCreating(false))} />
+      <ArchiveDialog open={archiveOpen} onClose={() => setArchiveOpen(false)} />
+      <TicketDialog ticketId={openId} creating={creating} onClose={() => (setOpenId(null), setCreating(false))} onOpenTicket={setOpenId} />
       </div>
     </AppDialog>
   );

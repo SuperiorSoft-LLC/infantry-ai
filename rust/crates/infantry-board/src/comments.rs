@@ -19,7 +19,7 @@ use crate::env::BoardEnv;
 use crate::store;
 
 pub const MODULE_ID: &str = "Infantry_Board";
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 /// The notify entry for the human user: a notice in the app, not mail.
 pub const OWNER_ENTRY: &str = "owner";
 pub const OPEN: &str = "open";
@@ -108,6 +108,10 @@ impl Comments {
                 .unwrap_or(0);
             if current < SCHEMA_VERSION {
                 for s in MIGRATION {
+                    tx.execute(s, [])?;
+                }
+                // SUBTASKS-1 (storage version 2): the subtasks table. IF NOT EXISTS, so a version-1 database upgrades in place.
+                for s in crate::subtasks::DDL {
                     tx.execute(s, [])?;
                 }
                 tx.execute(
@@ -389,7 +393,8 @@ impl Comments {
         Ok(missed)
     }
 
-    /// A comment by id or unique prefix (`%` and `_` ignored); None for unknown or ambiguous.
+    /// A comment by full id, unique prefix, or unique suffix (the short id listings print; `%` and `_` ignored).
+    /// None for unknown; a key that matches several comments is refused with a clear error.
     pub fn get(&self, id_or_prefix: &str) -> Result<Option<Comment>, OrchError> {
         let key: String = id_or_prefix.trim().chars().filter(|c| *c != '%' && *c != '_').collect();
         if key.is_empty() {
@@ -398,12 +403,19 @@ impl Comments {
         let found = self
             .db
             .read(|c| {
-                let mut st = c.prepare("SELECT * FROM infantry_board_comments WHERE id LIKE ?1")?;
-                let v = st.query_map([format!("{key}%")], comment_of)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                let mut st = c.prepare("SELECT * FROM infantry_board_comments WHERE id LIKE ?1 OR id LIKE ?2")?;
+                let v = st.query_map([format!("{key}%"), format!("%{key}")], comment_of)?.collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok(v)
             })
             .map_err(failed)?;
-        Ok(if found.len() == 1 { found.into_iter().next() } else { None })
+        if let Some(exact) = found.iter().find(|c| c.id == key) {
+            return Ok(Some(exact.clone()));
+        }
+        match found.len() {
+            0 => Ok(None),
+            1 => Ok(found.into_iter().next()),
+            n => Err(refused(format!("comment id '{key}' is ambiguous ({n} comments match); give more characters"))),
+        }
     }
 
     /// Marks a comment resolved (idempotent, no mail); None for an unknown / ambiguous id.

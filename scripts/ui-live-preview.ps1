@@ -17,11 +17,11 @@
 #   pwsh scripts/ui-live-preview.ps1 -PluginsDir D:\p  # load a folder rust/plugins/stage.sh laid out
 # Plugins: with none of the three, the dev daemon loads no plugins. Staged plugins go into the state dir.
 # Disk: every worktree's preview builds into ONE shared cargo target dir outside the worktrees (default
-# %LOCALAPPDATA%\infantry-dev\preview-target), so N UI workers cost one daemon build, not N copies of rust/target.
+# <build root>\cargo-target, BUILD-ROOT-1), so N UI workers cost one daemon build, not N copies of rust/target.
 [CmdletBinding()]
 param(
   [switch]$Keep,
-  [string]$TargetDir = (Join-Path $env:LOCALAPPDATA 'infantry-dev\preview-target'),
+  [string]$TargetDir = $(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { . (Join-Path $PSScriptRoot 'build-root.ps1'); Join-Path (Get-InfantryBuildRoot) 'cargo-target' }),
   [string]$PluginsDir,
   [switch]$StagePlugins,
   [switch]$TestPlugins

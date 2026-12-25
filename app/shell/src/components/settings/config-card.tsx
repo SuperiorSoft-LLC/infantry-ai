@@ -16,7 +16,7 @@ import { settingsStore, useSettings } from "./use-settings";
 const slot = (i: number) => `f${i}`;
 
 /** The zod type of one field. A dotted key is not a form path, so the form uses slots (`f0`, `f1`). */
-function fieldSchema(f: ConfigField): z.ZodType {
+export function fieldSchema(f: ConfigField): z.ZodType {
   switch (f.type) {
     case "checkbox":
       return z.boolean();
@@ -41,7 +41,7 @@ function fieldSchema(f: ConfigField): z.ZodType {
   }
 }
 
-function formValue(f: ConfigField, v: unknown): unknown {
+export function formValue(f: ConfigField, v: unknown): unknown {
   if (f.type === "checkbox") return v === true;
   if (f.type === "multiSelect") return Array.isArray(v) ? v : [];
   if (f.type === "number") return v == null ? "" : String(v);
@@ -51,6 +51,82 @@ function formValue(f: ConfigField, v: unknown): unknown {
 
 function optionLabel(f: ConfigField, o: string): string {
   return f.optionLabels?.[o] ?? o;
+}
+
+/** The ONE editor for a declared field (SETTINGS-FIELDS-1): a switch for `checkbox`, a select, toggles for
+ *  `multiSelect`, an input for `number`/`text`. `value` is the form value (`formValue`); `onCommit` writes it,
+ *  `onChange` only updates the draft. Used by `ConfigCard` and the Settings page's scoped rows. */
+export function FieldControl({
+  field: f,
+  id,
+  value,
+  disabled,
+  invalid,
+  placeholder,
+  onChange,
+  onCommit,
+}: {
+  field: ConfigField;
+  id?: string;
+  value: unknown;
+  disabled?: boolean;
+  invalid?: boolean;
+  placeholder?: string;
+  onChange: (v: unknown) => void;
+  onCommit: (v: unknown) => void;
+}) {
+  const label = f.label ?? f.key;
+  switch (f.type) {
+    case "checkbox":
+      return <Switch id={id} aria-label={label} disabled={disabled} checked={value === true} onCheckedChange={(v) => onCommit(v)} />;
+    case "select":
+      return (
+        <Select disabled={disabled} value={value == null || value === "" ? undefined : String(value)} onValueChange={(v) => onCommit(v)}>
+          <SelectTrigger id={id} aria-label={label} className="w-44">
+            <SelectValue placeholder={placeholder} />
+          </SelectTrigger>
+          <SelectContent>
+            {(f.options ?? []).map((o) => (
+              <SelectItem key={o} value={o}>
+                {optionLabel(f, o)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      );
+    case "multiSelect":
+      return (
+        <ToggleGroup type="multiple" variant="outline" size="sm" aria-label={label} disabled={disabled} value={(value as string[]) ?? []} onValueChange={(v) => onCommit(v)}>
+          {(f.options ?? []).map((o) => (
+            <ToggleGroupItem key={o} value={o}>
+              {optionLabel(f, o)}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+      );
+    case "number":
+    case "text":
+      return (
+        <Input
+          id={id}
+          aria-label={label}
+          className="w-44"
+          type={f.type === "number" ? "number" : "text"}
+          min={f.min ?? undefined}
+          max={f.max ?? undefined}
+          step={f.step ?? undefined}
+          disabled={disabled}
+          aria-invalid={invalid}
+          placeholder={placeholder}
+          value={String(value ?? "")}
+          onChange={(e) => onChange(e.target.value)}
+          onBlur={(e) => onCommit(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && onCommit(e.currentTarget.value)}
+        />
+      );
+    default:
+      return <span className="font-mono text-xs text-muted-foreground">{JSON.stringify(value)}</span>;
+  }
 }
 
 export function ConfigCard({ group }: { group: ConfigGroup }) {
@@ -89,57 +165,17 @@ export function ConfigCard({ group }: { group: ConfigGroup }) {
             <Controller
               control={form.control}
               name={slot(i)}
-              render={({ field }) => {
-                switch (f.type) {
-                  case "checkbox":
-                    return <Switch id={id} disabled={disabled} checked={field.value === true} onCheckedChange={(v) => void commit(i, v)} />;
-                  case "select":
-                    return (
-                      <Select disabled={disabled} value={String(field.value ?? "")} onValueChange={(v) => void commit(i, v)}>
-                        <SelectTrigger id={id} className="w-44">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {(f.options ?? []).map((o) => (
-                            <SelectItem key={o} value={o}>
-                              {optionLabel(f, o)}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    );
-                  case "multiSelect":
-                    return (
-                      <ToggleGroup type="multiple" variant="outline" size="sm" disabled={disabled} value={(field.value as string[]) ?? []} onValueChange={(v) => void commit(i, v)}>
-                        {(f.options ?? []).map((o) => (
-                          <ToggleGroupItem key={o} value={o}>
-                            {optionLabel(f, o)}
-                          </ToggleGroupItem>
-                        ))}
-                      </ToggleGroup>
-                    );
-                  case "number":
-                  case "text":
-                    return (
-                      <Input
-                        id={id}
-                        className="w-44"
-                        type={f.type === "number" ? "number" : "text"}
-                        min={f.min ?? undefined}
-                        max={f.max ?? undefined}
-                        step={f.step ?? undefined}
-                        disabled={disabled}
-                        aria-invalid={!!error}
-                        value={String(field.value ?? "")}
-                        onChange={(e) => form.setValue(slot(i), e.target.value, { shouldValidate: true })}
-                        onBlur={(e) => void commit(i, e.target.value)}
-                        onKeyDown={(e) => e.key === "Enter" && void commit(i, e.currentTarget.value)}
-                      />
-                    );
-                  default:
-                    return <span className="font-mono text-xs text-muted-foreground">{JSON.stringify(field.value)}</span>;
-                }
-              }}
+              render={({ field }) => (
+                <FieldControl
+                  field={f}
+                  id={id}
+                  value={field.value}
+                  disabled={disabled}
+                  invalid={!!error}
+                  onChange={(v) => form.setValue(slot(i), v, { shouldValidate: true })}
+                  onCommit={(v) => void commit(i, v)}
+                />
+              )}
             />
           </SettingRow>
         );

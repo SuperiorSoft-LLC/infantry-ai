@@ -74,6 +74,8 @@ pub const MAIL: &str = "mail";
 pub const MAILS: &str = "mails";
 pub const MAIL_THREADS: &str = "mail_threads";
 pub const MAIL_WAITING: &str = "mail_waiting";
+/// MAIL-OWNER-1: the owner files read mail away (data: a JSON array of message ids); each changed message comes back as `mail`.
+pub const MAIL_ARCHIVE: &str = "mail_archive";
 pub const BG_JOB: &str = "bg_job";
 pub const PROGRESS: &str = "progress";
 pub const WAITING: &str = "waiting";
@@ -85,6 +87,8 @@ pub const PLUGIN_ADMIN: &str = "plugin_admin";
 /// WEBUI-1: pushed to every client after a plugin is enabled or disabled, `{"id", "enabled"}`: re-read the plugin list.
 pub const PLUGINS_CHANGED: &str = "plugins_changed";
 pub const PROCESS_PRESSURE: &str = "process_pressure";
+/// STATUS-LINE-1: daemon -> clients every few seconds: `{freeMb, totalMb, agents, agentsCpuPercent}`.
+pub const HOST_STATS: &str = "host_stats";
 pub const MAIL_REFUSED: &str = "mail_refused";
 pub const TEXT_DELTA: &str = "text_delta";
 pub const STATUS: &str = "status";
@@ -167,6 +171,8 @@ pub const AGENT_SWAP: &str = "agent_swap";
 pub const AGENT_SWAPPED: &str = "agent_swapped";
 pub const SESSION_SWAP: &str = "session_swap";
 pub const SESSION_SWAPPED: &str = "session_swapped";
+/// PLAN-MODE-1: `{sessionId, mode: "plan"|"normal"}` (owner only) -> `session_mode` `{sessionId, mode, planMode, changed, effect}`; the record is pushed.
+pub const SESSION_MODE: &str = "session_mode";
 pub const AGENT_ROSTER: &str = "agent_roster";
 pub const ROSTER: &str = "roster";
 pub const SESSION_STATS_GET: &str = "session_stats_get";
@@ -191,6 +197,9 @@ pub const TICKET_START_NEXT: &str = "ticket_start_next";
 pub const SETTINGS_GET: &str = "settings_get";
 pub const SETTINGS_SET: &str = "settings_set";
 pub const SETTINGS: &str = "settings";
+pub const WALL_GET: &str = "wall_get";
+pub const WALL_SET: &str = "wall_set";
+pub const WALL: &str = "wall";
 pub const NOTIFY_KINDS: &str = "notify_kinds";
 pub const NOTIFY_KINDS_LIST: &str = "notify_kinds_list";
 pub const NOTIFY_KIND_SET: &str = "notify_kind_set";
@@ -290,6 +299,9 @@ pub const PIPELINE_SHOW: &str = "pipeline_show";
 pub const PIPELINE_RECORD: &str = "pipeline_record";
 pub const PIPELINE_CHECK: &str = "pipeline_check";
 pub const PIPELINE_STATE: &str = "pipeline_state";
+pub const SUBTASK_LIST: &str = "subtask_list";
+pub const SUBTASK_ACT: &str = "subtask_act";
+pub const SUBTASKS: &str = "subtasks";
 pub const NOTIFY: &str = "notify";
 pub const SPOKEN: &str = "spoken";
 pub const SECRET_SET: &str = "secret_set";
@@ -402,6 +414,7 @@ pub const ALL: &[&str] = &[
     MAILS,
     MAIL_THREADS,
     MAIL_WAITING,
+    MAIL_ARCHIVE,
     BG_JOB,
     PROGRESS,
     WAITING,
@@ -412,6 +425,7 @@ pub const ALL: &[&str] = &[
     PLUGIN_ADMIN,
     PLUGINS_CHANGED,
     PROCESS_PRESSURE,
+    HOST_STATS,
     MAIL_REFUSED,
     TEXT_DELTA,
     STATUS,
@@ -494,6 +508,7 @@ pub const ALL: &[&str] = &[
     AGENT_SWAPPED,
     SESSION_SWAP,
     SESSION_SWAPPED,
+    SESSION_MODE,
     AGENT_ROSTER,
     ROSTER,
     SESSION_STATS_GET,
@@ -518,6 +533,9 @@ pub const ALL: &[&str] = &[
     SETTINGS_GET,
     SETTINGS_SET,
     SETTINGS,
+    WALL_GET,
+    WALL_SET,
+    WALL,
     NOTIFY_KINDS,
     NOTIFY_KINDS_LIST,
     NOTIFY_KIND_SET,
@@ -617,6 +635,9 @@ pub const ALL: &[&str] = &[
     PIPELINE_RECORD,
     PIPELINE_CHECK,
     PIPELINE_STATE,
+    SUBTASK_LIST,
+    SUBTASK_ACT,
+    SUBTASKS,
     NOTIFY,
     SPOKEN,
     SECRET_SET,

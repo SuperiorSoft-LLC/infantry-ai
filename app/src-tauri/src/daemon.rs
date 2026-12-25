@@ -32,6 +32,12 @@ const EXE: &str = "infantry-daemon";
 
 /// Variables the sidecar must not inherit: the app's own endpoint and token (a daemon on loopback needs none, and the
 /// launching shell's token belongs to another daemon), the app's UI knobs, and a launching claude's session guard.
+/// PATH-SCOPE-5: the OS files folder the launcher hands the daemon: `INFANTRY_OS_FILES_ROOT`, else the OS's
+/// `BATTALION_FILES_ROOT`; absolute only, never a built-in default.
+pub fn os_files_root(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    ["INFANTRY_OS_FILES_ROOT", "BATTALION_FILES_ROOT"].iter().filter_map(|k| get(k)).map(|v| v.trim().to_string()).find(|v| !v.is_empty() && Path::new(v).is_absolute())
+}
+
 const ENV_DROP: [&str; 6] = ["INFANTRY_URL", "INFANTRY_PORT", "INFANTRY_HOST", "INFANTRY_TOKEN", "INFANTRY_TOKEN_FILE", "INFANTRY_STATE_DIR"];
 const ENV_DROP_PREFIX: [&str; 4] = ["AGENTHQ_", "INFANTRY_UI_", "INFANTRY_PERF_", "CLAUDE"];
 
@@ -314,6 +320,11 @@ pub fn ensure(state: &Path, port: u16, cwd: &Path, launch: &Launch, log_keep: us
     cmd.env("PATH", infantry_proc::user_path::extend(&std::env::var_os("PATH").unwrap_or_default().to_string_lossy()));
     // The agents' `infantry health` reports the app version from this (the app is the one place the installed version is known).
     cmd.env("INFANTRY_APP_VERSION", env!("CARGO_PKG_VERSION"));
+    // PATH-SCOPE-5: the daemon's folder guard needs the OS files folder; the app never guesses it. Its own environment
+    // (`INFANTRY_OS_FILES_ROOT`) or the OS's (`BATTALION_FILES_ROOT`) is passed on; with neither the daemon says it is unset.
+    if let Some(root) = os_files_root(&|k| std::env::var(k).ok()) {
+        cmd.env("INFANTRY_OS_FILES_ROOT", root);
+    }
     if launch.remote {
         let f = launch.token_file.as_ref().ok_or("phone access needs a token file")?;
         cmd.env("INFANTRY_TOKEN_FILE", f);
@@ -489,5 +500,19 @@ Connection: close
         assert!(foreign("http://localhost:8787"));
         assert!(!foreign("ws://127.0.0.1:18990/ws"));
         assert!(ensure(Path::new("."), 8797, Path::new("."), &super::Launch::default(), 5).is_err());
+    }
+}
+
+#[cfg(test)]
+mod os_root_tests {
+    use super::os_files_root;
+
+    #[test]
+    fn the_launcher_passes_the_os_files_root_on_and_never_guesses_one() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
+        assert_eq!(os_files_root(&env(&[("INFANTRY_OS_FILES_ROOT", "C:/OS"), ("BATTALION_FILES_ROOT", "C:/Other")])), Some("C:/OS".into()));
+        assert_eq!(os_files_root(&env(&[("BATTALION_FILES_ROOT", "C:/OS")])), Some("C:/OS".into()), "the OS's own value");
+        assert_eq!(os_files_root(&env(&[("INFANTRY_OS_FILES_ROOT", "relative")])), None, "not absolute");
+        assert_eq!(os_files_root(&env(&[])), None, "unknown: nothing is guessed");
     }
 }

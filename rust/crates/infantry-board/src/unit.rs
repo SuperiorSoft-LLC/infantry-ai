@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use infantry_core::frames::{FrameCtx, FrameUnit, Refusal};
 use infantry_orchestrator_api::dto::{
-    decode_strict, AgentSwitch, Epic, EpicBaseRequest, EpicSave, TicketLinkRequest, TicketListQuery, TicketMove, TicketReorder, TicketSave,
+    decode_strict, AgentSwitch, CommentAuthor, Epic, EpicBaseRequest, EpicSave, TicketLinkRequest, TicketListQuery, TicketMove, TicketReorder, TicketSave,
 };
 use infantry_orchestrator_api::{
     AgentQueueRequest, OrchError, StartNextRequest, StartOrigin, TicketAssign, TicketClose, TicketDone, TicketRestart, TicketStartRequest, TicketUnassign,
@@ -34,6 +34,15 @@ pub const FRAMES: &[&str] = &[
     "epic_save",
     "epic_list",
     "epic_base",
+    "archive_query",
+    "archive_apply",
+    "ticket_files",
+    "pipeline_config",
+    "pipeline_show",
+    "pipeline_record",
+    "pipeline_check",
+    "subtask_list",
+    "subtask_act",
 ];
 
 /// Every frame of a unit with the work half ([`FRAMES`] plus the work frames).
@@ -49,6 +58,15 @@ pub const ALL_FRAMES: &[&str] = &[
     "epic_save",
     "epic_list",
     "epic_base",
+    "archive_query",
+    "archive_apply",
+    "ticket_files",
+    "pipeline_config",
+    "pipeline_show",
+    "pipeline_record",
+    "pipeline_check",
+    "subtask_list",
+    "subtask_act",
     "ticket_start",
     "ticket_start_next",
     "ticket_assign",
@@ -78,6 +96,20 @@ impl BoardUnit {
 /// One epic as an `epic` frame, every field present.
 pub fn epic_envelope(e: &Epic) -> Envelope {
     Envelope::new("epic", serde_json::to_string(e).expect("epic json"))
+}
+
+/// SUBTASKS-1B: `force` (a move or close to done with subtasks not done) is for the PM or the owner. A frame does not
+/// know the role of the session that sent it, so a frame from ANY session (the ticket's worker, the lead, a PM) is
+/// refused when it carries `force`; the owner's frame has no session and is honored. The PM forces through the
+/// tool or the CLI (`infantry ticket move|close --force`, MCP `force=true`), which know the caller's role.
+pub const FORCE_NEEDS_TOOL: &str = "force is refused on a frame from a session: a frame does not know the session's role. The owner forces from the app; the PM forces with the tool or the CLI (infantry ticket move|close --force, MCP force=true), which check the role";
+
+fn refuse_session_force(env: &Envelope, forced: bool) -> Result<(), String> {
+    let from_session = env.session_id.as_deref().map(str::trim).is_some_and(|s| !s.is_empty());
+    if forced && from_session {
+        return Err(FORCE_NEEDS_TOOL.to_string());
+    }
+    Ok(())
 }
 
 fn refusal(frame: &str, e: OrchError) -> Refusal {
@@ -131,11 +163,23 @@ impl FrameUnit for BoardUnit {
             }
             "ticket_save" => {
                 let req: TicketSave = decode_strict(&env.data, "ticket_save payload").map_err(|m| r(OrchError::Refused(m)))?;
-                let a = self.board.save(req, &publish).map_err(r)?;
+                let creating = req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_none();
+                let a = if creating {
+                    // CREATE-ONE-1: a frame create records its creator too: the sending session, else the owner.
+                    let by = match env.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(sid) => CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some(sid.to_string()), agent_id: None },
+                        None => CommentAuthor::owner(),
+                    };
+                    self.board.create(req, &by, None, &publish)
+                } else {
+                    self.board.save_as(req, env.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("owner"), &publish)
+                }
+                .map_err(r)?;
                 Ok(answer(a.pushed, ticket_envelope(&a.ticket)))
             }
             "ticket_move" => {
                 let req: TicketMove = decode_strict(&env.data, "ticket_move payload").map_err(|m| r(OrchError::Refused(m)))?;
+                refuse_session_force(env, req.force == Some(true)).map_err(|m| r(OrchError::Refused(m)))?;
                 let a = match &self.work {
                     Some(w) => w.move_lane(req, env.session_id.as_deref()),
                     None => self.board.move_lane(req, &publish),
@@ -161,7 +205,9 @@ impl FrameUnit for BoardUnit {
                         return Ok(answer(false, Envelope::new("agent_queue_state", serde_json::to_string(&s).expect("queue json"))));
                     }
                     "ticket_close" => {
-                        let c = w.close(&decode_strict::<TicketClose>(&env.data, &what).map_err(bad)?).map_err(r)?;
+                        let q = decode_strict::<TicketClose>(&env.data, &what).map_err(bad)?;
+                        refuse_session_force(env, q.force).map_err(bad)?;
+                        let c = w.close(&q).map_err(r)?;
                         let mut e = Envelope::new("ticket_closed", serde_json::to_string(&c).expect("close json"));
                         e.request_id = env.request_id.clone();
                         return Ok(vec![e]);
@@ -212,6 +258,49 @@ impl FrameUnit for BoardUnit {
             "epic_list" => {
                 let es = self.board.epics(&env.data).map_err(r)?;
                 Ok(answer(false, Envelope::new("epics", serde_json::to_string(&es).expect("epics json"))))
+            }
+            // ARCHIVE-1: answered directly with `archive_report`; a move also pushes the board (`tickets`).
+            "archive_query" | "archive_apply" => {
+                let req: crate::archive::ArchiveRequest = serde_json::from_str(&env.data).map_err(|e| r(OrchError::Refused(format!("{frame} payload: {e}"))))?;
+                let rep = if frame == "archive_query" { self.board.archive_query(&req) } else { self.board.archive_apply(&req, &publish) }.map_err(r)?;
+                Ok(answer(false, rep.envelope()))
+            }
+            // TICKET-FILES: answered directly with `ticket_files_report`.
+            "ticket_files" => {
+                let q: crate::ticket_files::TicketFilesQuery = serde_json::from_str(&env.data).map_err(|e| r(OrchError::Refused(format!("ticket_files payload: {e}"))))?;
+                let text = self.board.ticket_files_query(&q).map_err(r)?;
+                Ok(answer(false, crate::ticket_files::report_envelope(&text)))
+            }
+            // SUBTASKS-1: `subtask_list` (data = a ticket id) and `subtask_act` (a SubtaskAct) answer `subtasks`
+            // `{ticketId, subtasks, completed}`. A frame with no session is the owner; a session is a worker.
+            "subtask_list" | "subtask_act" => {
+                let req = if frame == "subtask_list" {
+                    crate::subtasks::SubtaskAct { ticket_id: env.data.trim().to_string(), action: "list".into(), ..Default::default() }
+                } else {
+                    decode_strict::<crate::subtasks::SubtaskAct>(&env.data, "subtask_act payload").map_err(|m| r(OrchError::Refused(m)))?
+                };
+                let session = env.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                let actor = crate::subtasks::SubtaskActor { label: session.clone().unwrap_or_else(|| "owner".into()), privileged: session.is_none(), session_id: session };
+                let (all, completed) = match &self.work {
+                    Some(w) => w.subtask_act(&actor, &req),
+                    None => self.board.subtask_act(&actor, &req).map(|a| (a, false)),
+                }
+                .map_err(r)?;
+                let t = self.board.find(&req.ticket_id).map_err(r)?;
+                let e = crate::subtasks::frame(&t.id, &all, completed);
+                // SUBTASKS-4: with the work half the dispatcher already pushed this change to every client.
+                if frame == "subtask_act" && self.work.is_none() {
+                    publish(e.clone());
+                }
+                Ok(answer(false, e))
+            }
+            // PIPE-1: every pipeline frame answers `pipeline_state`; a change is pushed to every client.
+            "pipeline_config" | "pipeline_show" | "pipeline_record" | "pipeline_check" => {
+                let (e, changed) = self.board.pipeline().map_err(r)?.answer(frame, &env.data, env.session_id.as_deref()).map_err(r)?;
+                if changed {
+                    publish(e.clone());
+                }
+                Ok(answer(changed, e))
             }
             other => Err(Refusal(format!("{other} refused: not a board frame"))),
         }

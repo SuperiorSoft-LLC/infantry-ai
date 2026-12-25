@@ -3,7 +3,7 @@
 // Maps a role icon name to its lucide glyph (AhqRoleIcons.kt equivalent).
 import { Bot, ClipboardList, Compass, FlaskConical, Layers, Monitor, Server, Workflow, Cloud, type LucideIcon } from "lucide-react";
 import type { RoleIconName } from "@/mock/types";
-import { useRoles } from "@/components/knowledge/use-knowledge";
+import { useRoles, useRolesLoadedOnce } from "@/components/knowledge/use-knowledge";
 
 const icons: Record<RoleIconName, LucideIcon> = {
   architect: Compass,
@@ -27,6 +27,8 @@ export function RoleGlyph({ icon, className }: { icon: string; className?: strin
 }
 
 export function RoleIcon({ roleId, className }: { roleId: string; className?: string }) {
+  // A ticket card may be the only reader of the roles in this window (sidebar closed): load them (ROLES-FACE-1).
+  useRolesLoadedOnce();
   const icon = useRoles((s) => s.roles[roleId]?.icon ?? "");
   return <RoleGlyph icon={icon} className={className} />;
 }

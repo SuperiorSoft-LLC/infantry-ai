@@ -4,6 +4,10 @@
 //! and concurrent starts never wait on each other.
 use crate::common;
 
+// SUBTASKS-1: the subtask rules, in their own file; it shares this file's helpers.
+#[path = "subtasks.rs"]
+mod subtasks;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -282,7 +286,7 @@ fn close_setup(tag: &str, verdict: Result<(), String>) -> (Fixture, Arc<FakeLaun
 }
 
 fn close(id: &str) -> TicketClose {
-    TicketClose { ticket_id: id.into(), summary: Some("commit abc: merged".into()), keep_worktree: false, closed_by: Some("lead".into()) }
+    TicketClose { ticket_id: id.into(), summary: Some("commit abc: merged".into()), keep_worktree: false, closed_by: Some("lead".into()), force: false }
 }
 
 #[test]
@@ -544,9 +548,9 @@ fn restart_refuses_a_live_worker_a_todo_ticket_and_an_unknown_ticket() {
     let (f, l, o) = restart_setup("restart-refuse", StaticEnv { lead_mail: true, ..kotlin_daemon_env() });
     let ids = tickets(&f, 2);
     start_by(&o, &ids[0], "lead-1");
-    let live = block_on(o.restart(restart(&ids[0], false))).unwrap_err().to_string();
+    let live = block_on(o.restart(restart(&ids[0], false))).err().expect("refused").to_string();
     assert!(live.contains("live worker") && live.contains("s1"), "{live}");
-    let todo = block_on(o.restart(restart(&ids[1], false))).unwrap_err().to_string();
+    let todo = block_on(o.restart(restart(&ids[1], false))).err().expect("refused").to_string();
     assert!(todo.contains("only an in_progress ticket restarts"), "{todo}");
     assert!(block_on(o.restart(restart("nope-nope", false))).is_err());
     assert_eq!(l.n.load(Ordering::SeqCst), 1, "a refusal launches nothing");
@@ -580,7 +584,7 @@ fn a_worker_moving_its_ticket_to_done_mails_the_starter() {
     let (f, _l, _d, o) = setup("work-move-done-mail", StaticEnv { lane_cap: 10, ..kotlin_daemon_env() }, Duration::ZERO);
     let ids = tickets(&f, 1);
     start_by(&o, &ids[0], "lead-1");
-    block_on(o.move_lane(infantry_orchestrator_api::dto::TicketMove { id: ids[0].clone(), status: Some("done".into()), position: None, wont_fix: None })).unwrap();
+    block_on(o.move_lane(infantry_orchestrator_api::dto::TicketMove { id: ids[0].clone(), status: Some("done".into()), position: None, wont_fix: None, force: None })).unwrap();
     assert!(notes(&f).iter().any(|n| n.starts_with("lead-1 ") && n.contains(&ids[0]) && n.contains("is done")), "{:?}", notes(&f));
 }
 /// PIPE-ROLE-1: a ticket with no role is refused without a default role, and starts with it when one is set.
@@ -612,4 +616,525 @@ fn a_clean_end_while_background_tasks_run_is_no_failure_until_they_end() {
     assert!(!ticket_notes(&o, &ids[0]).iter().any(|b| b.contains("without a done comment")), "a worker with background tasks is still working");
     block_on(o.on_done(report(0))).unwrap();
     assert!(ticket_notes(&o, &ids[0]).iter().any(|b| b.contains("without a done comment")), "after they all end, the missing done comment fails it");
+}
+
+/// DONE-ONCE-1: drains the bus and counts the `ticket.done` and `ticket.moved`-to-done events (the lane hook DONE-PING runs on).
+fn completions(rx: &mut tokio::sync::broadcast::Receiver<infantry_core::bus::NamedEvent>) -> (usize, usize) {
+    use infantry_orchestrator_api::hooks;
+    let (mut done, mut moved) = (0, 0);
+    while let Ok(e) = rx.try_recv() {
+        if e.name == hooks::TICKET_DONE {
+            done += 1;
+        }
+        if e.name == hooks::TICKET_MOVED && e.payload["to"] == "done" {
+            moved += 1;
+        }
+    }
+    (done, moved)
+}
+
+/// DONE-ONCE-1: complete:true completes in one step with one event; later done comments and moves are notes, silent.
+#[test]
+fn a_completing_done_comment_moves_once_and_later_dones_are_notes() {
+    use infantry_orchestrator_api::dto::{status, CommentAuthor, TicketMove};
+    use infantry_orchestrator_api::DoneReport;
+    let (f, _l, d, o) = setup("work-done-once", StaticEnv { lead_mail: true, ..kotlin_daemon_env() }, Duration::ZERO);
+    let ids = tickets(&f, 1);
+    start_by(&o, &ids[0], "lead-1");
+    let mut rx = f.bus.subscribe_events();
+    let worker = CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some("s1".into()), agent_id: None };
+    // 1. complete:true: the done comment and the move, ONE completion event, one lane move (one DONE-PING).
+    let c = d.complete(&ids[0], "commit abc: did it", worker.clone(), true).unwrap();
+    assert!(c.completed && c.already.is_none());
+    assert_eq!(c.comment.kind, "done");
+    assert_eq!(block_on(o.get(ids[0].clone())).unwrap().status, status::DONE);
+    assert_eq!(completions(&mut rx), (1, 1), "one completion event, one lane move");
+    // 2. a second done comment (plain or complete): the "already completed" answer, kept as a note, no event.
+    for complete in [false, true] {
+        let again = d.complete(&ids[0], "more detail", worker.clone(), complete).unwrap();
+        let line = again.already.expect("already completed answer");
+        assert!(line.starts_with("already completed ") && line.ends_with("by s1"), "{line}");
+        assert!(!again.completed);
+        assert_eq!(again.comment.kind, "note");
+        assert_eq!(again.comment.body, "more detail");
+    }
+    // 3. a move to done on the done ticket: no event.
+    d.move_lane(TicketMove { id: ids[0].clone(), status: Some(status::DONE.into()), position: None, wont_fix: None, force: None }, None).unwrap();
+    assert_eq!(completions(&mut rx), (0, 0), "later done comments and moves send nothing");
+    // 4. the worker's clean end after complete:true is no "ended without a done comment" failure.
+    block_on(o.on_done(DoneReport { ticket_id: ids[0].clone(), session_id: "s1".into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0 })).unwrap();
+    assert!(!ticket_notes(&o, &ids[0]).iter().any(|b| b.contains("without a done comment")), "{:?}", ticket_notes(&o, &ids[0]));
+    assert!(!notes(&f).iter().any(|n| n.contains("without a done comment")), "{:?}", notes(&f));
+}
+
+/// DONE-ONCE-1: a ticket the lead closes itself carries `via: close`, so DONE-PING skips it.
+#[test]
+fn a_close_marks_its_move_so_done_ping_skips_it() {
+    use infantry_orchestrator_api::hooks;
+    let (f, _l, _ws, o) = close_setup("work-close-via", Ok(()));
+    let ids = tickets(&f, 1);
+    start(&o, &ids[0]);
+    let mut rx = f.bus.subscribe_events();
+    block_on(o.close(close(&ids[0]))).unwrap();
+    let mut via = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        if e.name == hooks::TICKET_MOVED {
+            via.push(e.payload["via"].clone());
+        }
+    }
+    assert_eq!(via, vec![serde_json::json!("close")]);
+}
+
+/// DONE-ONCE-1: every way of finishing counts once. A move first; then a plain done comment and the lead's close are
+/// later finishes: notes, the "already completed" line, no new event.
+#[test]
+fn the_first_finish_wins_and_later_ones_are_notes() {
+    use infantry_orchestrator_api::dto::{status, CommentAuthor, TicketMove};
+    let f = fixture("work-first-wins", kotlin_daemon_env());
+    let ws = Arc::new(FakeWorkspaces { verdict: Mutex::new(Ok(())), released: Mutex::new(Vec::new()) });
+    let d = Dispatcher::new(f.board.clone(), ws, Arc::new(FakeLauncher::default()), f.bus.clone());
+    let o = infantry_board::LocalOrchestrator::with_dispatcher(d.clone(), f.bus.clone());
+    let ids = tickets(&f, 1);
+    start(&o, &ids[0]);
+    let mut rx = f.bus.subscribe_events();
+    d.move_lane(TicketMove { id: ids[0].clone(), status: Some(status::DONE.into()), position: None, wont_fix: None, force: None }, None).unwrap();
+    assert_eq!(completions(&mut rx), (1, 1), "the move is the first finish");
+    let worker = CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some("s1".into()), agent_id: None };
+    let plain = d.complete(&ids[0], "commit abc", worker, false).unwrap();
+    assert!(plain.already.as_deref().is_some_and(|l| l.starts_with("already completed ")));
+    let c = block_on(o.close(close(&ids[0]))).unwrap();
+    assert!(c.warnings.iter().any(|w| w.starts_with("already completed ") && w.contains("added as a note")), "{:?}", c.warnings);
+    assert_eq!(completions(&mut rx), (0, 0), "later finishes send nothing");
+    let kinds: Vec<String> = block_on(o.comments(infantry_orchestrator_api::CommentQuery { ticket_id: ids[0].clone(), which: Some("all".into()), kind: None, limit: None }))
+        .unwrap()
+        .into_iter()
+        .map(|c| c.kind)
+        .collect();
+    assert!(!kinds.contains(&"done".to_string()), "later finishes are notes: {kinds:?}");
+}
+
+/// PARITY-AUDIT-1 #3: the epic / assign / unassign / delete tools, each a happy path and a refusal.
+mod parity_tools {
+    use super::*;
+    use infantry_board::env::BoardAgent;
+    use infantry_board::tools::{call, Caller, Ctx};
+    use infantry_orchestrator_api::EpicSave;
+    use serde_json::{json, Map, Value};
+
+    fn run(d: &Dispatcher, name: &str, a: Value) -> Result<String, String> {
+        let publish = |_e: infantry_protocol::Envelope| {};
+        let state = |_s: &str| -> Option<String> { None };
+        let ctx = Ctx { work: d, publish: &publish, session_state: &state };
+        let m: Map<String, Value> = a.as_object().cloned().unwrap();
+        call(&ctx, name, &m, &Caller { owner: true, project_id: Some("p1".into()), ..Default::default() }).expect("a board tool")
+    }
+
+    fn project(f: &Fixture) {
+        f.board.db().write(|c| c.execute("INSERT INTO projects(id, name, created_at) VALUES ('p1', 'P', 1)", [])).unwrap();
+    }
+
+    fn env() -> StaticEnv {
+        StaticEnv { lane_cap: 10, agents: vec![BoardAgent { id: Some("agent-1".into()), name: "Bob".into(), role: Some("backend".into()), ..Default::default() }], ..kotlin_daemon_env() }
+    }
+
+    /// PIPE-1: infantry_pipeline reads, infantry_pipeline_record moves a commit and drives a check.
+    #[test]
+    fn pipeline_tools_read_and_record() {
+        let f = fixture("pipe-tools", env());
+        let d = Dispatcher::new(f.board.clone(), Arc::new(NoWorkspaces), Arc::new(FakeLauncher::default()), f.bus.clone());
+        let st: Value = serde_json::from_str(&run(&d, "infantry_pipeline", json!({})).unwrap()).unwrap();
+        assert_eq!(st["configured"], false);
+        assert!(run(&d, "infantry_pipeline_record", json!({"commit": "abc", "stage": "unit"})).unwrap_err().contains("no_pipeline"));
+        f.board.pipeline().unwrap().configure(&serde_json::from_str(r#"{"projectId":"p1","stages":["unit","qa"]}"#).unwrap()).unwrap();
+        assert!(run(&d, "infantry_pipeline_record", json!({"commit": "abc"})).unwrap_err().contains("needs a stage"));
+        let st: Value = serde_json::from_str(&run(&d, "infantry_pipeline_record", json!({"commit": "abc", "stage": "qa", "evidence": "ok"})).unwrap()).unwrap();
+        assert_eq!(st["commits"][0]["stage"], "qa");
+        let st: Value = serde_json::from_str(&run(&d, "infantry_pipeline_record", json!({"check": "start", "commit": "abc", "what": "suite"})).unwrap()).unwrap();
+        assert_eq!(st["checks"][0]["what"], "suite");
+        let st: Value = serde_json::from_str(&run(&d, "infantry_pipeline", json!({})).unwrap()).unwrap();
+        assert_eq!(st["history"][0]["evidence"], "ok");
+    }
+
+    #[test]
+    fn epic_moves_tickets_in_and_out_and_refuses_an_unknown_epic_id() {
+        let (f, _l, d, o) = setup("tool-epic", env(), Duration::ZERO);
+        project(&f);
+        let ids = tickets(&f, 2);
+        let out = run(&d, "infantry_ticket_epic", json!({"tickets": [ids[0], ids[1]], "epic": "Alpha"})).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["created"], true, "{out}");
+        let eid = v["epicId"].as_str().unwrap().to_string();
+        let t = block_on(o.get(ids[0].clone())).unwrap();
+        assert_eq!(t.epic_id.as_deref(), Some(eid.as_str()));
+        assert_eq!(t.status, "todo", "status kept");
+        run(&d, "infantry_ticket_epic", json!({"ticketId": ids[0], "epic": "none"})).unwrap();
+        assert_eq!(block_on(o.get(ids[0].clone())).unwrap().epic_id, None);
+        let e = run(&d, "infantry_ticket_epic", json!({"ticketId": ids[1], "epic": "epic-deadbeef"})).unwrap_err();
+        assert!(e.contains("no epic"), "{e}");
+        // create with epic still files under it
+        f.env.push_ids(&["ticket-00000009"]);
+        run(&d, "infantry_ticket_create", json!({"title": "T", "epic": "Alpha"})).unwrap();
+        assert_eq!(block_on(o.get("ticket-00000009".into())).unwrap().epic_id.as_deref(), Some(eid.as_str()));
+    }
+
+    #[test]
+    fn epic_refuses_an_in_progress_ticket_on_another_base_unless_forced() {
+        let (f, _l, d, o) = setup("tool-epic-base", env(), Duration::ZERO);
+        project(&f);
+        let ids = tickets(&f, 1);
+        let based = d.board().epic_save(EpicSave { project_id: "p1".into(), name: "Based".into(), goal: String::new() }).unwrap();
+        // No repository in the fixture, so epic_base refuses a set: write the base as a resolved set would.
+        f.board.db().write(|c| c.execute("UPDATE epics SET base_branch = 'release' WHERE id = ?1", [&based.id])).unwrap();
+        start(&o, &ids[0]);
+        let e = run(&d, "infantry_ticket_epic", json!({"ticketId": ids[0], "epic": "Based"})).unwrap_err();
+        assert!(e.contains("Not moved"), "{e}");
+        let ok = run(&d, "infantry_ticket_epic", json!({"ticketId": ids[0], "epic": "Based", "force": true})).unwrap();
+        assert!(ok.contains("Warning"), "{ok}");
+        assert_eq!(block_on(o.get(ids[0].clone())).unwrap().status, "in_progress");
+    }
+
+    #[test]
+    fn assign_starts_on_the_agent_and_refuses_an_unknown_agent() {
+        let (f, _l, d, o) = setup("tool-assign", env(), Duration::ZERO);
+        let ids = tickets(&f, 1);
+        let e = run(&d, "infantry_ticket_assign", json!({"ticketId": ids[0], "agentId": "nobody"})).unwrap_err();
+        assert!(e.contains("no agent"), "{e}");
+        let out = run(&d, "infantry_ticket_assign", json!({"ticketId": ids[0], "agentId": "Bob"})).unwrap();
+        assert!(out.starts_with("assigned"), "{out}");
+        assert_eq!(block_on(o.get(ids[0].clone())).unwrap().status, "in_progress");
+    }
+
+    #[test]
+    fn unassign_returns_to_todo_and_refuses_a_todo_ticket() {
+        let (f, _l, d, o) = setup("tool-unassign", env(), Duration::ZERO);
+        let ids = tickets(&f, 1);
+        assert!(run(&d, "infantry_ticket_unassign", json!({"ticketId": ids[0]})).is_err());
+        start(&o, &ids[0]);
+        let out = run(&d, "infantry_ticket_unassign", json!({"ticketId": ids[0], "now": true, "note": "pick up"})).unwrap();
+        assert!(out.ends_with("todo"), "{out}");
+    }
+
+    #[test]
+    fn delete_removes_a_todo_ticket_and_refuses_one_in_progress() {
+        let (f, _l, d, o) = setup("tool-delete", env(), Duration::ZERO);
+        let ids = tickets(&f, 2);
+        start(&o, &ids[1]);
+        let e = run(&d, "infantry_ticket_delete", json!({"ticketId": ids[1]})).unwrap_err();
+        assert!(e.contains("in progress"), "{e}");
+        run(&d, "infantry_ticket_delete", json!({"ticketId": ids[0]})).unwrap();
+        assert!(block_on(o.get(ids[0].clone())).is_err());
+    }
+}
+
+// ---- BOARD-CHECKOUT-1 ----------------------------------------------------------------------------------
+
+fn checkout_events(rx: &mut tokio::sync::broadcast::Receiver<infantry_core::bus::NamedEvent>) -> Vec<serde_json::Value> {
+    let mut v = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        if e.name == infantry_board::dispatch::CHECKOUT_EVENT {
+            v.push(e.payload);
+        }
+    }
+    v
+}
+
+#[test]
+fn checkpoint_and_its_checkout_alias_both_create_a_checkpoint() {
+    let (f, _l, _d, _o) = setup("checkpoint-create", kotlin_daemon_env(), Duration::ZERO);
+    f.env.push_ids(&["ticket-0000c101", "ticket-0000c102"]);
+    for t in ["checkpoint", "checkout"] {
+        let a = save(&f.orch, &format!(r#"{{"title":"Mark {t}","projectId":"p1","ticketType":"{t}"}}"#));
+        assert_eq!(a.ticket.ticket_type.as_deref(), Some("checkpoint"));
+    }
+    assert_eq!(infantry_orchestrator_api::dto::ticket_type::normalize("checkout"), "checkpoint");
+}
+
+#[test]
+fn checkout_is_a_title_only_ticket() {
+    let (f, _l, _d, _o) = setup("checkout-create", kotlin_daemon_env(), Duration::ZERO);
+    f.env.push_ids(&["ticket-0000c001"]);
+    let a = save(&f.orch, r#"{"title":"Halfway","projectId":"p1","ticketType":"checkout"}"#);
+    // BOARD-CHECKPOINT-1: "checkout" is the retired spelling; it is stored and shown as "checkpoint".
+    assert_eq!(a.ticket.ticket_type.as_deref(), Some("checkpoint"));
+    assert_eq!(a.ticket.description, "");
+    let bad = |json: &str| {
+        let req: infantry_orchestrator_api::dto::TicketSave = serde_json::from_str(json).unwrap();
+        block_on(f.orch.save(req)).unwrap_err().to_string()
+    };
+    assert!(bad(r#"{"title":"X","ticketType":"checkout","description":"no"}"#).contains("no description"));
+    assert!(bad(r#"{"title":"X","ticketType":"checkout","agentId":"role:backend"}"#).contains("never gets a worker"));
+}
+
+#[test]
+fn moving_a_checkout_to_in_progress_fires_once_and_lands_in_done_without_a_worker() {
+    let (f, launcher, _d, o) = setup("checkout-move", kotlin_daemon_env(), Duration::ZERO);
+    let mut rx = f.bus.subscribe_events();
+    f.env.push_ids(&["ticket-0000c001"]);
+    save(&f.orch, r#"{"title":"Milestone A","projectId":"p1","ticketType":"checkout"}"#);
+    let mv = infantry_orchestrator_api::dto::TicketMove { id: "ticket-0000c001".into(), status: Some("in_progress".into()), position: None, wont_fix: None, force: None };
+    let a = block_on(o.move_lane(mv)).unwrap();
+    assert_eq!(a.ticket.start.as_ref().map(|s| s.reason.as_str()), Some(reason::CHECKOUT));
+    assert_eq!(block_on(o.get("ticket-0000c001".into())).unwrap().status, "done");
+    let ev = checkout_events(&mut rx);
+    assert_eq!(ev.len(), 1, "one board.checkout event");
+    assert_eq!(ev[0]["title"], "Milestone A");
+    assert_eq!(ev[0]["trigger"], "started");
+    assert!(launcher.briefs.lock().unwrap().is_empty(), "no worker spawned");
+}
+
+#[test]
+fn start_on_a_checkout_never_spawns_and_firing_is_idempotent() {
+    let (f, launcher, d, o) = setup("checkout-start", kotlin_daemon_env(), Duration::ZERO);
+    let mut rx = f.bus.subscribe_events();
+    f.env.push_ids(&["ticket-0000c001"]);
+    save(&f.orch, r#"{"title":"Gate","projectId":"p1","ticketType":"checkout"}"#);
+    let a = d.start("ticket-0000c001", StartOrigin::Move, Some("pm-session")).unwrap();
+    assert_eq!(a.ticket.start.as_ref().map(|s| s.reason.as_str()), Some(reason::CHECKOUT));
+    assert!(launcher.briefs.lock().unwrap().is_empty(), "no worker spawned");
+    assert!(f.env.notices.lock().unwrap().iter().any(|n| n.starts_with("pm-session board.checkout ticket-0000c001")), "the starter is mailed");
+    // Back to todo and started again: no second fire, it just goes to done.
+    let back = infantry_orchestrator_api::dto::TicketMove { id: "ticket-0000c001".into(), status: Some("todo".into()), position: None, wont_fix: None, force: None };
+    block_on(o.move_lane(back)).unwrap();
+    start(&o, "ticket-0000c001");
+    assert_eq!(block_on(o.get("ticket-0000c001".into())).unwrap().status, "done");
+    assert_eq!(checkout_events(&mut rx).len(), 1, "fires once");
+    assert_eq!(f.env.notices.lock().unwrap().iter().filter(|n| n.contains("board.checkout")).count(), 1);
+}
+
+#[test]
+fn the_queue_reaching_a_checkout_fires_it() {
+    let (f, launcher, d, o) = setup("checkout-queue", StaticEnv { lane_cap: 10, ..kotlin_daemon_env() }, Duration::ZERO);
+    let mut rx = f.bus.subscribe_events();
+    let ids = tickets(&f, 2);
+    f.env.push_ids(&["ticket-0000c001", "ticket-00000009"]);
+    save(&f.orch, r#"{"title":"After two","projectId":"p1","ticketType":"checkout"}"#);
+    save(&f.orch, r#"{"title":"Later work","projectId":"p1","agentId":"role:backend"}"#);
+    assert_eq!(d.checkouts_reached(Some("p1")).unwrap(), 0, "tickets above it are still in todo");
+    for id in &ids {
+        start(&o, id);
+        let mv = infantry_orchestrator_api::dto::TicketMove { id: id.clone(), status: Some("done".into()), position: None, wont_fix: None, force: None };
+        block_on(o.move_lane(mv)).ok();
+    }
+    d.checkouts_reached(Some("p1")).unwrap();
+    assert_eq!(block_on(o.get("ticket-0000c001".into())).unwrap().status, "done");
+    let ev = checkout_events(&mut rx);
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0]["trigger"], "reached");
+    assert_eq!(ev[0]["doneSince"], 2);
+    assert_eq!(launcher.briefs.lock().unwrap().len(), 2, "only the two real tickets got workers");
+}
+
+/// BOARD-ONE-PATH-1 (refactor plan #7-9): one comment event on every surface; delete and self-close guards in core.
+mod one_path {
+    use super::*;
+    use infantry_board::tools::{call, Caller, Ctx};
+    use infantry_orchestrator_api::dto::{CommentAdd, CommentAuthor};
+    use serde_json::{json, Map, Value};
+
+    fn tool(d: &Dispatcher, name: &str, a: Value, who: &Caller) -> Result<String, String> {
+        let publish = |_e: infantry_protocol::Envelope| {};
+        let state = |_s: &str| -> Option<String> { None };
+        let ctx = Ctx { work: d, publish: &publish, session_state: &state };
+        let m: Map<String, Value> = a.as_object().cloned().unwrap();
+        call(&ctx, name, &m, who).expect("a board tool")
+    }
+
+    fn worker() -> Caller {
+        Caller { session_id: Some("s1".into()), project_id: Some("p1".into()), ..Default::default() }
+    }
+
+    fn commented(rx: &mut tokio::sync::broadcast::Receiver<infantry_core::bus::NamedEvent>) -> usize {
+        let mut n = 0;
+        while let Ok(e) = rx.try_recv() {
+            if e.name == "ticket.commented" {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// #7: the MCP/CLI/Lua tool, the orchestrator and the dispatcher's own comments each emit exactly one event.
+    #[test]
+    fn every_comment_path_emits_ticket_commented_once() {
+        let (f, _l, d, o) = setup("one-path-comment", StaticEnv { lane_cap: 10, ..kotlin_daemon_env() }, Duration::ZERO);
+        let ids = tickets(&f, 2);
+        start(&o, &ids[0]);
+        let mut rx = f.bus.subscribe_events();
+        tool(&d, "infantry_ticket_comment", json!({"ticketId": ids[0], "body": "ISSUE: blocked", "kind": "issue"}), &worker()).unwrap();
+        assert_eq!(commented(&mut rx), 1, "the tool comment (MCP, CLI, Lua) emits once");
+        f.board.comment_add(CommentAdd { ticket_id: ids[1].clone(), body: "direct".into(), kind: None, state: None, author: CommentAuthor::daemon(), wake_kind: None, wake_key: None }).unwrap();
+        assert_eq!(commented(&mut rx), 1, "a direct board comment (the worktree sweep) emits once");
+        block_on(o.comment_add(CommentAdd { ticket_id: ids[1].clone(), body: "via orch".into(), kind: None, state: None, author: CommentAuthor::owner(), wake_kind: None, wake_key: None })).unwrap();
+        assert_eq!(commented(&mut rx), 1, "the orchestrator comment emits once, not twice");
+        let before = notes(&f).len();
+        tool(&d, "infantry_ticket_comment", json!({"ticketId": ids[0], "body": "commit abc: finished", "kind": "done", "complete": true}), &worker()).unwrap();
+        assert_eq!(commented(&mut rx), 1, "the done comment emits once");
+        assert_eq!(block_on(o.get(ids[0].clone())).unwrap().status, "done", "complete:true still finishes the ticket");
+        let mails = notes(&f)[before..].to_vec();
+        assert!(mails.len() <= 1, "at most one notify mail per finish: {mails:?}");
+    }
+
+    /// #8: an in_progress ticket is not deleted on any surface; other lanes still delete.
+    #[test]
+    fn delete_refuses_an_in_progress_ticket_on_every_surface() {
+        let (f, _l, d, o) = setup("one-path-delete", StaticEnv { lane_cap: 10, ..kotlin_daemon_env() }, Duration::ZERO);
+        let ids = tickets(&f, 2);
+        start(&o, &ids[0]);
+        let e = block_on(o.delete(ids[0].clone())).unwrap_err();
+        assert!(e.to_string().contains("in progress"), "{e}");
+        let publish = |_e: infantry_protocol::Envelope| {};
+        assert!(f.board.delete(&ids[0], &publish).is_err(), "the frame path (Board::delete) refuses");
+        let owner = Caller { owner: true, project_id: Some("p1".into()), ..Default::default() };
+        assert!(tool(&d, "infantry_ticket_delete", json!({"ticketId": ids[0]}), &owner).unwrap_err().contains("in progress"));
+        assert_eq!(block_on(o.get(ids[0].clone())).unwrap().status, "in_progress");
+        block_on(o.delete(ids[1].clone())).unwrap();
+    }
+
+    /// #9: a worker does not close or restart its own ticket through the dispatcher (the frames, the CLI); the lead and
+    /// the owner still do, and the worker's done comment with complete:true still finishes.
+    #[test]
+    fn a_worker_does_not_close_or_restart_its_own_ticket_on_any_surface() {
+        let (f, launcher, d, o) = setup("one-path-close", StaticEnv { lane_cap: 10, ..kotlin_daemon_env() }, Duration::ZERO);
+        let ids = tickets(&f, 3);
+        start(&o, &ids[0]);
+        let own = TicketClose { ticket_id: ids[0].clone(), summary: None, keep_worktree: false, closed_by: Some("s1".into()), force: false };
+        let e = block_on(o.close(own)).unwrap_err();
+        assert!(e.to_string().contains("does not close its own ticket"), "{e}");
+        launcher.live.lock().unwrap().insert("s1".into(), WorkerState::Ended);
+        let again = infantry_orchestrator_api::TicketRestart { ticket_id: ids[0].clone(), fresh: false, restarted_by: Some("s1".into()) };
+        let e = block_on(o.restart(again)).unwrap_err();
+        assert!(e.to_string().contains("does not restart itself"), "{e}");
+        assert_eq!(block_on(o.get(ids[0].clone())).unwrap().status, "in_progress");
+        let lead = infantry_orchestrator_api::TicketRestart { ticket_id: ids[0].clone(), fresh: false, restarted_by: Some("pm-session".into()) };
+        block_on(o.restart(lead)).unwrap();
+        block_on(o.close(close(&ids[0]))).unwrap();
+        start(&o, &ids[1]);
+        let by_owner = TicketClose { ticket_id: ids[1].clone(), summary: None, keep_worktree: false, closed_by: None, force: false };
+        assert_eq!(block_on(o.close(by_owner)).unwrap().ticket.status, "done");
+        let s = start(&o, &ids[2]).ticket.session_id.unwrap();
+        let w = Caller { session_id: Some(s), project_id: Some("p1".into()), ..Default::default() };
+        tool(&d, "infantry_ticket_comment", json!({"ticketId": ids[2], "body": "commit def", "kind": "done", "complete": true}), &w).unwrap();
+        assert_eq!(block_on(o.get(ids[2].clone())).unwrap().status, "done");
+    }
+}
+
+/// DONE-RULE-1: the ticket's worker session `s1` (the ticket was started, so it is in_progress).
+fn done_rule_setup(tag: &str, description: &str) -> (Fixture, Arc<FakeLauncher>, Arc<Dispatcher>, infantry_board::LocalOrchestrator, String, infantry_orchestrator_api::dto::CommentAuthor) {
+    use infantry_orchestrator_api::dto::CommentAuthor;
+    let (f, l, d, o) = setup(tag, StaticEnv { lead_mail: true, ..kotlin_daemon_env() }, Duration::ZERO);
+    f.env.push_ids(&["ticket-00000001"]);
+    let body = serde_json::json!({"title": "Rule", "projectId": "p1", "agentId": "role:backend", "description": description});
+    save(&f.orch, &body.to_string());
+    start_by(&o, "ticket-00000001", "lead-1");
+    let worker = CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some("s1".into()), agent_id: None };
+    (f, l, d, o, "ticket-00000001".into(), worker)
+}
+
+fn comment_kinds(o: &infantry_board::LocalOrchestrator, id: &str) -> Vec<(String, String)> {
+    use infantry_orchestrator_api::CommentQuery;
+    block_on(o.comments(CommentQuery { ticket_id: id.into(), which: None, kind: None, limit: None })).unwrap().into_iter().map(|c| (c.kind, c.body)).collect()
+}
+
+/// DONE-RULE-1 (a): a numbered list in the description means a completing done comment must name every number.
+#[test]
+fn a_completing_done_comment_must_answer_every_numbered_item() {
+    let (_f, _l, d, o, id, worker) = done_rule_setup("done-rule-numbers", "Intro\n1. BASE: do a\n2. READ: do b\n3. RED FIRST: do c\n");
+    let err = d.complete(&id, "1: base ok. 2: read ok.", worker.clone(), true).err().expect("refused").to_string();
+    assert!(err.contains('3') && !err.contains("1, 2") && err.contains("kind issue"), "{err}");
+    assert_eq!(block_on(o.get(id.clone())).unwrap().status, "in_progress", "a refused done does not move the ticket");
+    assert!(comment_kinds(&o, &id).iter().any(|(k, b)| k == "issue" && b.contains("2: read ok")), "the refused text is kept as an issue");
+    assert!(!comment_kinds(&o, &id).iter().any(|(k, _)| k == "done"));
+    // each accepted way of naming a number
+    let ok = d.complete(&id, "1: base. item 2 read. #3 red first.", worker, true).unwrap();
+    assert!(ok.completed);
+    assert_eq!(block_on(o.get(id)).unwrap().status, "done");
+}
+
+/// DONE-RULE-1 (a): 1 must not be read out of 10 or 11.
+#[test]
+fn a_number_is_not_found_inside_a_longer_number() {
+    let (_f, _l, d, _o, id, worker) = done_rule_setup("done-rule-digits", "1. one\n2. two\n");
+    let err = d.complete(&id, "11: eleven. 12: twelve. item 20", worker, true).err().expect("refused").to_string();
+    assert!(err.contains('1') && err.contains('2'), "{err}");
+}
+
+/// DONE-RULE-1 (b): a completing done comment that says it is not done is refused and kept as an issue.
+#[test]
+fn a_completing_done_comment_that_says_not_done_is_refused() {
+    for (i, text) in ["NOT DONE: tests missing", "this is Not Complete", "two items SKIPPED", "left Unfinished"].iter().enumerate() {
+        let (_f, _l, d, o, id, worker) = done_rule_setup(&format!("done-rule-notdone-{i}"), "plain ticket, no list");
+        let err = d.complete(&id, text, worker, true).err().expect("refused").to_string();
+        assert!(err.contains("kind issue"), "{err}");
+        assert_eq!(block_on(o.get(id.clone())).unwrap().status, "in_progress");
+        assert!(comment_kinds(&o, &id).iter().any(|(k, b)| k == "issue" && b == text), "kept as an issue: {text}");
+    }
+}
+
+/// DONE-RULE-1 (c): the brief carries the finish and blocked wording.
+#[test]
+fn the_brief_tells_the_worker_not_to_complete_a_partly_done_ticket() {
+    let (_f, l, _d, _o, _id, _w) = done_rule_setup("done-rule-brief", "plain");
+    let brief = l.briefs.lock().unwrap()[0].1.clone();
+    assert!(brief.contains("If any item of the ticket is not finished or not proven: do NOT complete; post kind issue listing the finished and unfinished items and what blocks each. A ticket is done only when every item is proven."), "{brief}");
+    assert!(brief.contains("partly done"), "{brief}");
+}
+
+fn issue_by(o: &infantry_board::LocalOrchestrator, ticket: &str, session: &str, body: &str) {
+    use infantry_orchestrator_api::dto::{CommentAdd, CommentAuthor};
+    let author = CommentAuthor { kind: CommentAuthor::SESSION.into(), session_id: Some(session.into()), agent_id: None };
+    block_on(o.comment_add(CommentAdd { ticket_id: ticket.into(), body: body.into(), kind: Some("issue".into()), state: None, author, wake_kind: None, wake_key: None })).unwrap();
+}
+
+fn clean_end(o: &infantry_board::LocalOrchestrator, ticket: &str, session: &str) {
+    use infantry_orchestrator_api::DoneReport;
+    block_on(o.on_done(DoneReport { ticket_id: ticket.into(), session_id: session.into(), outcome: "SUCCEEDED".into(), detail: None, background_running: 0 })).unwrap();
+}
+
+/// FAIL-NOTICE-1 (a): a worker that posted an issue comment and ended clean is waiting for an answer, not failed.
+#[test]
+fn a_clean_end_after_an_issue_comment_is_a_question_not_a_failure() {
+    let (f, _l, o) = restart_setup("fail-notice-issue", StaticEnv { lead_mail: true, ..kotlin_daemon_env() });
+    let ids = tickets(&f, 1);
+    start_by(&o, &ids[0], "lead-1");
+    issue_by(&o, &ids[0], "s1", "Blocked: which base branch do you want?");
+    clean_end(&o, &ids[0], "s1");
+    let ticket_notes = ticket_notes(&o, &ids[0]);
+    assert!(!ticket_notes.iter().any(|b| b.contains("AUTOMATIC FAILURE")), "{ticket_notes:?}");
+    assert!(f.env.failed.lock().unwrap().is_empty(), "no failure mail: {:?}", f.env.failed.lock().unwrap());
+    assert!(!notes(&f).iter().any(|n| n.contains("AUTOMATIC FAILURE") || n.contains("without a done comment")), "{:?}", notes(&f));
+    let n = notes(&f);
+    assert!(n.iter().any(|n| n.contains("waiting for your answer") && n.contains("which base branch")), "the PM hears one question line: {n:?}");
+    let t = block_on(o.get(ids[0].clone())).unwrap();
+    assert_eq!(t.status, "in_progress", "the ticket stays in progress with its issue open");
+}
+
+/// FAIL-NOTICE-1 (b): a notice about session S is dropped when a newer worker holds the ticket, or the ticket left progress.
+#[test]
+fn no_failure_notice_for_a_session_a_newer_worker_replaced() {
+    use infantry_orchestrator_api::TicketUnassign;
+    let (f, _l, o) = restart_setup("fail-notice-stale", StaticEnv { lead_mail: true, ..kotlin_daemon_env() });
+    let ids = tickets(&f, 1);
+    start_by(&o, &ids[0], "lead-1");
+    let first = block_on(o.get(ids[0].clone())).unwrap().session_id.unwrap();
+    block_on(o.unassign(TicketUnassign { id: ids[0].clone(), now: true, note: None })).unwrap();
+    start_by(&o, &ids[0], "lead-1");
+    let second = block_on(o.get(ids[0].clone())).unwrap().session_id.unwrap();
+    assert_ne!(first, second, "a newer worker took over");
+    let before = f.env.failed.lock().unwrap().len();
+    clean_end(&o, &ids[0], &first);
+    kill(&_l, &o, &ids[0], &first, "late death of the old worker");
+    assert_eq!(f.env.failed.lock().unwrap().len(), before, "{:?}", f.env.failed.lock().unwrap());
+    assert!(!ticket_notes(&o, &ids[0]).iter().any(|b| b.contains("AUTOMATIC FAILURE")), "{:?}", ticket_notes(&o, &ids[0]));
+}
+
+/// FAIL-NOTICE-1 (c): a worker that ends clean having said nothing still gets the notice (unchanged).
+#[test]
+fn a_clean_end_with_no_comment_at_all_still_fails() {
+    let (f, _l, o) = restart_setup("fail-notice-silent", StaticEnv { lead_mail: true, ..kotlin_daemon_env() });
+    let ids = tickets(&f, 1);
+    start_by(&o, &ids[0], "lead-1");
+    // a note from another session, or a plain note of its own, is not a question.
+    clean_end(&o, &ids[0], "s1");
+    assert!(ticket_notes(&o, &ids[0]).iter().any(|b| b.contains("without a done comment")));
+    assert_eq!(f.env.failed.lock().unwrap().len(), 1);
 }

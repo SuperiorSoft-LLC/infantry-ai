@@ -32,9 +32,9 @@ describe("the Assistant among the sessions", () => {
     expect(withoutAssistant(plain)).toBe(plain);
   });
 
-  it("is hidden whatever project is selected (it is projectless, so inProject alone would always show it)", () => {
-    expect(inProject(all, "p1").map((x) => x.record.id)).toContain("g");
-    expect(withoutAssistant(inProject(all, "p1")).map((x) => x.record.id)).toEqual(["a", "b"]);
+  it("is hidden whatever project is selected (SESSION-PROJECT-1: inProject is strict, so a projectless session never shows in a project; withoutAssistant keeps the Assistant out of the No project group too)", () => {
+    expect(inProject(all, "p1").map((x) => x.record.id)).not.toContain("g");
+    expect(withoutAssistant(inProject(all, "p1")).map((x) => x.record.id)).toEqual(["b"]);
   });
 });
 
@@ -55,10 +55,10 @@ describe("the Assistant ask", () => {
     const s = createAssistantAskStore(l);
     s.getState().ask();
     l.push({ type: "error", data: "role_save refused: nope", requestId: "roles:x-1" });
-    l.push({ type: "error", data: "assistant refused: this daemon does not serve that frame yet" });
+    l.push({ type: "error", data: "This feature isn't available on this PC's Infantry AI version." });
     expect(s.getState().refusal).toBeNull();
-    l.push({ type: "error", data: "assistant refused: this daemon does not serve that frame yet", requestId: l.sent[0].requestId });
-    expect(s.getState().refusal).toBe("assistant refused: this daemon does not serve that frame yet");
+    l.push({ type: "error", data: "This feature isn't available on this PC's Infantry AI version.", requestId: l.sent[0].requestId });
+    expect(s.getState().refusal).toBe("This feature isn't available on this PC's Infantry AI version.");
   });
 
   it("clears the refusal on a new ask, with a new request id", () => {

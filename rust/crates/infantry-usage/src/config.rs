@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use infantry_protocol::usage::{ManualUsage, PacingRule, UsageOverride, UsageSet};
 use serde_json::Value;
 
+use crate::balance::{self, BalanceOverride, ProviderDescriptor};
 use crate::limits::ReadTuning;
 use crate::pacing::{self, manual_expires_at};
 
@@ -30,6 +31,10 @@ pub const MANUAL_FLOOR_SECONDS: &str = "limits.usage.manualRefreshFloorSeconds";
 /// Workers a meter may run while its reading is missing (0 = no limit, the old fail-open).
 pub const UNKNOWN_WORKERS: &str = "limits.pacing.unknownWorkers";
 pub const QUOTA_HIT_HOLD_MINUTES: &str = "limits.usage.quotaHitHoldMinutes";
+/// Provider descriptors (service kind, endpoints, credential locations, local spend) added to / replacing the data file.
+pub const PROVIDERS: &str = balance::PROVIDERS_SETTING;
+/// Owner overrides of re-up balance figures (`{meter: {left?, spent?, currency?, until}}`).
+pub const BALANCE_OVERRIDES: &str = balance::BALANCE_OVERRIDES_SETTING;
 
 /// Read-write key/value settings (JSON values).
 pub trait UsageStore: Send + Sync {
@@ -80,6 +85,16 @@ impl UsageStore for FileStore {
         std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, &self.path).map_err(|e| format!("cannot replace {}: {e}", self.path.display()))
     }
+}
+
+/// PACE-UNIFY-1: copies every key of the old private file (`usage-settings.json`) into `store` where `store` has no
+/// value yet, so a store wired to the daemon settings keeps what was set before. The file is kept, never deleted.
+/// Returns the keys copied.
+pub fn migrate_file(path: &std::path::Path, store: &dyn UsageStore) -> Vec<String> {
+    let Some(old) = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<BTreeMap<String, Value>>(&t).ok()) else {
+        return Vec::new();
+    };
+    old.into_iter().filter(|(k, v)| store.get(k).is_none() && store.set(k, v.clone()).is_ok()).map(|(k, _)| k).collect()
 }
 
 /// Typed access over a [`UsageStore`].
@@ -169,16 +184,35 @@ impl UsageConfig {
         self.store.get(OVERRIDES_SETTING).and_then(|v| pacing::parse_overrides(&v, i32::MAX).ok()).unwrap_or_default()
     }
 
+    /// Every provider descriptor: the shipped data file merged with the owner's `usage.providers` setting.
+    pub fn descriptors(&self) -> BTreeMap<String, ProviderDescriptor> {
+        balance::descriptors_with(self.store.get(PROVIDERS).as_ref())
+    }
+
+    /// Owner overrides of re-up balance figures (the caller filters by `until > now`).
+    pub fn balance_overrides(&self) -> BTreeMap<String, BalanceOverride> {
+        self.store.get(BALANCE_OVERRIDES).and_then(|v| balance::parse_balance_overrides(&v).ok()).unwrap_or_default()
+    }
+
     /// The `usage_set` frame: a meter's typed percent and/or override set or cleared, and/or the rule replaced.
     /// Validated whole before anything is written; the error names the problem.
     pub fn apply(&self, request: &UsageSet, now: i64) -> Result<(), String> {
         let meter = request.meter.trim().to_lowercase();
-        let touches_meter = request.clear_manual || request.manual_percent.is_some() || request.clear_override || request.override_until.is_some();
+        let touches_balance = request.clear_balance || request.balance_left.is_some() || request.balance_spent.is_some() || request.balance_currency.is_some();
+        let touches_meter = request.clear_manual || request.manual_percent.is_some() || request.clear_override || request.override_until.is_some() || touches_balance;
         if request.rule.is_none() && !touches_meter {
             return Err("usage_set changes nothing".into());
         }
         if touches_meter && meter.is_empty() {
             return Err("usage_set needs a meter".into());
+        }
+        for (name, amount) in [("left", request.balance_left), ("spent", request.balance_spent)] {
+            if amount.is_some_and(|a| !a.is_finite() || a < 0.0) {
+                return Err(format!("balance {name} must be a non-negative amount"));
+            }
+        }
+        if request.balance_until.is_some_and(|u| u <= now) {
+            return Err("balance 'until' must be in the future".into());
         }
         if let Some(pct) = request.manual_percent {
             if !(0.0..=100.0).contains(&pct) {
@@ -220,9 +254,23 @@ impl UsageConfig {
                 next.remove(&meter);
             }
             if let Some(until) = request.override_until {
-                next.insert(meter, UsageOverride { workers: request.override_workers, until });
+                next.insert(meter.clone(), UsageOverride { workers: request.override_workers, until });
             }
             self.store.set(OVERRIDES_SETTING, serde_json::to_value(next).map_err(|e| e.to_string())?)?;
+        }
+        if touches_balance {
+            let mut next: BTreeMap<String, BalanceOverride> = self.balance_overrides().into_iter().filter(|(_, o)| o.until > now).collect();
+            if request.clear_balance {
+                next.remove(&meter);
+            }
+            let sets_value = request.balance_left.is_some() || request.balance_spent.is_some() || request.balance_currency.is_some();
+            if sets_value {
+                let until = request.balance_until.unwrap_or(now + 2 * 3_600_000);
+                let cur = next.get(&meter).cloned().unwrap_or_default();
+                let currency = request.balance_currency.as_ref().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).or(cur.currency);
+                next.insert(meter, BalanceOverride { left: request.balance_left.or(cur.left), spent: request.balance_spent.or(cur.spent), currency, until });
+            }
+            self.store.set(BALANCE_OVERRIDES, serde_json::to_value(next).map_err(|e| e.to_string())?)?;
         }
         Ok(())
     }
@@ -233,7 +281,7 @@ mod tests {
     use super::*;
 
     fn set(meter: &str) -> UsageSet {
-        UsageSet { meter: meter.into(), manual_percent: None, manual_resets_at: None, clear_manual: false, override_workers: None, override_until: None, clear_override: false, rule: None }
+        UsageSet { meter: meter.into(), manual_percent: None, manual_resets_at: None, clear_manual: false, override_workers: None, override_until: None, clear_override: false, rule: None, balance_left: None, balance_spent: None, balance_currency: None, balance_until: None, clear_balance: false }
     }
 
     #[test]
@@ -270,13 +318,9 @@ pub fn default_poll_on(state_dir: &std::path::Path, env: &crate::credentials::En
         return false;
     }
     let norm = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase();
-    let want = |root: String| norm(&std::path::PathBuf::from(root).join("SuperiorSoft").join("InfantryAI-Rust"));
-    let me = norm(state_dir);
-    if let Some(l) = env("LOCALAPPDATA").filter(|v| !v.trim().is_empty()) {
-        return me == want(l);
-    }
-    let home = crate::credentials::user_home();
-    me == norm(&home.join(".infantry-rust"))
+    // PATHS-ONE-1: the one default state dir; `LOCALAPPDATA` from `env`, the home from the process.
+    let default = infantry_core::paths::default_state_dir(&|k| if k == "LOCALAPPDATA" { env(k) } else { std::env::var(k).ok() });
+    norm(state_dir) == norm(&default)
 }
 
 #[cfg(test)]

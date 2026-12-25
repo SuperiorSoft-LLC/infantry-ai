@@ -3,6 +3,9 @@
 //! `infantry worktrees stale [all]`: a read-only report of every ticket worktree (ticket, status, merged, dirty,
 //! live session, size on disk). It deletes nothing; the owner approves any cleanup. The top 20 by size are listed,
 //! `all` lists every row.
+//!
+//! `infantry worktrees cleanup [--dry-run]` (WT-CLEAN-1): the one-shot cleanup with the `worktrees.*` rules; it
+//! prints the space freed (or, dry run, that would be) and every worktree skipped with why.
 
 use super::args::Parsed;
 use super::conn::Envelope;
@@ -16,7 +19,8 @@ const ANSWER_TIMEOUT_MS: u64 = 600_000;
 fn validate(p: &Parsed, _: Getenv) -> Option<String> {
     match p.args.first().map(String::as_str) {
         Some("stale") if p.args.len() <= 2 && p.args.get(1).map_or(true, |a| a == "all") => None,
-        _ => Some("usage: infantry worktrees stale [all]".into()),
+        Some("cleanup") if p.args.len() == 1 => None,
+        _ => Some("usage: infantry worktrees stale [all] | infantry worktrees cleanup [--dry-run]".into()),
     }
 }
 
@@ -65,7 +69,43 @@ pub fn render(rows: &[Value], all: bool) -> Vec<String> {
     out
 }
 
+/// The cleanup answer as text; pure, so it is tested.
+pub fn render_cleanup(r: &Value) -> Vec<String> {
+    let n = |k: &str| r[k].as_u64().unwrap_or(0);
+    let dry = r["dryRun"].as_bool().unwrap_or(false);
+    let mut out = vec![format!(
+        "{}{}: {} worktrees removed, build output deleted from {}, {} skipped",
+        if dry { "DRY RUN, nothing deleted. Would free " } else { "Freed " },
+        gb(n("freedBytes")),
+        n("removed"),
+        n("buildCleaned"),
+        n("skipped"),
+    )];
+    let rows = r["rows"].as_array().cloned().unwrap_or_default();
+    for (action, title) in [("removed", "removed:"), ("buildRemoved", "build output deleted (worktree kept):"), ("skipped", "skipped:")] {
+        let of: Vec<&Value> = rows.iter().filter(|x| x["action"].as_str() == Some(action)).collect();
+        if of.is_empty() {
+            continue;
+        }
+        out.push(title.into());
+        for x in of {
+            let why = x["reason"].as_str().map(|w| format!("  ({w})")).unwrap_or_default();
+            out.push(format!("  {:>9}  {}{why}", gb(x["bytes"].as_u64().unwrap_or(0)), x["path"].as_str().unwrap_or("")));
+        }
+    }
+    out
+}
+
 fn run(ctx: &mut Ctx, p: &Parsed) -> CmdResult {
+    if p.args.first().map(String::as_str) == Some("cleanup") {
+        let data = if p.flag("dry-run") { "cleanup dry" } else { "cleanup" };
+        let answer = ctx.stream().request_within(&Envelope::new("worktrees", data), "worktree", "the worktree cleanup", true, ANSWER_TIMEOUT_MS)?;
+        let r: Value = serde_json::from_str(&answer.data).map_err(|e| format!("unreadable cleanup answer: {e}"))?;
+        for l in render_cleanup(&r) {
+            ctx.out(l);
+        }
+        return Ok(0);
+    }
     let all = p.args.get(1).is_some();
     let answer = ctx.stream().request_within(&Envelope::new("worktrees", "stale"), "worktree", "the worktree report", true, ANSWER_TIMEOUT_MS)?;
     let rows: Vec<Value> = serde_json::from_str(&answer.data).map_err(|e| format!("unreadable worktree report: {e}"))?;
@@ -92,5 +132,17 @@ mod tests {
         assert!(t[0].starts_with("2 worktrees, 3.00 GB"), "{}", t[0]);
         assert!(t[1].contains("1 worktrees, 3.00 GB"), "{}", t[1]);
         assert!(t[3].contains("ticket-1") && t[4].contains("(no ticket)"));
+    }
+
+    #[test]
+    fn cleanup_report_says_what_was_freed_and_why_skipped() {
+        let r = json!({"dryRun":true,"freedBytes":2_147_483_648u64,"removed":1,"buildCleaned":1,"skipped":1,"rows":[
+            {"path":"a","action":"removed","bytes":1_073_741_824u64,"reason":null},
+            {"path":"b","action":"buildRemoved","bytes":1_073_741_824u64,"reason":"it has uncommitted changes"},
+            {"path":"c","action":"skipped","bytes":0,"reason":"a live session works in it"}]});
+        let t = render_cleanup(&r).join("
+");
+        assert!(t.starts_with("DRY RUN, nothing deleted. Would free 2.00 GB: 1 worktrees removed"), "{t}");
+        assert!(t.contains("b  (it has uncommitted changes)") && t.contains("c  (a live session works in it)"), "{t}");
     }
 }

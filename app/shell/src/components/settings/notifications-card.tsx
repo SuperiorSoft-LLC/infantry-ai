@@ -8,12 +8,15 @@ import { BellOff, CheckCheck } from "lucide-react";
 import { heldKind, heldNotices, noticeBody, roleList, turnsSaved, type NoticeKind, type ScopeTarget } from "@infantry/client";
 import { Button, Chip, EmptyState, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, ToggleGroup, ToggleGroupItem } from "@infantry/ui";
 import { useDaemon } from "@/daemon/daemon";
+import { sessionLabel, shortSessionId } from "@/daemon/agents";
+import { useProjects } from "@/components/git/use-projects";
 import { useAttention } from "@/components/mail/use-mail";
 import { useRoles, useRolesLoaded } from "@/components/knowledge/use-knowledge";
 import { Segmented } from "@/components/knowledge/parts";
 import { Picker, Served } from "@/components/panels/parts";
 import { noticeKindsStore, useQuery } from "@/components/panels/use-panels";
 import { SettingRow, SettingsCard } from "./setting-card";
+import { AttentionRow } from "@/components/usage/attention-row";
 
 type Scope = "app" | "project" | "role";
 const SCOPES: { id: Scope; label: string }[] = [
@@ -21,11 +24,6 @@ const SCOPES: { id: Scope; label: string }[] = [
   { id: "project", label: "Project" },
   { id: "role", label: "Role" },
 ];
-
-const ago = (at: number): string => {
-  const m = Math.max(0, Math.round((Date.now() - at) / 60_000));
-  return m < 1 ? "now" : m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
-};
 
 function WakeRow({ k, write }: { k: NoticeKind; write: ((kind: string, wake: boolean) => void) | null }) {
   return (
@@ -45,7 +43,7 @@ function WakeRow({ k, write }: { k: NoticeKind; write: ((kind: string, wake: boo
 export function NotificationsCard() {
   useRolesLoaded();
   const store = noticeKindsStore();
-  const projects = useDaemon((s) => s.projects);
+  const projects = useProjects((s) => s.projects);
   const roles = useRoles((s) => s.roles);
   const link = useDaemon((s) => s.connection.state);
   const data = useQuery(store, (s) => s.data);
@@ -104,6 +102,7 @@ export function HeldNotices({ kinds }: { kinds: NoticeKind[] }) {
   const ensureLoaded = useAttention((s) => s.ensureLoaded);
   const ack = useAttention((s) => s.ack);
   const sessions = useDaemon((s) => s.sessions);
+  const profiles = useDaemon((s) => s.agents);
   const [kind, setKind] = useState("all");
   const [session, setSession] = useState("all");
   const [read, setRead] = useState(false);
@@ -112,7 +111,7 @@ export function HeldNotices({ kinds }: { kinds: NoticeKind[] }) {
   const kindsHeld = [...new Set(all.map(heldKind))].sort();
   const sessionsHeld = [...new Set(all.map((i) => i.sessionId).filter((s): s is string => !!s))];
   const shown = heldNotices(items, { kind: kind === "all" ? null : kind, session: session === "all" ? null : session, read });
-  const nameOf = (id: string | null) => (id ? `${sessions[id]?.record.role ?? "session"} · ${id.slice(0, 8)}` : "no session");
+  const nameOf = (id: string | null) => (id ? (sessions[id] ? sessionLabel(sessions[id].record, profiles) : `Session · ${shortSessionId(id)}`) : "no session");
   const counted = kinds.filter((k) => k.checks > 0);
   const saved = counted.reduce((n, k) => n + turnsSaved(k), 0);
   return (
@@ -149,23 +148,8 @@ export function HeldNotices({ kinds }: { kinds: NoticeKind[] }) {
         ) : (
           <ul className="divide-y">
             {shown.map((i) => (
-              <li key={i.id} className="flex items-start gap-2 py-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <Chip mono className="h-5 text-[10px]">
-                      {heldKind(i)}
-                    </Chip>
-                    <span className="text-[11px] text-muted-foreground">
-                      {nameOf(i.sessionId)} · {ago(i.at)}
-                    </span>
-                  </div>
-                  {i.detail && <p className="mt-1 line-clamp-2 whitespace-pre-line text-xs text-muted-foreground">{i.detail}</p>}
-                </div>
-                {i.ackedAt == null && (
-                  <Button variant="outline" size="xs" onClick={() => ack(i.id)}>
-                    Mark read
-                  </Button>
-                )}
+              <li key={i.id} className="py-2">
+                <AttentionRow item={i} session={nameOf(i.sessionId)} onRead={ack} />
               </li>
             ))}
           </ul>

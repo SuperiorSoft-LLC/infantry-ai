@@ -16,13 +16,15 @@
 #   pwsh -NoProfile -File scripts/cargo-target-sweep.ps1            # settings below
 #   pwsh -NoProfile -File scripts/cargo-target-sweep.ps1 -DryRun    # report only
 # Settings (each a named setting; a parameter wins over its env var):
-#   INFANTRY_CARGO_TARGET_DIR   the shared target dir (default %LOCALAPPDATA%\infantry-dev\preview-target)
+#   INFANTRY_CARGO_TARGET_DIR   the shared target dir (default <build root>\cargo-target, BUILD-ROOT-1)
 #   INFANTRY_SWEEP_DAYS         age limit in days (default 7)
-#   INFANTRY_SWEEP_MAX_SIZE_GB  optional size cap in GB (default empty = no cap)
+#   INFANTRY_SWEEP_MAX_SIZE_GB  size cap in GB; else INFANTRY_BUILD_ROOT_MAX_GB (the paths.buildRoot.maxGb setting); else 30 (BUILD-ROOT-2).
+#                               0 = no cap. The shared cargo target is the ONE shared folder in the build root, so this caps it.
+# BUILD-ROOT-1: trims the folder the daemon gives every session (CARGO_TARGET_DIR, else <build root>\cargo-target).
 param(
-  [string]$TargetDir = $(if ($env:INFANTRY_CARGO_TARGET_DIR) { $env:INFANTRY_CARGO_TARGET_DIR } else { Join-Path $env:LOCALAPPDATA 'infantry-dev\preview-target' }),
+  [string]$TargetDir = $(if ($env:INFANTRY_CARGO_TARGET_DIR) { $env:INFANTRY_CARGO_TARGET_DIR } elseif ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { . (Join-Path $PSScriptRoot 'build-root.ps1'); Join-Path (Get-InfantryBuildRoot) 'cargo-target' }),
   [double]$Days = $(if ($env:INFANTRY_SWEEP_DAYS) { [double]$env:INFANTRY_SWEEP_DAYS } else { 7 }),
-  [double]$MaxSizeGB = $(if ($env:INFANTRY_SWEEP_MAX_SIZE_GB) { [double]$env:INFANTRY_SWEEP_MAX_SIZE_GB } else { 0 }),
+  [double]$MaxSizeGB = $(if ($env:INFANTRY_SWEEP_MAX_SIZE_GB) { [double]$env:INFANTRY_SWEEP_MAX_SIZE_GB } elseif ($env:INFANTRY_BUILD_ROOT_MAX_GB) { [double]$env:INFANTRY_BUILD_ROOT_MAX_GB } else { 30 }),
   [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'

@@ -6,6 +6,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import { initDaemon, daemonStore, daemonError, isMobile, needsPairing, perfScenario } from "./daemon/daemon";
 import { ConnectScreen } from "./components/connect/connect-screen";
+import { projectsStore } from "./components/git/use-projects";
 import { runPerfScenario } from "./daemon/perf-scenario";
 import { PerfOverlay, perfOn } from "./components/layout/perf-overlay";
 import { promptsStore } from "./components/session/use-prompts";
@@ -68,6 +69,8 @@ void initDaemon().then(() => {
   }
   // The prompt store listens from the start: the connection burst carries the open prompt cards.
   promptsStore();
+  // POPOUT-PROJECTS-1: the one project list of this window exists before the link's first burst, in every window.
+  projectsStore();
   // Web UI plugins (WEBUI-1): the host global is in place, and the enabled ones load, as soon as the plugin list is in.
   uiPluginsStore();
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

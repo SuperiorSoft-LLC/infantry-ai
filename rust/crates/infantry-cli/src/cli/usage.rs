@@ -14,6 +14,7 @@ Tickets:
   tickets --epic <id|prefix> --project <id>   Only that epic's tickets, in board order
   ticket show <id|prefix>        One ticket in full: title, status, agent, links, description
   ticket create --title <t> [--desc <d> | --desc-file <path> | --desc -] [--project <id>] [--epic <id|prefix>] [--role <id>] [--provider <id>] [--model <id>] [--weight 1-5] [--context-limit 200k|off] [--effort low|medium|high|xhigh|max|off] [--runner local|<name>|any|none] [--mcp <server>=<purpose>]... [--image <file>]... [--status todo|backlog]   Save a todo (or backlog) ticket; prints its id
+  ticket checkpoint "<title>" [--project <id>] A checkpoint: a title-only milestone marker (no worker); reaching it or a start fires a notice and a sound, then it goes to done
   ticket update <id|prefix> [--title <t>] [--desc <d> | --desc-file <path> | --desc -] [--epic <id|prefix>] [--role <id>] [--provider <id>] [--model <id>] [--weight 1-5|0] [--context-limit 200k|off] [--effort low|medium|high|xhigh|max|off] [--runner local|<name>|any|none] [--mcp <server>=<purpose>|none]... [--image <file>]... [--remove-image <path>]...   Edit a ticket; flags left out keep their value
                       --weight: how likely the ticket is to come back wrong, not its size (ROUTING-1 rubric):
             4-5 touches the wire / contract, the daemon, auth or project scope, concurrency or SSR timing,
@@ -35,6 +36,7 @@ Tickets:
   agent queue <agent> [add <id> [--at n] | rm <id> | mv <id> <n> | clear]   An agent's persistent ticket queue (agent = profile id or unique name): lists it; its worker ending starts the first queued ticket
   ticket assign <id|prefix> <agent> [--queue] [--at n]   Give a todo ticket to an existing agent (start now, or --queue behind its work)
   agent switch <agent> <ticketId> [--now]   The agent leaves its ticket (handoff, todo) for another; the worker ends, the new ticket starts on exit
+  ticket comments <id|prefix> [--which latestOpen|latest|first|all] [--kind done|issue|note] [--limit N]   Read a ticket's comments (the ids shown resolve with ticket comment resolve)
   ticket unassign <id|prefix> [--now] [--note <text>]   Take an in_progress ticket off its worker: back to todo (top), branch and work kept, with a handoff comment
   ticket restart <id|prefix> [--fresh]   Put a worker back on an in_progress ticket whose worker died: resumes the session; if that dies within board.restartResumeSeconds (or with --fresh)
                       a fresh session starts on the SAME worktree and branch with the brief and a continue-from-your-last-commit note
@@ -96,10 +98,15 @@ Tickets:
                       ticket workers the pacing rule allows (default <60%: 3, <80%: 2, else 1) vs how many run
   usage set <meter> <pct> [<resetsInMin>] | clear <meter>   Type a percent for a meter with no readable usage
   usage override <meter> <n|none> [<hours>] | override <meter> clear   Allowance override (default: until reset, else 2h)
+  usage balance <meter> <left> <spent|-> <currency> [<hours>] | clear-balance <meter>   Override a re-up (prepaid) balance
+                      figure (spent '-' keeps the source's spent; default 2h)
   usage rule <60:3,80:2,1|on|off|default>   The pacing rule: below:workers tiers, the last one workers alone
   settings [get [<key>]]   The daemon's durable settings, one `key = value` per line
   settings set <key> <value>   Store one (a number, true/false, JSON, or text); a refusal names the accepted range
   settings limits     Every limit (caps, thresholds, timeouts): value, default, range, what 0 means, its env name
+  plugin <op> [id...] [--approve]   The plugin manager (owner): status, available, search, show, install, uninstall,
+                      enable, disable, updates, update, sources, source-add, source-remove, source-refresh; --approve
+                      accepts a module signed by a key that is not a trusted signer
   health [--json]     Daemon health and environment: up/down, pid, port, uptime, last restart and why, plugins (and any
                       PluginGuard disabled), MCP bridges, OS/shell/paths/off-limits ports. Works with the daemon or the MCP
                       bridge down (reads the state dir). Same report as the infantry_health MCP tool.
@@ -109,7 +116,7 @@ Tickets:
                       anything else is refused. Setting processes.autoReap (default off) reaps rogue ones on a timer
   agent-def list|show <id>|enable <id>|disable <id>   The agent registry: every agent (built-in roles, plugin
                       agents), one in full, or the user's enable/disable (refused for an agent caller)
-  harness-status      Which harness CLIs are installed / missing / outdated; harness-install [id...] [--update] installs them via npm
+  harness-status      Which harness CLIs are installed / missing / outdated; harness-install [id...] [--update] [--repair] [--remove] installs (repairs, removes) them via npm
   epics --project <id> List that project's epics, with each one's goal and story count
   epic show <id|prefix> [--project <id>]   One epic: its title, then its tickets as ID | STATUS | TITLE | AGENT
   epic create --title <t> [--desc <d>] [--project <id>]   Save an epic; prints its id
@@ -117,7 +124,7 @@ Tickets:
   stories              DEPRECATED: one notice, then the tickets filed under an epic (tickets --epic)
   stories --epic <id|prefix> --project <id>   The same rows as tickets --epic
   stories --status <column>      A ticket column; the old `doing` reads as in_progress
-  project create "<name>" [<directory>]   Create a project (the directory: its git repository); prints its id
+  project create "<name>" [--description <goal>] [--location <dir>]   Create a project (the location: its git repository); prints its id
   project base <projectId> [<branch>|--clear]   The branch new ticket starts in the project cut from:
   project rename <projectId> "<name>"   Rename a project; its id, tickets, sessions and mail are untouched
                       read it, set it (refused unless it resolves where tickets are cut), or clear it
@@ -228,8 +235,8 @@ Daemon and pods:
   cancel <podId>      Cancel a pod gracefully (--force to kill the trees)
   mcp serve           Serve Infantry AI tools (read + spawn/prompt/message/kill) as an MCP server on stdio
   mcp serve --max-depth <n> --max-spawns <n> [--allow-kill-any] [--mcp-depth <n>]
-            [--project <id>]   defaults also read from ./.infantry/mcp.json (flags win), see docs/MCP.md
-                      Narrow the daemon's spawn limits (--allow-kill-any is moot), see docs/MCP.md
+            [--project <id>]   defaults also read from ./.infantry/mcp.json (flags win), see docs/wiki/reference/mcp-tools.md
+                      Narrow the daemon's spawn limits (--allow-kill-any is moot), see docs/wiki/reference/mcp-tools.md
 
 This machine:
   login [--url <ws://host:port>] [--token <t>]     Ask for the server URL and token, check them, save as this CLI's default connection (not Claude's /login)

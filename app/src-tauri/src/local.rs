@@ -251,6 +251,10 @@ impl Agent {
             // task panel yet, so both are dropped here on purpose. `TaskNotice` is the CLI's own end notice, which the
             // driver already folds into `Background`.
             Ev::TaskNotice { .. } | Ev::Background(_) => {}
+            // Compacting (580d3a15): the daemon shows the "Compacting…" status line; the embedded runner has none yet.
+            Ev::Compacting(_) => {}
+            // PATH-SCOPE-2 added this event; the embedded runner has no folder-guard card yet (compile fix only, no behaviour).
+            Ev::PathApprovalRequested { .. } => {}
         }
     }
 

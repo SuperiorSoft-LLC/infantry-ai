@@ -13,7 +13,7 @@
 // Esc closes it until the text changes. An attached image becomes its `[image: <path>]` reference at the caret, so the
 // text IS the attachment list: deleting the reference releases the image.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeftRight, CircleX, Gauge, MoreHorizontal, Paperclip, Play, RotateCw, SendHorizontal, Square, Trash2, UserPlus, X } from "lucide-react";
+import { ArrowLeftRight, CircleX, Gauge, MoreHorizontal, Paperclip, Play, RotateCw, SendHorizontal, ShieldCheck, Square, Trash2, UserPlus, X } from "lucide-react";
 import { cn, Textarea, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Tooltip, TooltipContent, TooltipTrigger } from "@infantry/ui";
 import {
   chatKey,
@@ -21,6 +21,7 @@ import {
   composerToolsThatFit,
   imageRefs,
   imageTag,
+  fileTag,
   insertAt,
   matchSlash,
   setDraft,
@@ -36,14 +37,18 @@ import {
 } from "@infantry/client";
 import { useShallow } from "zustand/react/shallow";
 import { daemonStore, useDaemon } from "@/daemon/daemon";
-import { useAgentList } from "@/daemon/agents";
+import { useAgentList, useDaemonHost, useSyncing } from "@/daemon/agents";
 import { useUi } from "@/state/ui-state";
 import { openSessionDialog } from "./session-actions";
 import { readImageFile, Thumb } from "./chat-images";
-import { useProjects } from "@/components/git/use-projects";
+import { useProjects, projectsStore } from "@/components/git/use-projects";
 import { useChatDraft, useChatView } from "./use-chat-view";
 import { PromptCards } from "./prompt-cards";
+import { SessionDecisions } from "@/components/mail/session-decisions";
 import { ComposerRound } from "./floating-chip";
+import { PluginSlot, useSlotFills } from "@/plugins/web-plugins";
+import { useChatSetting } from "./chat-settings";
+import { attachLimitBytes, sendNowBlocked, COMPOSER_ACTIONS_SLOT, FILE_MAX_MB, FILE_MAX_MB_KEY, IMAGE_MAX_MB, IMAGE_MAX_MB_KEY } from "./composer-gaps";
 
 const NO_QUEUE: QueuedTurnView[] = [];
 const ENDED = new Set(["EXITED", "FAILED", "ORPHANED"]);
@@ -52,7 +57,6 @@ const LINE = 20;
 const rows = (n: number) => n * LINE + 24;
 /** Kotlin COMPOSER_JOIN_RADIUS_DP / COMPOSER_TAB_RADIUS_DP. */
 const JOIN = 6;
-const IMAGE_MAX = 10 * 1024 * 1024;
 
 interface Act {
   label: string;
@@ -68,6 +72,27 @@ interface Act {
  * and round the bottom (12px corners). It is pulled up over the box's bottom line, which its fill hides under the
  * opening; at each top corner a concave 6px fillet turns that line down into the group's side.
  */
+/** HangingGroup mirrored: a tray standing on the box's top line, its fillets joining that line (CHAT-TOOLBAR-TOP-1). */
+function StandingGroup({ label, children }: { label: string; children: ReactNode }) {
+  const fillet = (side: "left" | "right") => ({
+    [side]: -JOIN,
+    background: `radial-gradient(circle at ${side === "left" ? "0" : "100%"} 0, transparent calc(${JOIN}px - var(--ring-w)), var(--ring-c) calc(${JOIN}px - var(--ring-w)), var(--ring-c) ${JOIN}px, var(--color-card) ${JOIN}px)`,
+  });
+  return (
+    <div
+      role="toolbar"
+      aria-label={label}
+      data-testid="chat-top-tray"
+      className="relative z-[1] flex min-w-0 shrink-0 items-center rounded-t-xl bg-card px-0.5"
+      style={{ marginBottom: "calc(-1 * var(--ring-w))", border: "var(--ring-w) solid var(--ring-c)", borderBottom: 0, transition: "border-color 120ms" }}
+    >
+      <span aria-hidden className="pointer-events-none absolute bottom-0" style={{ width: JOIN, height: JOIN, ...fillet("left") }} />
+      <span aria-hidden className="pointer-events-none absolute bottom-0" style={{ width: JOIN, height: JOIN, ...fillet("right") }} />
+      {children}
+    </div>
+  );
+}
+
 function HangingGroup({ label, children }: { label: string; children: ReactNode }) {
   const fillet = (side: "left" | "right") => ({
     [side]: -JOIN,
@@ -116,7 +141,8 @@ function ComposerMore({ rest }: { rest: Act[] }) {
 }
 
 /** `windowId` keys the remembered draft / expanded state (CHAT-MINIMIZE-1); minimize itself is ChatPanel's floater. */
-export function Composer({ sessionId, busy, windowId = "main" }: { sessionId: string | null; busy: boolean; windowId?: string }) {
+/** `topTray`: the chat's top-right chips, stood on the box's top line like the bottom groups (CHAT-TOOLBAR-TOP-1). */
+export function Composer({ sessionId, busy, windowId = "main", topTray }: { sessionId: string | null; busy: boolean; windowId?: string; topTray?: ReactNode }) {
   const { expanded } = useChatView(windowId);
   // CHAT-DRAFT-1: the draft is this chat's in this window, never the window's (it must not follow into another chat).
   const chat = chatKey(sessionId);
@@ -127,13 +153,15 @@ export function Composer({ sessionId, busy, windowId = "main" }: { sessionId: st
   const queued = record?.queued ?? NO_QUEUE;
   const online = useDaemon((s) => s.connection.state === "open");
   const agentCount = useAgentList().length;
+  const syncing = useSyncing();
+  const host = useDaemonHost();
   // RUST-MIGRATE-1: a session live in the other app is never run here too (the daemon refuses it as well).
   const heldBy = record?.heldBy ?? undefined;
   // CHAT-GONE-1: the daemon no longer has this session (removed, ended, unknown after a restart): nothing can be sent.
   const gone = useDaemon((s) => (sessionId ? s.gone[sessionId] : undefined));
   const goneText = gone?.text;
-  const { send, spawn, interrupt, unqueue, forceQueued, sendFrame } = useDaemon(
-    useShallow((s) => ({ send: s.send, spawn: s.spawn, interrupt: s.interrupt, unqueue: s.unqueue, forceQueued: s.forceQueued, sendFrame: s.sendFrame })),
+  const { send, spawn, spawnWith, interrupt, unqueue, forceQueued, sendFrame } = useDaemon(
+    useShallow((s) => ({ send: s.send, spawn: s.spawn, spawnWith: s.spawnWith, interrupt: s.interrupt, unqueue: s.unqueue, forceQueued: s.forceQueued, sendFrame: s.sendFrame })),
   );
   const box = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -147,28 +175,30 @@ export function Composer({ sessionId, busy, windowId = "main" }: { sessionId: st
   const currentProject = useProjects((p) => p.currentId);
   const project = sessionProject || currentProject;
   const refs = useMemo(() => imageRefs(text).refs, [text]);
+  // The same settings the daemon enforces (Infantry_Chat limits.chat.imageMaxMb / fileMaxMb).
+  const imageMb = useChatSetting(IMAGE_MAX_MB_KEY, IMAGE_MAX_MB);
+  const fileMb = useChatSetting(FILE_MAX_MB_KEY, FILE_MAX_MB);
   const attach = async (files: File[]) => {
     if (!files.length) return;
-    const others = files.filter((f) => !f.type.startsWith("image/"));
-    // The Rust daemon stores chat images only (`image_upload` purposes chat / ticket); other files are refused here.
-    if (others.length) setAttachError(`${others[0].name}: only images can be attached for now`);
-    else setAttachError(null);
-    if (!project) return setAttachError("Pick a project first: images are stored in a project.");
+    setAttachError(null);
+    if (!project) return setAttachError("Pick a project first: attachments are stored in a project.");
     let caret = box.current?.selectionStart ?? text.length;
     const into = chat; // an upload lands in the chat it was started from, even if the user switched away meanwhile
-
-    for (const f of files.filter((f) => f.type.startsWith("image/"))) {
-      const name = f.name || "pasted image";
-      if (f.size > IMAGE_MAX) {
-        setAttachError(`${name}: the file is over the 10 MB limit`);
+    for (const f of files) {
+      const name = f.name || "pasted file";
+      // Images go as chat images (shown as thumbnails); any other file (text, logs, PDFs, code) is stored as a file and named by path.
+      const image = /^image\/(png|jpeg|gif|webp)$/.test(f.type);
+      const max = attachLimitBytes(image, imageMb, fileMb);
+      if (f.size > max) {
+        setAttachError(`${name}: the file is over the ${max / (1024 * 1024)} MB limit`);
         continue;
       }
       setUploading((n) => n + 1);
       try {
-        const r = await uploadImage(daemonStore().getState(), project, await readImageFile(f), f.type, f.name);
+        const r = await uploadImage(daemonStore().getState(), project, await readImageFile(f), f.type, f.name, image ? "chat" : "file");
         if (r.ok) {
           const cur = draftOf(windowId, into);
-          const at = insertAt(cur, caret, imageTag(r.path));
+          const at = insertAt(cur, caret, (image ? imageTag : fileTag)(r.path));
           setDraft(windowId, into, at.text);
           caret = at.caret;
         } else setAttachError(`${name}: ${r.text}`);
@@ -218,7 +248,12 @@ ${cur}` : back);
     if (!canSend) return;
     const full = text.trim();
     if (sessionId) send(sessionId, full);
-    else spawn(full);
+    else {
+      // SESSION-PROJECT-2: the quick-start sends the open project too (the daemon's rule ranks it after ticket and starter).
+      const open = projectsStore().getState().currentId;
+      if (open && spawnWith({ projectId: open })) sendFrame({ type: "prompt", data: full });
+      else spawn(full);
+    }
     setText("");
     setAttachError(null);
   };
@@ -234,6 +269,7 @@ ${cur}` : back);
     tools.push(
       { label: "Switch agent", icon: <ArrowLeftRight />, enabled: online, run: () => openSessionDialog("swap", sessionId) },
       { label: "Max context", icon: <Gauge />, enabled: online, run: () => openSessionDialog("limit", sessionId) },
+      { label: "Wall", icon: <ShieldCheck />, enabled: online, run: () => openSessionDialog("wall", sessionId) },
       {
         label: dormant ? "Resume session" : "Resume",
         icon: <Play />,
@@ -257,6 +293,9 @@ ${cur}` : back);
   } else {
     tools.push({ label: "New agent", icon: <UserPlus />, enabled: online, run: () => ui.set("dialog", "new-agent") });
   }
+  // Plugin-provided composer actions (Kotlin ChatSurface `chat.composer.actions`): nothing is drawn when none fills it.
+  const pluginActions = useSlotFills(COMPOSER_ACTIONS_SLOT);
+  const sendNowWhy = sendNowBlocked(record?.midTurnInput, busy);
   const sendCount = sessionId ? 2 : 1;
   const groupsRow = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -303,6 +342,7 @@ ${cur}` : back);
       }}
     >
       {sessionId && <PromptCards sessionId={sessionId} />}
+      {sessionId && <SessionDecisions sessionId={sessionId} />}
       {sessionId && queued.length > 0 && (
         <ul aria-label="Queued messages" className="mb-1 font-mono text-[11px] text-muted-foreground">
           {queued.map((q, i) => (
@@ -311,7 +351,7 @@ ${cur}` : back);
                 {i === 0 ? `Queued (${queued.length}): ` : ""}
                 {q.text.split("\n")[0]}
               </span>
-              <QueueAction label="Send now (into the running turn)" disabled={!online} onClick={() => forceQueued(sessionId, q.id)}>
+              <QueueAction label="Send now (into the running turn)" disabled={!online} blocked={sendNowWhy} onClick={() => forceQueued(sessionId, q.id)}>
                 <SendHorizontal />
               </QueueAction>
               <QueueAction label="Remove from queue" disabled={!online} onClick={() => unqueue(sessionId, q.id)}>
@@ -366,15 +406,17 @@ ${cur}` : back);
           {goneLine}
         </p>
       )}
-      <div className="truncate pb-0.5 pl-1.5 text-[11px] text-muted-foreground" data-testid="composer-status">
-        {composerStatusLine(null, agentCount, gone ? "gone" : record ? (busy ? "working" : String(record.state).toLowerCase()) : null)}
-      </div>
       <div style={ring} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+        <div className="flex items-end justify-between" style={{ paddingRight: topTray ? COMPOSER_GROUP_INSET_PX : 0, columnGap: COMPOSER_GROUP_GAP_PX }}>
+          <div className="min-w-0 truncate pb-0.5 pl-1.5 text-[11px] text-muted-foreground" data-testid="composer-status">
+            {syncing ? `Syncing with ${host}…` : composerStatusLine(null, agentCount, gone ? "gone" : record ? (busy ? "working" : String(record.state).toLowerCase()) : null)}
+          </div>
+          {topTray && <StandingGroup label="Chat view">{topTray}</StandingGroup>}
+        </div>
         <div className="relative rounded-2xl bg-card" style={{ border: "var(--ring-w) solid var(--ring-c)", transition: "border-color 120ms" }}>
           <input
             ref={fileInput}
             type="file"
-            accept="image/png,image/jpeg,image/gif,image/webp"
             multiple
             hidden
             onChange={(e) => (void attach(Array.from(e.target.files ?? [])), (e.target.value = ""))}
@@ -433,6 +475,7 @@ ${cur}` : back);
               </ComposerRound>
             ))}
             {overflow > 0 && <ComposerMore rest={tools.slice(inline)} />}
+            {pluginActions.length > 0 && <PluginSlot fills={pluginActions} props={{ sessionId, projectId: project, busy }} frame="badge" />}
           </HangingGroup>
           <HangingGroup label="Send">
             {sessionId && !gone && (
@@ -452,21 +495,26 @@ ${cur}` : back);
 }
 
 /** A queued row's small action (Kotlin QueueAction): a 24px hit box on desktop, 48px on a phone; the glyph stays small. */
-function QueueAction({ label, disabled, onClick, children }: { label: string; disabled: boolean; onClick: () => void; children: ReactNode }) {
+/** `blocked`: why it cannot act now; the button is greyed but keeps its tooltip (a disabled button shows none). */
+function QueueAction({ label, disabled, blocked, onClick, children }: { label: string; disabled: boolean; blocked?: string | null; onClick: () => void; children: ReactNode }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <button
           type="button"
           aria-label={label}
+          aria-disabled={blocked ? true : undefined}
           disabled={disabled}
-          onClick={onClick}
-          className="grid size-6 shrink-0 cursor-pointer place-items-center text-foreground disabled:cursor-default disabled:text-muted-foreground/50 max-sm:size-12 [&_svg]:size-3.5"
+          onClick={blocked ? undefined : onClick}
+          className={cn(
+            "grid size-6 shrink-0 cursor-pointer place-items-center text-foreground disabled:cursor-default disabled:text-muted-foreground/50 max-sm:size-12 [&_svg]:size-3.5",
+            blocked && "cursor-default text-muted-foreground/50",
+          )}
         >
           {children}
         </button>
       </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
+      <TooltipContent>{blocked ?? label}</TooltipContent>
     </Tooltip>
   );
 }

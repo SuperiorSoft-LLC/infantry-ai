@@ -24,6 +24,7 @@ pub struct LocalOrchestrator {
 impl LocalOrchestrator {
     /// The board half only: the work half answers Unsupported.
     pub fn new(board: Arc<Board>, bus: EventBus) -> LocalOrchestrator {
+        board.attach_bus(&bus);
         LocalOrchestrator { board, bus, work: None }
     }
 
@@ -108,9 +109,8 @@ impl Orchestrator for LocalOrchestrator {
 
     fn comment_add(&self, request: CommentAdd) -> BoxFuture<'_, OrchResult<Comment>> {
         Box::pin(async move {
-            let c = self.board.comment_add(request)?;
-            emit_commented(&self.bus, &c);
-            Ok(c)
+            // COMMENT-EVENT-1: Board::comment_add emits `ticket.commented`.
+            self.board.comment_add(request)
         })
     }
 

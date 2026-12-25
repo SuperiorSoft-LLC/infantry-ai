@@ -164,16 +164,80 @@ pub fn inspect(git: &SharedGit, root: &Path, base: &str, l: &Listed, with_size: 
     }
 }
 
+/// The folder under a repository's main checkout that holds its managed worktrees (ticket and session worktrees).
+pub const WORKTREE_DIR: &str = ".worktrees";
+
+/// The base a ticket's branch merges into: its epic's base when set, else the project's, else `HEAD`.
+/// WT-CLEAN-1: the sweep used the project's base only, so a ticket of an epic based on another branch (e.g.
+/// `origin/battalion-os`) never counted as merged and its worktree was never removed.
+pub fn ticket_base(epic_base: Option<String>, project_base: Option<String>) -> String {
+    [epic_base, project_base].into_iter().flatten().map(|b| b.trim().to_string()).find(|b| !b.is_empty()).unwrap_or_else(|| "HEAD".into())
+}
+
+/// True when every commit on `branch` is on some remote-tracking ref (nothing would exist only in this clone).
+pub fn is_pushed(git: &SharedGit, root: &Path, branch: &str) -> bool {
+    let r = git::run(&**git, root, &["rev-list", "--count", branch, "--not", "--remotes"]);
+    r.ok() && r.out().trim() == "0"
+}
+
+/// True when `path` is inside `root`'s managed worktree folder (never the main checkout, never a folder elsewhere).
+pub fn is_managed(root: &Path, path: &Path) -> bool {
+    let dir = root.join(WORKTREE_DIR);
+    crate::paths::contains(&dir, path) && !crate::paths::contains(path, &dir)
+}
+
+/// PATH-SCOPE-5: [`is_managed`], or strictly inside the worktree root (`paths.worktreeRoot`, else the OS-root default) where
+/// new ticket worktrees are cut. The root must be at least two folders deep: a drive or a top folder is never a worktree root,
+/// so nothing is ever found by listing a drive. Callers still act only on worktrees git lists.
+pub fn is_managed_in(root: &Path, path: &Path, worktree_root: Option<&Path>) -> bool {
+    is_managed(root, path)
+        || worktree_root.is_some_and(|w| w.ancestors().count() >= 3 && crate::paths::contains(w, path) && !crate::paths::contains(path, w))
+}
+
 /// Remove the worktree at `path` when its `branch` is merged into `base`, it is clean and no session is live in it.
 pub fn remove_if_merged(git: &SharedGit, root: &Path, path: &Path, branch: &str, base: &str, live: bool) -> Removal {
-    if live {
-        return Removal::Skipped("a live session works in it".into());
+    remove_if_safe(git, root, path, branch, base, live, false)
+}
+
+/// Why the worktree at `path` may NOT be removed, or None when it is safe: managed, idle, clean (no uncommitted or
+/// untracked non-ignored files), and its branch merged into `base`, or (only when `pushed_is_safe`) every commit
+/// pushed to a remote. Read-only.
+pub fn unsafe_reason(git: &SharedGit, root: &Path, path: &Path, branch: &str, base: &str, live: bool, pushed_is_safe: bool) -> Option<String> {
+    unsafe_reason_in(git, root, path, branch, base, live, pushed_is_safe, None)
+}
+
+/// [`unsafe_reason`] that also accepts a worktree inside the worktree root (PATH-SCOPE-5).
+#[allow(clippy::too_many_arguments)]
+pub fn unsafe_reason_in(git: &SharedGit, root: &Path, path: &Path, branch: &str, base: &str, live: bool, pushed_is_safe: bool, worktree_root: Option<&Path>) -> Option<String> {
+    if !is_managed_in(root, path, worktree_root) {
+        return Some(format!("it is outside {}", root.join(WORKTREE_DIR).display()));
     }
-    if !is_merged(git, root, branch, base) {
-        return Removal::Skipped(format!("branch '{branch}' is not merged into '{base}'"));
+    if live {
+        return Some("a live session works in it".into());
+    }
+    if !is_merged(git, root, branch, base) && !(pushed_is_safe && is_pushed(git, root, branch)) {
+        return Some(if pushed_is_safe {
+            format!("branch '{branch}' is not merged into '{base}' and has commits not pushed to a remote")
+        } else {
+            format!("branch '{branch}' is not merged into '{base}'")
+        });
     }
     if path.join(".git").exists() && is_dirty(git, path) {
-        return Removal::Skipped("it has uncommitted changes".into());
+        return Some("it has uncommitted changes".into());
+    }
+    None
+}
+
+/// `remove_if_merged` with the opt-in pushed rule. Only `git worktree remove` (no `--force`) and `prune`.
+pub fn remove_if_safe(git: &SharedGit, root: &Path, path: &Path, branch: &str, base: &str, live: bool, pushed_is_safe: bool) -> Removal {
+    remove_if_safe_in(git, root, path, branch, base, live, pushed_is_safe, None)
+}
+
+/// [`remove_if_safe`] that also manages a worktree inside the worktree root (PATH-SCOPE-5); the same safety rules.
+#[allow(clippy::too_many_arguments)]
+pub fn remove_if_safe_in(git: &SharedGit, root: &Path, path: &Path, branch: &str, base: &str, live: bool, pushed_is_safe: bool, worktree_root: Option<&Path>) -> Removal {
+    if let Some(why) = unsafe_reason_in(git, root, path, branch, base, live, pushed_is_safe, worktree_root) {
+        return Removal::Skipped(why);
     }
     let p = path.to_string_lossy().into_owned();
     let out = git::run(&**git, root, &["worktree", "remove", &p]);
@@ -206,6 +270,53 @@ mod tests {
 
     use crate::git::{GitCli, SystemGit};
     use std::sync::Arc;
+
+    #[test]
+    fn the_worktree_root_is_managed_but_never_a_drive_a_sibling_or_the_root_itself() {
+        let (repo, wt) = (Path::new("C:/work/repo"), Path::new("C:/OS/Dev/work/worktrees"));
+        assert!(is_managed_in(repo, &wt.join("repo/t1"), Some(wt)), "inside the worktree root");
+        assert!(is_managed_in(repo, &repo.join(".worktrees/t1"), Some(wt)), "the legacy folder still counts");
+        assert!(!is_managed_in(repo, &wt.join("repo/t1"), None), "no root, no new folder");
+        assert!(!is_managed_in(repo, Path::new("C:/OS/Dev/work/other/t1"), Some(wt)), "a sibling");
+        assert!(!is_managed_in(repo, wt, Some(wt)), "the root itself");
+        assert!(!is_managed_in(repo, Path::new("C:/x/t1"), Some(Path::new("C:/"))), "a drive is never a root");
+        assert!(!is_managed_in(repo, Path::new("C:/x/t1"), Some(Path::new("C:/x"))), "a top folder is never a root");
+    }
+
+    /// PATH-SCOPE-5 proof: a merged, clean ticket worktree cut in the worktree root is removed (git lists it, the rules are
+    /// the same), an unmerged one there is kept, and a worktree in a third place is refused.
+    #[test]
+    fn a_worktree_in_the_worktree_root_is_swept_under_the_same_rules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, wt_root, elsewhere) = (tmp.path().join("repo"), tmp.path().join("os").join("worktrees"), tmp.path().join("elsewhere"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let g = git();
+        sh(&g, &repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        sh(&g, &repo, &["add", "."]);
+        sh(&g, &repo, &["commit", "-q", "-m", "init"]);
+        let mk = |dir: &Path, name: &str| {
+            let p = dir.join(name);
+            sh(&g, &repo, &["worktree", "add", "-q", "-b", name, &p.to_string_lossy()]);
+            std::fs::write(p.join(format!("{name}.txt")), name).unwrap();
+            sh(&g, &p, &["add", "."]);
+            sh(&g, &p, &["commit", "-q", "-m", name]);
+            p
+        };
+        let (merged, unmerged, stray) = (mk(&wt_root, "t-merged"), mk(&wt_root, "t-unmerged"), mk(&elsewhere, "t-stray"));
+        for b in ["t-merged", "t-stray"] {
+            sh(&g, &repo, &["merge", "-q", "--no-ff", "-m", b, b]);
+        }
+        let git: SharedGit = Arc::new(g);
+        let w = Some(wt_root.as_path());
+        assert!(list(&git, &repo).iter().any(|l| l.path.ends_with("t-merged")), "git lists the worktree in the new root");
+        assert!(matches!(remove_if_safe_in(&git, &repo, &unmerged, "t-unmerged", "main", false, false, w), Removal::Skipped(s) if s.contains("not merged")));
+        assert!(matches!(remove_if_safe_in(&git, &repo, &stray, "t-stray", "main", false, false, w), Removal::Skipped(s) if s.contains("outside")));
+        assert!(matches!(remove_if_safe_in(&git, &repo, &merged, "t-merged", "main", true, false, w), Removal::Skipped(s) if s.contains("live")));
+        assert_eq!(remove_if_safe_in(&git, &repo, &merged, "t-merged", "main", false, false, w), Removal::Removed);
+        assert!(!merged.exists() && unmerged.exists() && stray.exists());
+        assert!(git::resolve_commit(&*git, &repo, "refs/heads/t-merged").is_some(), "the branch is the archive");
+    }
 
     fn git() -> SystemGit {
         let mut g = SystemGit::new();
@@ -259,5 +370,88 @@ mod tests {
         // The branch is kept: it is the archive.
         assert!(git::resolve_commit(&*git, &repo, "refs/heads/t-merged").is_some());
         assert_eq!(list(&git, &repo).len(), 3);
+    }
+
+    /// WT-CLEAN-1 repro: a ticket of an epic based on `trunk` while the project's base is an old branch. The sweep
+    /// used the project base, so the merged worktree was never removed; with `ticket_base` it is.
+    #[test]
+    fn a_ticket_is_merged_against_its_epic_base_not_the_project_base() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let g = git();
+        sh(&g, &repo, &["init", "-q", "-b", "old"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        sh(&g, &repo, &["add", "."]);
+        sh(&g, &repo, &["commit", "-q", "-m", "init"]);
+        sh(&g, &repo, &["branch", "trunk"]);
+        let p = repo.join(WORKTREE_DIR).join("t1");
+        sh(&g, &repo, &["worktree", "add", "-q", "-b", "ticket/t1", &p.to_string_lossy(), "trunk"]);
+        std::fs::write(p.join("t1.txt"), "t1").unwrap();
+        sh(&g, &p, &["add", "."]);
+        sh(&g, &p, &["commit", "-q", "-m", "t1"]);
+        sh(&g, &repo, &["update-ref", "refs/heads/trunk", "ticket/t1"]);
+        let git: SharedGit = Arc::new(g);
+        let base = ticket_base(Some("trunk".into()), Some("old".into()));
+        assert_eq!(base, "trunk");
+        assert_eq!(ticket_base(Some(" ".into()), None), "HEAD");
+        assert!(matches!(remove_if_merged(&git, &repo, &p, "ticket/t1", "old", false), Removal::Skipped(s) if s.contains("not merged")));
+        assert_eq!(remove_if_merged(&git, &repo, &p, "ticket/t1", &base, false), Removal::Removed);
+        assert!(!p.exists());
+    }
+
+    /// The safety cases: dirty, untracked, unpushed, merged, pushed-not-merged (opt-in only), outside the folder.
+    #[test]
+    fn never_removes_work_that_would_be_lost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, remote) = (tmp.path().join("repo"), tmp.path().join("remote.git"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let g = git();
+        sh(&g, tmp.path(), &["init", "-q", "--bare", &remote.to_string_lossy()]);
+        sh(&g, &repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
+        sh(&g, &repo, &["add", "."]);
+        sh(&g, &repo, &["commit", "-q", "-m", "init"]);
+        sh(&g, &repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+        let mk = |name: &str, under: &Path| {
+            let p = under.join(name);
+            sh(&g, &repo, &["worktree", "add", "-q", "-b", name, &p.to_string_lossy()]);
+            std::fs::write(p.join(format!("{name}.txt")), name).unwrap();
+            sh(&g, &p, &["add", "."]);
+            sh(&g, &p, &["commit", "-q", "-m", name]);
+            p
+        };
+        let wt = repo.join(WORKTREE_DIR);
+        let dirty = mk("dirty", &wt);
+        let untracked = mk("untracked", &wt);
+        let unpushed = mk("unpushed", &wt);
+        let merged = mk("merged", &wt);
+        let pushed = mk("pushed", &wt);
+        let ignored = mk("ignored", &wt);
+        let outside = mk("outside", tmp.path());
+        for b in ["dirty", "untracked", "merged", "ignored", "outside"] {
+            sh(&g, &repo, &["merge", "-q", "--no-ff", "-m", b, b]);
+        }
+        sh(&g, &repo, &["push", "-q", "origin", "pushed"]);
+        std::fs::write(dirty.join("dirty.txt"), "edited").unwrap(); // a tracked file changed
+        std::fs::write(untracked.join("new.txt"), "untracked").unwrap();
+        std::fs::create_dir_all(ignored.join("target")).unwrap();
+        std::fs::write(ignored.join("target/out.bin"), "build").unwrap();
+        let git: SharedGit = Arc::new(g);
+        for pushed_ok in [false, true] {
+            assert!(matches!(remove_if_safe(&git, &repo, &dirty, "dirty", "main", false, pushed_ok), Removal::Skipped(s) if s.contains("uncommitted")));
+            assert!(matches!(remove_if_safe(&git, &repo, &untracked, "untracked", "main", false, pushed_ok), Removal::Skipped(s) if s.contains("uncommitted")));
+            assert!(matches!(remove_if_safe(&git, &repo, &unpushed, "unpushed", "main", false, pushed_ok), Removal::Skipped(s) if s.contains("not merged")));
+            assert!(matches!(remove_if_safe(&git, &repo, &outside, "outside", "main", false, pushed_ok), Removal::Skipped(s) if s.contains("outside")));
+            assert!(matches!(remove_if_safe(&git, &repo, &repo, "main", "main", false, pushed_ok), Removal::Skipped(s) if s.contains("outside")));
+        }
+        // Pushed but not merged: kept by default, removed only with the opt-in rule (the branch stays).
+        assert!(matches!(remove_if_safe(&git, &repo, &pushed, "pushed", "main", false, false), Removal::Skipped(s) if s.contains("not merged")));
+        assert_eq!(remove_if_safe(&git, &repo, &pushed, "pushed", "main", false, true), Removal::Removed);
+        assert!(!pushed.exists() && git::resolve_commit(&*git, &repo, "refs/heads/pushed").is_some());
+        // Merged and clean (ignored build output does not count as work): removed.
+        assert_eq!(remove_if_safe(&git, &repo, &merged, "merged", "main", false, false), Removal::Removed);
+        assert_eq!(remove_if_safe(&git, &repo, &ignored, "ignored", "main", false, false), Removal::Removed);
+        assert!(dirty.join("dirty.txt").exists() && untracked.join("new.txt").exists() && unpushed.exists() && outside.exists() && repo.exists());
     }
 }

@@ -70,6 +70,8 @@ pub struct QuestionSpec {
     pub allow_other: bool,
     pub timeout_ms: Option<i64>,
     pub recommended: Option<String>,
+    /// PATH-SCOPE-3: set for a place-guard card.
+    pub guard: Option<infantry_protocol::prompts::PathGuardInfo>,
 }
 
 impl QuestionSpec {
@@ -103,7 +105,7 @@ impl QuestionSpec {
                 return Err(format!("recommended '{}' is not one of the options", rec.chars().take(80).collect::<String>()));
             }
         }
-        Ok(QuestionSpec { question: question.into(), options, multi_select: ask.multi_select, allow_other: ask.allow_other, timeout_ms: ask.timeout_sec.map(|s| s as i64 * 1000), recommended })
+        Ok(QuestionSpec { question: question.into(), options, multi_select: ask.multi_select, allow_other: ask.allow_other, timeout_ms: ask.timeout_sec.map(|s| s as i64 * 1000), recommended, guard: None })
     }
 }
 
@@ -169,6 +171,9 @@ pub enum PromptEvent<'a> {
 }
 
 /// The `decision` a PM sends to hand a routed card to the owner.
+/// The one identity that may answer a place-guard card: the owner's own signed-in client connection.
+pub const GUARD_ANSWERER: &str = "owner";
+
 pub const ESCALATE: &str = "escalate";
 /// The route values a card carries (`questions.route`; `owner` is no route).
 pub const ROUTE_PM: &str = "pm";
@@ -288,6 +293,7 @@ impl PendingPrompts {
             on_timeout: Some(auto.unwrap_or(policy.on_timeout).wire().into()),
             recommended: auto.map(|d| d.wire().into()),
             route: None,
+            guard: None,
         };
         let (res, resolved_by) = self.wait(request, Some(input.to_string()), policy).await;
         let decision = match res {
@@ -316,6 +322,7 @@ impl PendingPrompts {
             on_timeout: None,
             recommended: spec.recommended.clone(),
             route: None,
+            guard: spec.guard.clone(),
         };
         match self.wait(request, None, policy).await.0 {
             Resolution::Question(a) => a,
@@ -324,7 +331,8 @@ impl PendingPrompts {
     }
 
     async fn wait(&self, mut request: PromptRequest, full_input: Option<String>, policy: TimeoutPolicy) -> (Resolution, String) {
-        request.route = self.route_of(&request.session_id);
+        // PATH-SCOPE-3: a place-guard card is the owner's alone: never routed to the PM.
+        request.route = if request.guard.is_some() { None } else { self.route_of(&request.session_id) };
         let (tx, rx) = oneshot::channel();
         let id = request.prompt_id.clone();
         let session = request.session_id.clone();
@@ -364,6 +372,13 @@ impl PendingPrompts {
                 None => return Err(format!("unknown prompt '{}'", id.chars().take(80).collect::<String>())),
             }
         };
+        // PATH-SCOPE-6: a place-guard card answers only to the owner's own client. Every route ends here (a ws frame, the
+        // CLI, the MCP tool, a script or hook, a plugin), so the one check is here; anything else is refused and logged.
+        if request.guard.is_some() && resolved_by != GUARD_ANSWERER {
+            let why = "only the owner answers a place-guard prompt, from the app (an agent, a script or a hook cannot allow its own write)";
+            infantry_core::ilog!(warn, "[infantry] path guard: answer to prompt {id} by '{}' refused: {why}", resolved_by.chars().take(40).collect::<String>());
+            return Err(why.into());
+        }
         if response.decision.as_deref().map(str::trim) == Some(ESCALATE) {
             return self.escalate(id, resolved_by);
         }
@@ -575,7 +590,7 @@ mod tests {
     }
 
     fn spec() -> QuestionSpec {
-        QuestionSpec { question: "Which?".into(), options: vec![PromptOption { label: "A".into(), description: String::new() }, PromptOption { label: "B".into(), description: String::new() }], multi_select: false, allow_other: false, timeout_ms: None, recommended: None }
+        QuestionSpec { question: "Which?".into(), options: vec![PromptOption { label: "A".into(), description: String::new() }, PromptOption { label: "B".into(), description: String::new() }], multi_select: false, allow_other: false, timeout_ms: None, recommended: None, guard: None }
     }
 
     /// NEEDS-INPUT-1: a routed card is announced ONCE to the observer (the one PM wake), the PM's answer returns to the asker
@@ -648,5 +663,45 @@ mod tests {
         ask.timeout_sec = Some(0);
         assert_eq!(QuestionSpec::of(&ask).unwrap_err(), "timeoutSec must be 1..86400, got 0");
         assert_eq!(summarize("a\n  b"), "a b");
+    }
+
+    /// PATH-SCOPE-3: a place-guard card is never routed to the PM, even when the session has a PM route.
+    #[tokio::test]
+    async fn a_guard_card_is_never_routed_to_the_pm() {
+        let q = Arc::new(PendingPrompts::new(None, Arc::new(|_| None), Arc::new(|_| TimeoutPolicy { timeout_ms: 0, on_timeout: Decision::Deny }), Arc::new(|| 0)));
+        q.set_router(|_| Some("pm".into()));
+        let mut spec = spec();
+        spec.guard = Some(infantry_protocol::prompts::PathGuardInfo { agent: None, ticket: None, paths: vec!["D:/x".into()], wants: "write".into(), guard_off: false });
+        let (q2, s2) = (q.clone(), spec.clone());
+        tokio::spawn(async move { q2.ask_question("s1", &s2).await });
+        let mut plain = spec; plain.guard = None;
+        let (q3, s3) = (q.clone(), plain);
+        tokio::spawn(async move { q3.ask_question("s2", &s3).await });
+        for _ in 0..200 { if q.snapshot().len() == 2 { break; } tokio::time::sleep(Duration::from_millis(10)).await; }
+        let open = q.snapshot();
+        assert_eq!(open.len(), 2);
+        assert_eq!(open.iter().find(|r| r.guard.is_some()).unwrap().route, None, "the guard card is the owner's");
+        assert_eq!(open.iter().find(|r| r.guard.is_none()).unwrap().route.as_deref(), Some("pm"), "an ordinary question still routes");
+    }
+
+    /// PATH-SCOPE-6: a place-guard card answers only to the owner's own client; any other identity (a ws client that is
+    /// not the owner, a PM, a script, a hook) is refused, and the card stays open.
+    #[tokio::test]
+    async fn a_guard_card_answers_only_to_the_owner() {
+        let q = Arc::new(PendingPrompts::new(None, Arc::new(|_| None), Arc::new(|_| TimeoutPolicy { timeout_ms: 0, on_timeout: Decision::Deny }), Arc::new(|| 0)));
+        let mut sp = spec();
+        sp.guard = Some(infantry_protocol::prompts::PathGuardInfo { agent: None, ticket: None, paths: vec!["D:/x".into()], wants: "write".into(), guard_off: false });
+        let (q2, s2) = (q.clone(), sp.clone());
+        let h = tokio::spawn(async move { q2.ask_question("s1", &s2).await });
+        for _ in 0..200 { if !q.snapshot().is_empty() { break; } tokio::time::sleep(Duration::from_millis(10)).await; }
+        let id = q.snapshot()[0].prompt_id.clone();
+        let ans = PromptResponse { prompt_id: id.clone(), decision: None, answers: vec!["A".into()], other_text: None };
+        for who in ["client:7", "pm:abcd1234", "script:x", "hook:y", "owner-ish", ""] {
+            let e = q.respond(&ans, who).unwrap_err();
+            assert!(e.contains("only the owner"), "{who}: {e}");
+        }
+        assert_eq!(q.snapshot().len(), 1, "still open after every refusal");
+        assert_eq!(q.respond(&ans, "owner").unwrap().resolved_by, "owner");
+        assert!(h.await.unwrap().answered);
     }
 }
