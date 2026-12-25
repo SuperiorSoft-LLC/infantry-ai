@@ -73,7 +73,8 @@ pub struct Field {
     pub kind: String,
     #[serde(default)]
     pub help: String,
-    #[serde(default = "yes")]
+    /// A field posted without `required` is optional (the owner's Send bug: it used to default to required).
+    #[serde(default)]
     pub required: bool,
     #[serde(default)]
     pub options: Vec<FieldOption>,
@@ -83,10 +84,6 @@ pub struct Field {
     /// `text`: a larger box.
     #[serde(default)]
     pub multiline: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 /// What an asker posts.
@@ -776,6 +773,14 @@ mod tests {
         let all = format!("{row_json}{raw_row}{}{mails}{}", serde_json::to_string(&a).unwrap(), frames.lock().unwrap().join(""));
         assert!(!all.contains(secret), "the hidden value leaked");
         assert!(mails.contains("secret:ask.s1.token") && mails.contains("stage"));
+    }
+
+    #[test]
+    fn a_field_posted_without_required_is_optional() {
+        let f: Field = serde_json::from_str(r#"{"name":"x","label":"X (optional)","kind":"text"}"#).unwrap();
+        assert!(!f.required, "no `required` key means optional");
+        let f: Field = serde_json::from_str(r#"{"name":"x","label":"X","kind":"text","required":true}"#).unwrap();
+        assert!(f.required);
     }
 
     #[test]
