@@ -32,7 +32,10 @@ If any item of the ticket is not finished or not proven: do NOT complete; post k
 
 pub const BLOCKED_LINE: &str = "If you are blocked, leave the ticket in_progress and post an issue comment saying what blocks you, \
 or what is only partly done (the items finished and not finished) \
-(pending is set by the daemon from a blocked_by link; a move there by hand is refused).";
+(pending is set by the daemon from a blocked_by link; a move there by hand is refused). \
+If what blocks you needs the owner (an approval, a secret, a decision, a file only they have), do not stop and wait: ask with infantry_request \
+(CLI: infantry request post). The owner answers in a pop-up and the answer arrives as mail; carry on with other work meanwhile. \
+Ask for a secret with a hidden field: you get only a secret:<entry> reference, never the value; use it with infantry run --secret <entry> -- <cmd>.";
 
 /// A composed brief.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
