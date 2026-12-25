@@ -22,6 +22,22 @@ pub fn first_word(input: &str) -> Option<String> {
     input.split_whitespace().next().map(str::to_string)
 }
 
+/// AGENTS-UNBLOCK-1: a standing "Always allow" (and a session grant) is never made for signing, installing, deleting, spending
+/// money or anything public. Conservative on purpose: a word that names one of these anywhere in the tool or its input keeps the
+/// call a one-off question every time.
+pub fn never_standing(tool: &str, input: &str) -> bool {
+    use std::sync::OnceLock;
+    static WORDS: OnceLock<Regex> = OnceLock::new();
+    let re = WORDS.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(rm|rmdir|rd|del|erase|remove|remove item|ri|delete|drop|truncate|format|wipe|sign|signtool|codesign|gpg|install|uninstall|msiexec|winget|choco|scoop|push|publish|release|promote|deploy|upload|pay|payment|purchase|buy|charge|refund|transfer|stripe|sudo|runas)\b",
+        )
+        .unwrap()
+    });
+    let flat = |t: &str| t.replace(['_', '-', '.', '/', '\\'], " ");
+    re.is_match(&flat(tool)) || re.is_match(&flat(input))
+}
+
 pub struct ApprovalRules {
     db: Arc<Db>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -49,6 +65,9 @@ impl ApprovalRules {
     /// The rule of `project` that allows `tool` called with `input`.
     pub fn matches(&self, project: Option<&str>, tool: &str, input: &str) -> Option<ApprovalRule> {
         let project = project.map(str::trim).filter(|p| !p.is_empty())?;
+        if never_standing(tool, input) {
+            return None;
+        }
         let rules = self.rows_of(project);
         if !SHELL_TOOLS.contains(&tool) {
             return rules.into_iter().find(|r| r.tool == tool && r.prefix.is_none());
@@ -64,7 +83,7 @@ impl ApprovalRules {
     pub fn add(&self, project: Option<&str>, tool: &str, input: &str) -> Option<ApprovalRule> {
         let project = project.map(str::trim).filter(|p| !p.is_empty())?;
         let name = tool.trim();
-        if name.is_empty() {
+        if name.is_empty() || never_standing(name, input) {
             return None;
         }
         let prefix = if SHELL_TOOLS.contains(&name) { Some(first_word(input)?) } else { None };

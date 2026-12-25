@@ -266,7 +266,7 @@ impl PendingPrompts {
     }
 
     pub async fn request_approval(&self, session: &str, tool: &str, input: &str, recommended: Option<Decision>) -> ApprovalOutcome {
-        if self.is_allowed_for_session(session, tool) {
+        if self.is_allowed_for_session(session, tool) && !super::approvals::never_standing(tool, input) {
             return ApprovalOutcome { decision: Decision::AllowSession, timed_out: false };
         }
         let project = (self.project_of)(session);
@@ -420,10 +420,16 @@ impl PendingPrompts {
         }
     }
 
-    fn resolve(&self, id: &str, resolved_by: &str, resolution: Resolution) -> Option<PromptResolved> {
+    fn resolve(&self, id: &str, resolved_by: &str, mut resolution: Resolution) -> Option<PromptResolved> {
         let mut entry = {
             let mut s = self.state.lock().unwrap();
             let e = s.open.remove(id)?;
+            // AGENTS-UNBLOCK-1: a sensitive call (signing, installing, deleting, money, public) is allowed once, never for good.
+            if let (Resolution::Approval(Decision::AllowAlways | Decision::AllowSession), Some(tool)) = (&resolution, &e.request.tool) {
+                if super::approvals::never_standing(tool, e.full_input.as_deref().or(e.request.input.as_deref()).unwrap_or("")) {
+                    resolution = Resolution::Approval(Decision::AllowOnce);
+                }
+            }
             s.order.retain(|x| x != id);
             s.resolved.push_back(id.to_string());
             while s.resolved.len() > RESOLVED_MEMORY {
@@ -580,7 +586,8 @@ mod tests {
         let out = p.request_approval("s", "Bash", "ls   -la", None).await;
         assert_eq!(out.decision, Decision::AllowSession);
         assert!(p.is_allowed_for_session("s", "Bash"));
-        assert_eq!(p.request_approval("s", "Bash", "rm x", None).await.decision, Decision::AllowSession);
+        // A session grant never covers a sensitive call (AGENTS-UNBLOCK-1): the old test asked `rm x` and got the grant.
+        assert_eq!(p.request_approval("s", "Bash", "ls x", None).await.decision, Decision::AllowSession);
         assert_eq!(frames.lock().unwrap().iter().filter(|t| *t == f::PROMPT_RESOLVED).count(), 1);
         // No answer: the timer denies.
         let q = prompts(30);

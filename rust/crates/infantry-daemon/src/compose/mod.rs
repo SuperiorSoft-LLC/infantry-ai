@@ -1214,12 +1214,21 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     // OS-ASK-QUEUE-6: inside BattalionOS the OS owns the owner's queue; the request is forwarded there (one pop-up) and the answer
     // is polled back to the asking session. Outside it, or against an OS without `ask.*`, the daemon's own queue is used.
     if let Some(client) = crate::os_app::OsAskClient::from_env(&crate::auth::env) {
-        os_requests.set_host_queue(Arc::new(client));
+        let client = Arc::new(client);
+        os_requests.set_host_queue(client.clone());
+        // AGENTS-UNBLOCK-1: a harness permission prompt or a blocked question reaches the same pop-up.
+        let names = daemon.clone();
+        let forwarder = Arc::new(infantry_mail::notify::prompt_forward::PromptForwarder::new(
+            prompts.clone(),
+            Arc::new(move |s: &str| names.records().into_iter().find(|r| r.id == s).and_then(|r| r.role).unwrap_or_else(|| s.to_string())),
+        ));
+        forwarder.set_host_queue(client);
         let rq = Arc::downgrade(&os_requests);
         let every = std::time::Duration::from_millis(RequestLimits::default().forward_poll_ms);
         std::thread::spawn(move || {
             while let Some(r) = rq.upgrade() {
                 r.poll_forwarded();
+                forwarder.poll();
                 drop(r);
                 std::thread::sleep(every);
             }
@@ -1535,5 +1544,62 @@ mod checkout_notice_tests {
         assert_eq!(n.title, "Checkpoint reached: ticket-c2");
         assert_eq!(n.body, "1 ticket done since the previous checkpoint");
         assert_eq!(n.project_id, None);
+    }
+}
+
+#[cfg(test)]
+mod saved_secret_use_tests {
+    use super::KeystoreSink;
+    use infantry_mail::notify::questions::{Asker, QuestionHost};
+    use infantry_mail::notify::requests::{Field, OsRequests, RequestLimits, RequestPost};
+    use infantry_vault::keystore::Keystore;
+    use infantry_vault::limits::Limits;
+    use infantry_vault::template::RunSecrets;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Mail(Mutex<Vec<String>>);
+    impl QuestionHost for Mail {
+        fn notify(&self, _s: &str, subject: &str, body: &str, _t: &str) -> bool {
+            self.0.lock().unwrap().push(format!("{subject}\n{body}"));
+            true
+        }
+        fn session_exists(&self, _s: &str) -> bool {
+            true
+        }
+    }
+
+    // AGENTS-UNBLOCK-1 step 1: a hidden value the owner saves in the pop-up reaches a run's environment under the reference the
+    // asker was given, and appears nowhere the agent can read (its mail, the stored request).
+    #[test]
+    fn a_hidden_value_saved_through_a_request_reaches_a_run_without_the_agent_seeing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Arc::new(Keystore::with(dir.path(), Arc::new(|_| None), None, Limits::default()));
+        let db = Arc::new(infantry_core::db::Db::open(dir.path().join("r.db")).unwrap());
+        let mail = Arc::new(Mail::default());
+        let t = Arc::new(AtomicI64::new(1));
+        let rs = OsRequests::new(db, mail.clone(), Arc::new(KeystoreSink(keys.clone())), RequestLimits::default(), Arc::new(move || t.fetch_add(1, Ordering::SeqCst))).unwrap();
+        let asker = Asker { session_id: "s1".into(), ..Default::default() };
+        let post = RequestPost {
+            title: "Need the deploy token".into(),
+            body: String::new(),
+            fields: vec![Field { name: "token".into(), label: "Token".into(), kind: "hidden".into(), ..Default::default() }],
+        };
+        let r = rs.post(&asker, &post).unwrap();
+        let throwaway = "throwaway-value-7f3a91";
+        let mut values = BTreeMap::new();
+        values.insert("token".to_string(), serde_json::json!(throwaway));
+        let answered = rs.answer(&r.id, &values, "owner").unwrap();
+        let reference = answered.refs.get("token").cloned().expect("the asker gets a reference");
+        let entry = reference.strip_prefix("secret:").unwrap();
+
+        let seen_by_agent = format!("{}{}", serde_json::to_string(&answered).unwrap(), mail.0.lock().unwrap().join("\n"));
+        assert!(!seen_by_agent.contains(throwaway), "the agent saw the value");
+
+        let secrets = RunSecrets::new(keys, Arc::new(|_| false));
+        let fields = secrets.fields(entry, None).unwrap().expect("the reference names a stored secret");
+        assert_eq!(fields.get("value").map(String::as_str), Some(throwaway));
     }
 }

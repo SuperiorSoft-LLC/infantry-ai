@@ -7,6 +7,7 @@ pub mod attention;
 pub mod hub;
 pub mod milestones;
 pub mod owner_notices;
+pub mod prompt_forward;
 pub mod prompts;
 pub mod push;
 pub mod questions;
