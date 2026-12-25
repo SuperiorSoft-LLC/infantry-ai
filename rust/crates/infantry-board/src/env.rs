@@ -114,6 +114,11 @@ pub trait BoardEnv: Send + Sync {
     fn convert_numbered_subtasks(&self) -> bool {
         true
     }
+    /// SUBTASKS-REQUIRED-1: whether a ticket with no subtasks is refused every start path (the setting `tickets.requireSubtasks`,
+    /// owner-only). ON by default: a host that does not know the setting enforces the rule.
+    fn require_subtasks(&self) -> bool {
+        true
+    }
     fn new_ticket_id(&self) -> String {
         format!("ticket-{}", &uuid::Uuid::new_v4().to_string()[..8])
     }
@@ -376,6 +381,9 @@ pub struct StaticEnv {
     /// SUBTASKS-1: convert a numbered description into subtasks on create and start. Off by default in this test env,
     /// so the DONE-RULE-1 numbered-list fallback (tickets WITHOUT subtasks) stays testable; a real host answers yes.
     pub convert_numbered: bool,
+    /// SUBTASKS-REQUIRED-1: refuse a start of a ticket with no subtasks. Off by default in this test env (most board tests start
+    /// bare tickets); the enforcement tests switch it on.
+    pub require_subtasks: bool,
     pub sessions_on: bool,
     pub default_provider: Option<String>,
     pub providers: Vec<ProviderFacts>,
@@ -432,6 +440,9 @@ impl StaticEnv {
 impl BoardEnv for StaticEnv {
     fn convert_numbered_subtasks(&self) -> bool {
         self.convert_numbered
+    }
+    fn require_subtasks(&self) -> bool {
+        self.require_subtasks
     }
     fn project_root(&self, _project_id: &str) -> Option<std::path::PathBuf> {
         self.repo_root.clone()

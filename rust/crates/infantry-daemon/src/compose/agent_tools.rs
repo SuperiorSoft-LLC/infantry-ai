@@ -47,7 +47,6 @@ pub struct AgentTools {
     pub prompts: Arc<infantry_mail::notify::prompts::PendingPrompts>,
     /// MAIL-OWNER-1: `infantry_ask` raises an owner question (a decision mail in the owner's Inbox).
     pub questions: Arc<infantry_mail::notify::questions::OwnerQuestions>,
-    pub asker_of: infantry_mail::notify::units::AskerOf,
     /// SCRIPT-TOOLS-MISSING-1: `infantry_notify` posts the owner's notice here (in-app toast + OS presenters).
     pub hub: Arc<infantry_mail::notify::hub::NotificationHub>,
     /// PARITY-AUDIT-1 #15: the tickets `infantry_notify_milestone` marked.

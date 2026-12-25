@@ -32,7 +32,7 @@ pub struct Envelope {
 The full history of every frame and field, with the version that added it, is the wire contract text
 `rust/crates/infantry-protocol/CONTRACT.md` in the repository. The protocol crate's test `contract_md_and_constants_agree` keeps it complete.
 
-## Core frames (314)
+## Core frames (317)
 
 From `rust/crates/infantry-protocol/src/frames.rs`. *Contract sections* counts the sections of CONTRACT.md that
 name the frame and gives the newest one.
@@ -223,6 +223,9 @@ name the frame and gives the newest one.
 | `settings_get` | `SETTINGS_GET` |  |  | 12: What changed in 1.78.0 |
 | `settings_set` | `SETTINGS_SET` |  |  | 14: DAEMON-PLUGINS-1 |
 | `settings` | `SETTINGS` |  |  | 9: CONFIG-8 |
+| `wall_get` | `WALL_GET` |  |  | 1: 2.2 Session and worktree frames |
+| `wall_set` | `WALL_SET` |  |  | 1: 2.2 Session and worktree frames |
+| `wall` | `WALL` |  |  | 1: 2.2 Session and worktree frames |
 | `notify_kinds` | `NOTIFY_KINDS` |  |  | 1: 2.2 Session and worktree frames |
 | `notify_kinds_list` | `NOTIFY_KINDS_LIST` |  |  | 1: 2.2 Session and worktree frames |
 | `notify_kind_set` | `NOTIFY_KIND_SET` |  |  | 1: 2.2 Session and worktree frames |

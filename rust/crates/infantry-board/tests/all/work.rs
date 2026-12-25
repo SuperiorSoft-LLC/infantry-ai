@@ -8,6 +8,10 @@ use crate::common;
 #[path = "subtasks.rs"]
 mod subtasks;
 
+// SUBTASKS-REQUIRED-1: a ticket with no subtasks cannot be started by any path.
+#[path = "subtasks_required.rs"]
+mod subtasks_required;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

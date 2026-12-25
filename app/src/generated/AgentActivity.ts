@@ -3,4 +3,4 @@
 /**
  * AGENT-ACTIVITY-1: when an agent last worked (epoch ms), in which session, on which ticket.
  */
-export type AgentActivity = { at: number, sessionId: string, ticketId?: string, };
+export type AgentActivity = { at: bigint, sessionId: string, ticketId?: string, };

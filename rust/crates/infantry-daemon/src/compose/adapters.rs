@@ -97,6 +97,9 @@ pub const BOARD_RESTART_RESUME_SECONDS: &str = "board.restartResumeSeconds";
 /// `lanes.maxInProgress`: scopes app, project, role; default = the usage pacing allowance.
 pub const LANES_MAX_IN_PROGRESS: &str = "lanes.maxInProgress";
 
+/// SUBTASKS-REQUIRED-1: `tickets.requireSubtasks` (app scope, owner-only, default on): a ticket with no subtasks cannot be started.
+pub const TICKETS_REQUIRE_SUBTASKS: &str = "tickets.requireSubtasks";
+
 /// PIPE-ROLE-1: `tickets.defaultRole` (scopes app, project): the role of a ticket that has none.
 pub const TICKETS_DEFAULT_ROLE: &str = "tickets.defaultRole";
 /// The generic default when the setting is unset: the catalog's role for work with no specialty.
@@ -339,6 +342,12 @@ impl BoardEnv for DaemonBoardEnv {
         let told = lead.is_none() && f.lead.is_some();
         let down = super::watch::WorkerDown { ticket_id: f.ticket_id, session_id: f.session_id, lead, outcome: f.outcome, subject: f.subject, detail: f.detail };
         super::watch::worker_down(attention, mail, &down) || told
+    }
+    fn require_subtasks(&self) -> bool {
+        // SUBTASKS-REQUIRED-1: on unless the owner set `tickets.requireSubtasks` to false.
+        !self.settings.app(TICKETS_REQUIRE_SUBTASKS).is_some_and(|v| {
+            v.as_bool() == Some(false) || v.as_str().is_some_and(|x| matches!(x.trim().to_lowercase().as_str(), "false" | "off" | "no" | "0"))
+        })
     }
     fn restart_resume_window_ms(&self) -> u64 {
         let s = self.settings.app(BOARD_RESTART_RESUME_SECONDS);

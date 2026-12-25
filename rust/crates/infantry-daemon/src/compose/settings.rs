@@ -62,6 +62,8 @@ pub const OWNER_ONLY_SETTING_KEYS: &[&str] = &[
     // WALL-OFF-1: the wall switch (session scope, one chat): only the owner turns it on or off, never an agent.
     "paths.wall.enabled",
     "limits.wall.",
+    // SUBTASKS-REQUIRED-1: the rule that a ticket needs subtasks before it starts: only the owner turns it off.
+    "tickets.requireSubtasks",
 ];
 
 /// PATH-SCOPE-5: the keys of the folder guard whose every change is logged.

@@ -993,6 +993,11 @@ impl Board {
     }
 
     /// The ticket's subtasks in order (empty when it has none, or the store is unavailable).
+    /// Whether this board keeps subtasks at all (a board without the store cannot enforce "a ticket needs subtasks").
+    pub fn has_subtask_store(&self) -> bool {
+        self.subtasks.is_some()
+    }
+
     pub fn subtasks_of(&self, ticket_id: &str) -> Vec<Subtask> {
         self.subtasks.as_ref().and_then(|s| s.list(ticket_id).ok()).unwrap_or_default()
     }

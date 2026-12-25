@@ -250,6 +250,18 @@ impl Dispatcher {
         Ok(TicketAnswer { ticket: self.board.view_with_start(id, not_started(reason::REFUSED, detail))?, pushed: false })
     }
 
+    /// SUBTASKS-REQUIRED-1: the plain reason a ticket may not start because it has no subtasks (None = it may). A checkout never gets
+    /// a worker, so it needs none. Only the owner can switch the rule off (`tickets.requireSubtasks`).
+    fn subtasks_refusal(&self, row: &TicketRow) -> Option<String> {
+        if !self.env.require_subtasks() || !self.board.has_subtask_store() || is_checkout(row) || !self.board.subtasks_of(&row.id).is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{} has no subtasks, so it cannot be started. Add its steps first (`infantry ticket subtask add {} \"<step>\"`, or a numbered list in its description), then start it. Only the owner can turn this rule off (setting tickets.requireSubtasks).",
+            row.id, row.id
+        ))
+    }
+
     /// The live workers of in_progress tickets. Asks the launcher outside every lock.
     fn workers(&self, rows: &HashMap<String, TicketRow>) -> Vec<Worker> {
         let candidates: Vec<(&TicketRow, String)> = rows
@@ -423,6 +435,12 @@ impl Dispatcher {
             // BOARD-CHECKOUT-1: a checkout never gets a worker; starting it (a start, a drag to In Progress) fires it.
             let trigger = if origin == StartOrigin::Move { "started" } else { "reached" };
             return self.fire_checkout(&row, &rows, started_by, trigger);
+        }
+        // SUBTASKS-REQUIRED-1: a ticket with no subtasks is never started, by any path (start, move, assign, queue, spawn).
+        if continuation.is_none() {
+            if let Some(why) = self.subtasks_refusal(&row) {
+                return self.refused(&id, project.as_deref(), why);
+            }
         }
         if row.status == status::IN_PROGRESS {
             // GAP-006b: a start of an in_progress ticket restarts it only when its worker is gone.
@@ -928,6 +946,10 @@ impl Dispatcher {
         if let Some(m) = self.env.role_refusal(agent.role.as_deref()) {
             return Err(OrchError::Refused(m));
         }
+        // SUBTASKS-REQUIRED-1: refused before the agent is put on the ticket, so a refusal leaves nothing half done.
+        if let Some(m) = self.subtasks_refusal(row) {
+            return Err(OrchError::Refused(m));
+        }
         if req.queue {
             self.agent_queue(&AgentQueueRequest { agent_id: agent_id.clone(), action: "add".into(), ticket_id: Some(id.clone()), at: req.at })?;
             return Ok(TicketAnswer { ticket: self.board.get(&id)?, pushed: false });
@@ -1105,6 +1127,10 @@ impl Dispatcher {
                     let row = self.board.rows()?.0.remove(&id).ok_or_else(|| OrchError::Refused(format!("no ticket '{}'", take(&id, 80))))?;
                     if row.status != status::TODO {
                         return refuse(format!("ticket {id} is {}: only a todo ticket can be queued", row.status));
+                    }
+                    // SUBTASKS-REQUIRED-1: a ticket with no subtasks is not queued either (it could never start).
+                    if let Some(m) = self.subtasks_refusal(&row) {
+                        return refuse(m);
                     }
                     if row.queued_agent.as_deref().is_some_and(|q| q != agent_id) {
                         return refuse(format!("ticket {id} is already queued for agent {}: remove it there first", row.queued_agent.unwrap_or_default()));

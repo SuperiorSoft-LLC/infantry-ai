@@ -12,7 +12,7 @@ from the environment the harness inherits (`INFANTRY_URL`, `INFANTRY_SESSION_ID`
 the token; the old `AGENTHQ_*` names are read as fallbacks) and `.infantry/mcp.json` in the working folder. Results longer
 than the setting `limits.mcp.maxResultChars` are cut; a tool takes `detail` and `maxChars` to ask for more.
 
-## Core tools (32)
+## Core tools (33)
 
 From `rust/crates/infantry-daemon/src/compose/agent_tools.json`.
 
@@ -279,6 +279,16 @@ Call a plugin capability (an id from infantry_capability_list, runs: daemon) and
 - `args` (object): The capability's arguments.
 - `capability` (string, required): The capability id, e.g. news.headlines.
 - `target` (string): Where it runs: daemon (the default and the only host served here).
+
+### `infantry_request`
+
+Ask the OWNER for something you need and cannot decide or obtain yourself: a choice, an approval, free text, or a hidden value (a password, key, token or any secret). You compose a titled form of your own fields; the owner sees it as a pop-up window in the app and answers it. NON-BLOCKING: op=post returns a requestId at once, carry on with other work; the answer arrives as mail in thread request:<requestId> and op=get returns its state and values. A hidden field's value goes straight to the keystore under the entry named in the answer's refs (secret:<entry>): you never see the value, only the reference. You cannot answer a request, not even your own. Fields (each {name, label, kind, help?, required?, options?, multi?, multiline?}) kinds: text (multiline for a big box), choose (options [{label, description}], multi for several), approve (options default to allow/deny), hidden (value shown nowhere). Name and label each field for what you need, and batch everything you need into one form (open requests per asker are limited). Ops: post (default; title, body, fields), get (requestId), list (your own), cancel (requestId). A request of an ended session is superseded automatically.
+
+- `body` (string): post: plain text explanation (no markdown or links).
+- `fields` (array): post: the inputs you want filled.
+- `op` (string): Default post.
+- `requestId` (string): get / cancel: the id post returned.
+- `title` (string): post: short title shown in the window header.
 
 ## Plugin tools
 

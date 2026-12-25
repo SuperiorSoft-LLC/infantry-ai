@@ -9,7 +9,7 @@ the overview below; a wrong command prints its own usage line and exits with cod
 
 These commands are served by the binary itself (`registry.rs`); `progress`, `run` and `waiting` also take raw words.
 
-`agent`, `agents`, `archive`, `ask`, `board`, `cancel`, `card`, `docs`, `epics`, `event`, `harness-install`, `harness-status`, `harnesses`, `health`, `inbox`, `install-cli`, `issue`, `kill`, `logs`, `mcp`, `memory`, `notify`, `plugin`, `pods`, `processes`, `project`, `prompt`, `read`, `remote`, `role`, `run-cmd`, `runner`, `runs`, `script`, `secret`, `send`, `session`, `settings`, `skill`, `space`, `submit`, `thread`, `threads`, `ticket`, `tickets`, `uninstall-cli`, `usage`, `waiting`, `watch`, `worktrees`
+`agent`, `agents`, `archive`, `ask`, `board`, `cancel`, `card`, `docs`, `epics`, `event`, `harness-install`, `harness-status`, `harnesses`, `health`, `inbox`, `install-cli`, `issue`, `kill`, `logs`, `mcp`, `memory`, `notify`, `plugin`, `pods`, `processes`, `project`, `prompt`, `read`, `remote`, `request`, `role`, `run-cmd`, `runner`, `runs`, `script`, `secret`, `send`, `session`, `settings`, `skill`, `space`, `submit`, `thread`, `threads`, `ticket`, `tickets`, `uninstall-cli`, `usage`, `waiting`, `wall`, `watch`, `worktrees`
 
 ## Overview (`infantry --help`)
 
@@ -170,6 +170,13 @@ Agents and sessions:
                                  Ask the owner WITHOUT waiting (preferred): prints {"questionId":..}
                                  at once; the pick arrives as mail in thread question:<id>.
                                  Exit 0 asked, 2 usage error / refused / rate limited
+  request post --body <form json|-> | get <requestId> | list | cancel <requestId>
+                                 Ask the owner for anything you need (a choice, an approval, text, a hidden value such
+                                 as a password or key) as a form you compose: {"title","body","fields":[{"name","label",
+                                 "kind":"text|choose|approve|hidden","options":[{"label"}]}]}. Non-blocking: post prints
+                                 {"requestId":..} at once; the answer arrives as mail in thread request:<id>, get reads
+                                 it. A hidden value goes to the keystore; you get only a secret:<entry> reference.
+                                 You cannot answer a request.
   role traits <roleId> [--set a,b | --clear]   Show, replace (in order) or empty a role's traits
   trait save <id> [--name <n>] --body <text|-> [--report-to <role> --report-fields a,b]
                                  Save a trait (a re-save bumps its version); prints metadata
@@ -372,6 +379,14 @@ usage: infantry project list | create <name> [--description <goal>] [--location 
 usage: infantry prompt <sessionId> "<text>" | prompt answer <promptId> (--answer <label>... [--text <t>] | --text <t> | --escalate)
 ```
 
+### cmd_request (`USAGE`)
+
+```text
+usage: infantry request post --body <form json>|-   |   get <requestId>   |   list   |   cancel <requestId>
+  form json: {"title":"...","body":"...","fields":[{"name":"x","label":"...","kind":"text|choose|approve|hidden","options":[{"label":"..."}]}]}
+  Non-blocking: post prints the requestId and returns; the owner's answer arrives as mail in thread request:<requestId>. A hidden field's value goes to the keystore, you get only a secret:<entry> reference. You cannot answer a request.
+```
+
 ### cmd_runner (`USAGE`)
 
 ```text
@@ -412,6 +427,12 @@ infantry ticket comments <id|prefix> [--which latestOpen|latest|first|all] [--ki
 
 ```text
 usage: infantry ticket subtask list <ticket> | add <ticket> "<title>" [--text <t>] | add <ticket> --add "<a>" --add "<b>" (several at once) | update <ticket> <n|id> [--title <t>] [--text <t>] | done <ticket> <n|id> --proof "<proof>" | block <ticket> <n|id> --reason "<why>" | waive <ticket> <n|id> --reason "<why>" | reopen <ticket> <n|id> | remove <ticket> <n|id>
+```
+
+### cmd_wall (`USAGE`)
+
+```text
+usage: infantry wall show|on|off <session-id>   (the OS wall is off unless turned on for one chat; owner only; applies when the chat next starts)
 ```
 
 ### cmd_work (`QUEUE_USAGE`)

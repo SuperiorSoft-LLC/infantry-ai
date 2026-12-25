@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) SuperiorSoft LLC
 //! 0.9.2: the one-time switch for an updated install. Tickets that began before the folder guard keep their worktrees in
 //! `<repo>/.worktrees`, outside the OS files folder. So the FIRST start of this version on an install that already has projects
 //! turns `paths.legacyProjectFolders` on, once, and says so in the log. It is an ordinary setting: visible in Settings, and the
