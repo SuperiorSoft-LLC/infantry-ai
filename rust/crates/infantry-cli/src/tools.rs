@@ -331,7 +331,11 @@ impl Tools {
             return app_install_personal(&self.cwd, &arguments);
         }
         if name == crate::appaction::MCP_NAME {
-            return app_action(&arguments);
+            let (result, watch) = app_action(&arguments);
+            if let Some((rid, path, label)) = watch {
+                self.watch_answer(&rid, &path, &label);
+            }
+            return result;
         }
         let mut stream = match self.connect() {
             Ok(s) => {
@@ -344,6 +348,16 @@ impl Tools {
         let result = if name == WATCH_FILE { Ok(self.watch_file(&arguments)) } else { self.plugin_call(&mut stream, name, arguments) };
         stream.close();
         result.unwrap_or_else(|e| ToolResult::error(format!("{name} failed: {}", e.message())))
+    }
+
+    /// LATE-ALLOW-1: ask the daemon to wake this session when the OS answers `rid` later. Best effort: a session id or
+    /// daemon that is not there leaves the agent with the requestId it was given, as before.
+    fn watch_answer(&mut self, rid: &str, path: &str, label: &str) {
+        let Some(sid) = (self.getenv)("INFANTRY_SESSION_ID").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else { return };
+        let Ok(mut stream) = self.connect() else { return };
+        let body = serde_json::json!({"sessionId": sid, "rid": rid, "path": path, "label": label}).to_string();
+        let _ = stream.request("answer_watch", &body, "answer_watch_ok", "answer_watch", true, 10_000);
+        stream.close();
     }
 
     /// PLAN-MODE-1: the refusal for a local tool when this bridge's session is in plan mode (read from the daemon's
@@ -585,30 +599,40 @@ fn app_install_personal(cwd: &Path, a: &Map<String, Value>) -> ToolResult {
 }
 
 /// CAL-AGENT-1: `infantry_app_action`, served by the bridge itself: an action request into the OS inbox, then its answer.
-fn app_action(a: &Map<String, Value>) -> ToolResult {
+fn app_action(a: &Map<String, Value>) -> (ToolResult, Option<(String, String, String)>) {
+    let label = match (content_or_null(a.get("app")), content_or_null(a.get("action"))) {
+        (Some(p), Some(q)) => format!("{p} {q}"),
+        _ => String::new(),
+    };
+    app_action_inner(a, label)
+}
+
+fn app_action_inner(a: &Map<String, Value>, label: String) -> (ToolResult, Option<(String, String, String)>) {
     let env = |k: &str| std::env::var(k).ok();
     let home = match crate::localrepo::os_home(None, &env) {
         Ok(h) => h,
-        Err(e) => return ToolResult::error(e),
+        Err(e) => return (ToolResult::error(e), None),
     };
     let wait = a.get("waitSec").and_then(Value::as_f64).filter(|w| *w >= 0.0).unwrap_or(30.0);
     let rid = match content_or_null(a.get("requestId")) {
         Some(r) if crate::personalapp::valid_rid(&r) => r,
-        Some(_) => return ToolResult::error("requestId is not a request id"),
+        Some(_) => return (ToolResult::error("requestId is not a request id"), None),
         None => {
             let (Some(app), Some(action)) = (content_or_null(a.get("app")), content_or_null(a.get("action"))) else {
-                return ToolResult::error("app and action (or requestId) are required");
+                return (ToolResult::error("app and action (or requestId) are required"), None);
             };
             let agent = content_or_null(a.get("agent")).or_else(|| env("INFANTRY_ROLE").filter(|r| !r.trim().is_empty())).unwrap_or_else(|| "an agent".into());
             match crate::appaction::request(&home, &app, &action, a.get("args").filter(|v| !v.is_null()), &agent) {
                 Ok(r) => r,
-                Err(e) => return ToolResult::error(e),
+                Err(e) => return (ToolResult::error(e), None),
             }
         }
     };
     let v = crate::personalapp::answer(&home, &rid, std::time::Duration::from_secs_f64(wait), false);
     let bad = matches!(v.get("state").and_then(Value::as_str), Some("refused" | "failed"));
-    ToolResult { text: crate::appaction::summary(&v), is_error: bad }
+    let waiting = v.get("state").and_then(Value::as_str) == Some("waiting");
+    let path = home.join("inbox").join(format!("{rid}.result.json")).to_string_lossy().into_owned();
+    (ToolResult { text: crate::appaction::summary(&v), is_error: bad }, waiting.then(|| (rid, path, label)))
 }
 
 #[cfg(test)]

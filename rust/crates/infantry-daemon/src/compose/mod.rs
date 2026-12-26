@@ -12,6 +12,7 @@
 //! (`plugin_tools` / `plugin_tool_call`) over one tool catalog.
 
 mod adapters;
+mod answer_watch;
 pub use adapters::DAEMON_STARTED;
 pub mod remote_ws;
 mod agent_frames;
@@ -1160,6 +1161,7 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     units.push(cli_locations::CliLocations::new(db.clone(), harness_install.clone()));
     units.push(harness_install);
     units.push(harness_list);
+    units.push(answer_watch::AnswerWatch::new(daemon.clone()));
     units.push(Arc::new(host_frames::HostFrames {
         daemon: daemon.clone(),
         plugins_dir: plugins_dir(),
