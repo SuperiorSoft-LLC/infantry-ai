@@ -909,7 +909,13 @@ pub fn build_with_mode(daemon: &Arc<Daemon>, state_dir: &Path, mode: crate::mode
     }
     timeline::wire(&run_log, &bus);
     daemon.observe(Arc::new(timeline::WakeObserver { run_log: run_log.clone() }));
-    let timeline_unit = timeline::TimelineUnit { run_log: run_log.clone() };
+    let build_settings = settings::SettingsUnit { db: db.clone() };
+    let timeline_unit = timeline::TimelineUnit {
+        run_log: run_log.clone(),
+        bus: bus.clone(),
+        // BUILD-CARD-1: `limits.buildCard.lines` (0 = no build cards).
+        build_lines: Arc::new(move || build_settings.app(timeline::BUILD_LINES_SETTING).and_then(|v| v.as_u64()).unwrap_or(timeline::BUILD_LINES_DEFAULT) as usize),
+    };
     let chat = {
         let (d, p, w, h) = (daemon.clone(), projects.clone(), daemon.clone(), handle.clone());
         infantry_scripting::chat::ChatTools::new(

@@ -239,6 +239,8 @@ pub const ATTENTION_ACK: &str = "attention_ack";
 pub const TIMELINE_ITEM: &str = "timeline_item";
 pub const TIMELINE_LIST: &str = "timeline_list";
 pub const TIMELINE_ITEMS: &str = "timeline_items";
+/// BUILD-CARD-1: `infantry run` reports a build (state, elapsed, console tail); the daemon turns it into a chat card (`timeline_item`).
+pub const BUILD_EVENT: &str = "build_event";
 pub const PROJECT_SAVE: &str = "project_save";
 pub const PROJECT_GET: &str = "project_get";
 pub const PROJECT_LIST: &str = "project_list";
@@ -575,6 +577,7 @@ pub const ALL: &[&str] = &[
     TIMELINE_ITEM,
     TIMELINE_LIST,
     TIMELINE_ITEMS,
+    BUILD_EVENT,
     PROJECT_SAVE,
     PROJECT_GET,
     PROJECT_LIST,

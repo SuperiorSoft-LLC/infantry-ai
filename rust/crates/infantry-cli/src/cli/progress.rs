@@ -690,18 +690,92 @@ pub fn run(args: &[String], io: &mut dyn Io, getenv: Getenv) -> i32 {
     };
     let rep = reporter(getenv);
     let label = opts.label.clone().unwrap_or_else(|| opts.command.join(" ").chars().take(MAX_LABEL).collect());
-    rep.submit(Report { label: Some(label), estimate: opts.estimate.then_some(true), ..Report::op("status") });
+    rep.submit(Report { label: Some(label.clone()), estimate: opts.estimate.then_some(true), ..Report::op("status") });
     let scanner = Mutex::new(Scanner { reporter: &rep, last_sent: Instant::now(), readers: opts.readers.clone() });
+    let card = BuildCard::start(session(getenv), endpoint(getenv), label.clone());
     let mut out = child.stdout.take().unwrap();
     let mut err = child.stderr.take().unwrap();
     std::thread::scope(|s| {
-        s.spawn(|| pump(&mut err, &mut std::io::stderr(), &mut |l| scanner.lock().unwrap().line(l)));
-        pump(&mut out, &mut std::io::stdout(), &mut |l| scanner.lock().unwrap().line(l));
+        s.spawn(|| pump(&mut err, &mut std::io::stderr(), &mut |l| { scanner.lock().unwrap().line(l); card.as_ref().map(|c| c.line(l)); }));
+        pump(&mut out, &mut std::io::stdout(), &mut |l| { scanner.lock().unwrap().line(l); card.as_ref().map(|c| c.line(l)); });
     });
     let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);
+    if let Some(c) = card {
+        c.finish(code);
+    }
     rep.submit(if code == 0 { Report::op("done") } else { Report::labelled("fail", Some(format!("exit {code}"))) });
     rep.close(FLUSH_MS);
     code
+}
+
+/// BUILD-CARD-1: how many of the console's last lines `infantry run` keeps for the build card (the daemon shows `limits.buildCard.lines` of them).
+const BUILD_TAIL_KEPT: usize = 200;
+/// BUILD-CARD-1: how often a running build's card is refreshed.
+const BUILD_PUSH_MS: u64 = 1_000;
+
+/// BUILD-CARD-1: tells the daemon about one `infantry run` (state, elapsed, last console lines) as `build_event` frames, so
+/// its session's chat shows a live build card. A daemon that does not know the frame, or no session, drops it quietly.
+struct BuildCard {
+    tail: Arc<Mutex<std::collections::VecDeque<String>>>,
+    tx: mpsc::Sender<Option<i32>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl BuildCard {
+    fn start(session: Option<String>, endpoint: Option<Endpoint>, label: String) -> Option<BuildCard> {
+        let (session, endpoint) = (session?, endpoint?);
+        let now_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let started = now_ms();
+        let id = format!("{:x}{:x}", std::process::id(), started);
+        let t0 = Instant::now();
+        let tail: Arc<Mutex<std::collections::VecDeque<String>>> = Arc::default();
+        let (tx, rx) = mpsc::channel::<Option<i32>>();
+        let shared = tail.clone();
+        // One thread owns the connection: it sends on every tick while the build runs, and once more with the exit code.
+        let handle = std::thread::spawn(move || {
+            let mut stream: Option<FrameStream> = None;
+            let mut send = |state: &str, exit: Option<i32>| {
+                let lines: Vec<String> = shared.lock().unwrap().iter().cloned().collect();
+                let data = json!({ "id": id, "label": label, "state": state, "startedAt": started, "elapsedMs": t0.elapsed().as_millis() as u64, "exit": exit, "lines": lines });
+                if stream.is_none() {
+                    stream = FrameStream::open(&endpoint, Box::new(|_| {})).ok();
+                }
+                if let Some(s) = stream.as_mut() {
+                    let env = Envelope::new("build_event", data.to_string()).with_session(Some(session.clone()));
+                    if s.request_within(&env, "build_event", "build_event", false, REPORT_TIMEOUT_MS).is_err() {
+                        stream = None;
+                    }
+                }
+            };
+            send("running", None);
+            loop {
+                match rx.recv_timeout(Duration::from_millis(BUILD_PUSH_MS)) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => send("running", None),
+                    Ok(Some(code)) => {
+                        send(if code == 0 { "passed" } else { "failed" }, Some(code));
+                        break;
+                    }
+                    Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+        Some(BuildCard { tail, tx, handle: Some(handle) })
+    }
+
+    fn line(&self, l: &str) {
+        let mut t = self.tail.lock().unwrap();
+        if t.len() >= BUILD_TAIL_KEPT {
+            t.pop_front();
+        }
+        t.push_back(l.to_string());
+    }
+
+    fn finish(mut self, code: i32) {
+        let _ = self.tx.send(Some(code));
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
 }
 
 pub fn is_progress(a: &[String]) -> bool {

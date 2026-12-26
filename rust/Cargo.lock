@@ -1313,6 +1313,7 @@ dependencies = [
  "infantry-vault",
  "infantry-wall",
  "native-tls",
+ "regex",
  "ring",
  "rusqlite",
  "serde",
