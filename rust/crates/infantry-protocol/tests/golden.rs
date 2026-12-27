@@ -133,7 +133,7 @@ fn progress_omits_never_defaults() {
 #[test]
 fn frame_table() {
     let all = frames::ALL;
-    assert_eq!(all.len(), 317, "317 frame names (311 + SUBTASKS-1: subtask_list, subtask_act, subtasks + WALL-OFF-1: wall_get, wall_set, wall)");
+    assert_eq!(all.len(), 318, "318 frame names (311 + SUBTASKS-1: subtask_list, subtask_act, subtasks + WALL-OFF-1: wall_get, wall_set, wall + BUILD-CARD-1: build_event)");
     let mut sorted = all.to_vec();
     sorted.sort();
     sorted.dedup();

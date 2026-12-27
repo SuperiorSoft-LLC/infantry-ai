@@ -2516,6 +2516,7 @@ apart from the 1.3.0, 1.4.0, 1.5.0, 1.6.0 and 1.28.0 additions marked in the tab
 | `wall_get` | `{sessionId}`: read the wall state of one chat; answered by `wall` (WALL-OFF-1, additive) | client → daemon |
 | `wall_set` | `{sessionId, on}` (owner connection only; an agent, script or hook is refused): turn the wall on or off for one chat, taking effect when the chat next starts; answered by `wall` (WALL-OFF-1, additive) | client → daemon |
 | `wall` | the wall's state for one chat (on or off, the log path); the answer to `wall_get` and `wall_set` (WALL-OFF-1, additive) | daemon → client |
+| `build_event` | `{sessionId, ...}`: one progress event of an `infantry run` build, turned into a live build card in that session's chat (BUILD-CARD-1, additive) | client → daemon |
 | `pipeline_state` | `PipelineState` `{projectId, configured, config?{stages, exclusiveCheck}, commits[{commit, stage, movedBy?, movedAt, evidence?}], history[], checks[{scope, commit, what, startedBy?, startedAt, lastOutputAt}]}` | daemon → client |
 | `decisions` | list of `Decision` in number order, active only unless `includeSuperseded` (1.53.0) | daemon → client |
 | `issue_item` | one `Issue` with its `events`; pushed to every client after an open, attempt or fix (1.54.0) | daemon → clients |
